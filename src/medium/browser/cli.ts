@@ -1,0 +1,575 @@
+import { execFile } from 'node:child_process';
+import type { ReviewBatchOptions } from '../../core/driver.js';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, normalize } from 'node:path';
+
+export class AgentBrowserError extends Error {
+  constructor(public readonly cliError: string) {
+    super(`agent-browser error: ${cliError}`);
+    this.name = 'AgentBrowserError';
+  }
+}
+
+/** Thrown, before anything is spawned, for a verb or flag outside the allowlist. */
+export class AgentBrowserRefusedError extends Error {
+  constructor(public readonly what: string) {
+    super(`agent-browser refused: ${what}`);
+    this.name = 'AgentBrowserRefusedError';
+  }
+}
+
+/** Thrown when a command ran past its timeout; the process was killed. */
+export class AgentBrowserTimeoutError extends Error {
+  constructor(public readonly verb: string, public readonly timeoutMs: number) {
+    super(`agent-browser '${verb}' timed out after ${String(timeoutMs)} ms`);
+    this.name = 'AgentBrowserTimeoutError';
+  }
+}
+
+/**
+ * Thrown for a command that was cut short, or never run, because the browser was closed on purpose: by `close_session` pre-empting a call that was
+ * stuck, or by the watchdog. The message starts with the reason code so a failed step names it.
+ */
+export class BrowserClosedError extends Error {
+  constructor(public readonly reason: 'cancelled_by_close' | 'native_dialog_unhandled', detail?: string) {
+    super(`${reason}: ${detail ?? (reason === 'cancelled_by_close' ? 'the browser was closed while this call was running' : 'the browser was closed')}`);
+    this.name = 'BrowserClosedError';
+  }
+}
+
+/**
+ * Thrown when a command did not answer within the watchdog's time and the browser had to be closed. Most often a native dialog the shim
+ * never saw is holding the page; the message says so and also says what else it can be, because the daemon cannot tell the two apart from outside.
+ */
+export class NativeDialogUnhandledError extends BrowserClosedError {
+  constructor(public readonly verb: string, public readonly waitedMs: number) {
+    super('native_dialog_unhandled', `'${verb}' did not answer in ${String(Math.round(waitedMs / 1000))} s, which is a native dialog the page raised that Hoʻike's shim did not answer (or a page that stopped responding); the browser was closed`);
+    this.name = 'NativeDialogUnhandledError';
+  }
+}
+
+export type { ReviewBatchOptions };
+
+export interface ExecResult {
+  stdout: string;
+  exitCode: number;
+  /** True when the process was killed for running past its timeout. */
+  timedOut?: boolean;
+  /** True when the process was killed because the caller's `signal` fired (a browser that was closed on purpose). */
+  aborted?: boolean;
+}
+
+export interface ExecOptions {
+  timeoutMs: number;
+  /** The child's whole environment (already scrubbed). */
+  env: NodeJS.ProcessEnv;
+  /** Text written to the child's standard input (a batch lists its commands there). */
+  input?: string;
+  /** Kills the child when it fires; the result says `aborted`. */
+  signal?: AbortSignal;
+}
+
+export type ExecFn = (cmd: string, args: string[], opts?: ExecOptions) => Promise<ExecResult>;
+
+/** One command of a batch: its data, or why it failed. */
+export type BatchItem = { ok: true; data: unknown } | { ok: false; error: string };
+
+export interface CliRunner {
+  run<T = unknown>(args: string[]): Promise<T>;
+  /**
+   * Optional: several commands in ONE agent-browser process, in order, each answering on its own (`batch`). Starting the process
+   * costs about 220 ms and a command inside a batch a few ms, so a step that needs four reads asks for them together.
+   * A command that fails does not stop the ones after it (unless `bail`); the answer says which failed.
+   */
+  batch?(commands: string[][], opts?: { bail?: boolean }): Promise<BatchItem[]>;
+  /**
+   * Optional: Hoʻike's own review batch: a page program, a pause and a screenshot to a file in the batch's own temp directory, in one
+   * process. It is checked against that one short list (`assertReviewBatchCommand`), not against the raw list, which refuses a screenshot to a path because an
+   * agent must not write files on the pod. Only code that holds the CLI can call it; an agent's `raw` and `script` steps cannot.
+   */
+  reviewBatch?(commands: string[][], opts?: ReviewBatchOptions): Promise<BatchItem[]>;
+}
+
+/**
+ * What a batch of Hoʻike's own commands needs on top of the watchdog's stall time: each pause as long as it is, a screenshot (a viewport at the device's pixel ratio, on a 2-CPU
+ * pod) 4 s, a page program 6 s (the measurement bundle's time box and the checks around it). Any other command 1 s.
+ */
+export function batchAllowanceMs(commands: readonly string[][]): number {
+  let ms = 0;
+  for (const c of commands) {
+    if (c[0] === 'wait') ms += Math.max(0, Number(c[1]) || 0);
+    else if (c[0] === 'screenshot') ms += 4_000;
+    else if (c[0] === 'eval') ms += 6_000;
+    else ms += 1_000;
+  }
+  return ms;
+}
+
+function exitCodeFromError(err: NodeJS.ErrnoException | null): number {
+  if (!err) return 0;
+  return typeof err.code === 'number' ? err.code : 1;
+}
+
+export const defaultExec: ExecFn = (cmd, args, opts) =>
+  new Promise((resolve) => {
+    const child = execFile(
+      cmd,
+      args,
+      { maxBuffer: 64 * 1024 * 1024, ...(opts ? { timeout: opts.timeoutMs, killSignal: 'SIGKILL' as const, env: opts.env, ...(opts.signal !== undefined ? { signal: opts.signal } : {}) } : {}) },
+      (err, stdout) => {
+        const e = err as (NodeJS.ErrnoException & { killed?: boolean; name?: string }) | null;
+        const aborted = e !== null && (e.code === 'ABORT_ERR' || e.name === 'AbortError');
+        resolve({ stdout: stdout ?? '', exitCode: exitCodeFromError(e), ...(aborted ? { aborted: true as const } : e?.killed === true && opts ? { timedOut: true } : {}) });
+      },
+    );
+    // A child that exits before it reads its input must not take this process down with an EPIPE.
+    child.stdin?.on('error', () => undefined);
+    if (opts?.input !== undefined) child.stdin?.end(opts.input);
+  });
+
+/** Per-command timeout when none is given. */
+export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
+
+/**
+ * The first verbs Hoʻike uses. Everything else is refused, including agent-browser's `chat` (an LLM client: Hoʻike
+ * calls no model), `dashboard`, `inspect`, `stream`, `connect`, `auth`, `record`, `upload`, `download`, `clipboard`,
+ * `install` and `batch`.
+ */
+export const ALLOWED_VERBS: ReadonlySet<string> = new Set([
+  'open', 'close', 'snapshot', 'get', 'click', 'hover', 'type', 'fill', 'press', 'select', 'scroll', 'back', 'forward',
+  'check', 'uncheck', 'focus', 'screenshot', 'console', 'errors', 'network', 'set', 'cookies', 'storage', 'find', 'is',
+  // run page script: only when the CLI allows it (adapters), apart from the fixed viewport probe below
+  'eval', 'wait',
+  // the driver's own tab list and close, for the origin guard (no event kind maps to it)
+  'tab',
+]);
+
+/** Verbs that run page JavaScript. Refused unless the CLI was built with `allowEval`. */
+const SCRIPT_VERBS: ReadonlySet<string> = new Set(['eval', 'wait']);
+
+/** The one script the driver itself evaluates (viewport size); allowed even without `allowEval`. */
+export const VIEWPORT_PROBE = '[innerWidth, innerHeight]';
+
+/**
+ * Flags refused anywhere in an argument list, in `--flag` and `--flag=value` forms. agent-browser reads global flags
+ * from any position, so a typed payload such as `--session-name x` would otherwise change how the CLI runs.
+ */
+export const DENIED_FLAGS: readonly string[] = [
+  '--model', '--provider', '-p', '--cdp', '--auto-connect', '--profile', '--state', '--session-name',
+  '--session', '--executable-path', '--extension', '--args', '--init-script', '--proxy', '--proxy-bypass', '--engine',
+  '--config', '--action-policy', '--allow-file-access', '--download-path', '--screenshot-dir', '--device',
+];
+
+/** Variables removed from the child's environment: they would turn on state files, profiles, other browsers or the AI gateway. */
+const SCRUBBED_ENV = new Set([
+  'AGENT_BROWSER_SESSION_NAME', 'AGENT_BROWSER_STATE', 'AGENT_BROWSER_PROFILE', 'AGENT_BROWSER_AUTO_CONNECT',
+  'AGENT_BROWSER_PROVIDER', 'AGENT_BROWSER_ENCRYPTION_KEY', 'AGENT_BROWSER_SESSION',
+  // Defence in depth: each loads a config file, extensions, init scripts or a proxy, opens file access, or sets where files go.
+  // The pod does not set them; if it ever does, a session must not inherit them. AGENT_BROWSER_EXECUTABLE_PATH (where Chrome is) and
+  // AGENT_BROWSER_ALLOWED_DOMAINS (the browser's own domain allowlist) stay.
+  'AGENT_BROWSER_CONFIG', 'AGENT_BROWSER_ARGS', 'AGENT_BROWSER_INIT_SCRIPTS', 'AGENT_BROWSER_EXTENSIONS', 'AGENT_BROWSER_PROXY', 'AGENT_BROWSER_PROXY_BYPASS',
+  'AGENT_BROWSER_ACTION_POLICY', 'AGENT_BROWSER_ALLOW_FILE_ACCESS', 'AGENT_BROWSER_DOWNLOAD_PATH', 'AGENT_BROWSER_SCREENSHOT_DIR', 'AGENT_BROWSER_ENGINE', 'AGENT_BROWSER_CDP',
+]);
+
+/** The environment passed to agent-browser: `base` without the scrubbed variables and without `AI_GATEWAY_*`. */
+export function scrubbedEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(base)) {
+    if (SCRUBBED_ENV.has(k) || k.startsWith('AI_GATEWAY_')) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * The browser launch settings that send all of Chrome's traffic through the egress proxy, from `HOIKE_EGRESS_PROXY` in
+ * `base`. Empty when it is not set. Added after the scrub, so nothing the pod or a caller sets can replace them, and on every command of a
+ * session: agent-browser reads them when the browser starts, which is whichever command comes first (an adapter's included).
+ * - `<-loopback>` takes away Chrome's built-in bypass for localhost and 127.0.0.1, so those go through the proxy too, which refuses them;
+ * - WebRTC may use only proxied UDP, which is none, so a page cannot reach an address over WebRTC behind the proxy's back.
+ * A value that is not a proxy URL throws, so a misconfigured deployment opens no browser at all rather than one that goes direct.
+ */
+export function egressLaunchEnv(base: NodeJS.ProcessEnv): Record<string, string> {
+  const proxy = base['HOIKE_EGRESS_PROXY']?.trim();
+  if (proxy === undefined || proxy === '') return {};
+  let u: URL | undefined;
+  try {
+    u = new URL(proxy);
+  } catch {
+    u = undefined;
+  }
+  if (u === undefined || !['http:', 'https:', 'socks5:'].includes(u.protocol) || u.hostname === '') {
+    throw new Error('HOIKE_EGRESS_PROXY is not a proxy URL (http://host:port), so no browser is started');
+  }
+  return {
+    AGENT_BROWSER_PROXY: proxy,
+    AGENT_BROWSER_PROXY_BYPASS: '<-loopback>',
+    AGENT_BROWSER_ARGS: '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+  };
+}
+
+/** Throws AgentBrowserRefusedError unless `args` is a verb Hoʻike uses with no denied flag. */
+export function assertAllowedArgs(args: readonly string[], opts: { allowEval: boolean }): void {
+  const verb = args[0];
+  if (verb === undefined || verb.startsWith('-')) throw new AgentBrowserRefusedError(`'${verb ?? ''}' is not a command`);
+  if (!ALLOWED_VERBS.has(verb)) throw new AgentBrowserRefusedError(`the '${verb}' command is not allowed`);
+  for (const a of args) {
+    const flag = a.split('=')[0]!;
+    if (a.startsWith('-') && DENIED_FLAGS.includes(flag)) throw new AgentBrowserRefusedError(`the '${flag}' flag is not allowed`);
+  }
+  if (SCRIPT_VERBS.has(verb) && !opts.allowEval && !(verb === 'eval' && args.length === 2 && args[1] === VIEWPORT_PROBE)) {
+    throw new AgentBrowserRefusedError(`'${verb}' runs page script and is only allowed from adapter code`);
+  }
+}
+
+/**
+ * Verbs the `raw` escape hatch still refuses: the LLM client, anything that connects to another
+ * browser or starts a server, commands that read or write files on the pod, commands about other sessions, `batch`
+ * (its inner commands cannot be checked), and `close` (end a session with close_session).
+ */
+export const RAW_REFUSED_VERBS: ReadonlySet<string> = new Set([
+  'chat', 'connect', 'dashboard', 'stream', 'auth', 'install', 'upgrade', 'doctor', 'skills', 'profiles', 'batch',
+  'upload', 'download', 'pdf', 'record', 'trace', 'profiler', 'session', 'confirm', 'deny', 'close', 'state', 'clipboard',
+  // `quit` and `exit` are aliases of `close`; `inspect` opens DevTools, which exposes the browser to a debugging port.
+  'quit', 'exit', 'inspect',
+  // An init script outlives its step and would run inside Hoʻike's own close-time teardown page, where the fixture calls hold the an identity provider
+  // token in page memory. A script that runs once (`eval`) stays under the escape hatch's rules.
+  'addinitscript',
+  // The same for the other end: `removeinitscript <id>` takes a registered init script out again, which would silently remove the request guard.
+  'removeinitscript',
+]);
+
+/**
+ * Flags `raw` refuses on top of DENIED_FLAGS: they read a file from the pod, write one, or act on every session.
+ * `--baseline` reads any file as the "before" of a diff and prints the differences; `-o`/`--output` writes a file.
+ * `--allowed-domains` is the pod's own setting for the browser's domain allowlist, not something a command may change.
+ */
+const RAW_REFUSED_FLAGS: readonly string[] = ['--all', '--curl', '--extension', '--path-to-file', '--baseline', '-o', '--output', '--allowed-domains'];
+
+/**
+ * Why a raw command is refused, or undefined when it is allowed. The one list of what `raw` may not do: the driver
+ * enforces it (`assertRawAllowed`) and the step executor asks it first (src/steps/raw.ts), so the two cannot drift.
+ */
+export function rawRefusal(args: readonly string[]): string | undefined {
+  const verb = args[0];
+  if (verb === undefined || verb.startsWith('-')) return `'${verb ?? ''}' is not a command`;
+  if (RAW_REFUSED_VERBS.has(verb)) return `the '${verb}' command is not available through raw`;
+  for (const a of args) {
+    const flag = a.split('=')[0]!;
+    if (a.startsWith('-') && (DENIED_FLAGS.includes(flag) || RAW_REFUSED_FLAGS.includes(flag))) return `the '${flag}' flag is not available through raw`;
+  }
+  // `screenshot <path>` and `cookies set --curl <file>` touch files on the pod; the typed screenshot capability covers images.
+  if (verb === 'screenshot' && args.slice(1).some((a) => !a.startsWith('-'))) return 'raw screenshot cannot write to a path; use the screenshot capability';
+  if (verb === 'network') {
+    // A HAR holds every header and cookie, including the sign-in session's: it is never written to the pod's disk.
+    // Read the traffic with `network requests` or the network capability, which keep headers and cookies out.
+    if (args[1] === 'har') return 'raw network har would write every request header and cookie to a file on the pod; use network requests or the network capability';
+    // The blocked routes (billing, invitation and broadcast email) protect people outside the test, so they cannot be lifted.
+    if (args[1] === 'unroute') return 'raw network unroute would lift the routes that block billing and outbound email, which protect people outside the test';
+  }
+  return undefined;
+}
+
+/** Throws AgentBrowserRefusedError for a raw command that is refused. Anything else is allowed. */
+export function assertRawAllowed(args: readonly string[]): void {
+  const why = rawRefusal(args);
+  if (why !== undefined) throw new AgentBrowserRefusedError(why);
+}
+
+/** The prefix of the temp directory a review batch's screenshots go to (`review-batch.ts` makes it with `mkdtemp`). */
+export const REVIEW_BATCH_DIR_PREFIX = 'hoike-review-';
+
+/**
+ * What Hoʻike's own review batch may run, and nothing else: `eval <script>`, `wait <ms>` and `screenshot <path>` where the path is a
+ * `.png` inside a `hoike-review-` directory under the pod's temp directory. No flag, no other verb, no other path, so this is not a way round the raw list for an
+ * agent: `raw` and `batch` through `raw` stay refused, and the one thing this allows that raw does not (a screenshot written to disk) can only land in the batch's own directory.
+ */
+export function assertReviewBatchCommand(args: readonly string[]): void {
+  const verb = args[0];
+  const refuse = (why: string): never => { throw new AgentBrowserRefusedError(`the review batch does not allow ${why}`); };
+  if (verb === 'eval') {
+    if (args.length !== 2 || typeof args[1] !== 'string' || args[1].trim() === '' || args[1].startsWith('-')) refuse("'eval' with anything but one script");
+    return;
+  }
+  if (verb === 'wait') {
+    if (args.length !== 2 || !/^\d{1,5}$/.test(args[1] ?? '')) refuse("'wait' with anything but a number of milliseconds");
+    return;
+  }
+  if (verb === 'screenshot') {
+    const path = args[1] ?? '';
+    const root = join(tmpdir(), REVIEW_BATCH_DIR_PREFIX);
+    // `<tmpdir>/hoike-review-<6 random characters>/shot-<n>.png`: the directory `mkdtemp` makes and the name `review-batch.ts` gives, exactly.
+    const ok = args.length === 2 && isAbsolute(path) && normalize(path) === path && path.startsWith(root) && /^[A-Za-z0-9]{6}\/shot-\d{1,3}\.png$/.test(path.slice(root.length));
+    if (!ok) refuse("a screenshot anywhere but into the review batch's own directory");
+    return;
+  }
+  refuse(`'${verb ?? ''}'`);
+}
+
+/**
+ * What the command lines of ONE browser session share: whether the browser was closed on purpose (after which no command runs, because a command for a
+ * session that has no browser would start a new one: a command line that has the init script would still start a browser, with none of what the session had, the
+ * sign-in, the device and the routes, and a command line that has no init script, such as an adapter's, would start one with no request guard and no dialog shim
+ * either), and the commands in flight, which a forced close kills so the calls waiting on them settle at once.
+ */
+export class SessionControl {
+  private shut: { reason: BrowserClosedError['reason'] } | undefined;
+  private readonly inflight = new Set<AbortController>();
+
+  get closed(): { reason: BrowserClosedError['reason'] } | undefined {
+    return this.shut;
+  }
+
+  /** Marks the session closed on purpose and kills every command in flight. Returns how many it killed. */
+  shutDown(reason: BrowserClosedError['reason']): number {
+    this.shut = this.shut ?? { reason };
+    const n = this.inflight.size;
+    for (const c of [...this.inflight]) c.abort();
+    return n;
+  }
+
+  /** Registers one command. Throws when the session is closed; `done` releases it. */
+  track(): { signal: AbortSignal; done(): void } {
+    if (this.shut) throw new BrowserClosedError(this.shut.reason);
+    const c = new AbortController();
+    this.inflight.add(c);
+    return { signal: c.signal, done: () => { this.inflight.delete(c); } };
+  }
+}
+
+// The controls of the browsers this process made, by session name. An adapter's command line (a fixture's page API, a teardown) is built with a session name and nothing
+// else; it finds the session's control here, when it runs, so after a forced close it refuses to run instead of starting a daemon and a Chrome that nothing guards or closes
+//. Only a driver made by `createAgentBrowserDriver` registers; a name nobody registered has no control, and its commands run as they always did.
+const controls = new Map<string, SessionControl>();
+const MAX_REGISTERED = 500;
+
+/** Registers the control of the browser made for `session`. A later browser of the same name replaces it. */
+export function registerSessionControl(session: string, control: SessionControl): void {
+  controls.delete(session);
+  controls.set(session, control);
+  // A control that is not shut has nothing to remember once its browser is closed normally; one that is shut must be kept while its session's teardown still runs. Bound it.
+  while (controls.size > MAX_REGISTERED) controls.delete(controls.keys().next().value as string);
+}
+
+/** Forgets a control whose browser was closed in the ordinary way. A shut one stays: commands for that session must keep being refused. */
+export function releaseSessionControl(session: string, control: SessionControl): void {
+  if (controls.get(session) === control && control.closed === undefined) controls.delete(session);
+}
+
+/** The control a session name was registered with, if any. */
+export function sessionControlFor(session: string): SessionControl | undefined {
+  return controls.get(session);
+}
+
+/**
+ * The watchdog for a command that outlives its usual time. After `stallMs` it tries `dialog dismiss` out of band; after `stallMs + graceMs`
+ * it asks `onStuck` to close the browser, and the command fails with NativeDialogUnhandledError. Only the verbs listed are watched: a page load, a wait or a
+ * script may legitimately take long.
+ */
+export interface Watchdog {
+  stallMs: number;
+  graceMs: number;
+  verbs: ReadonlySet<string>;
+  /** Closes the browser for good (close, then kill). Resolves when it is done; the stuck command's process has been killed by then. */
+  onStuck(info: { verb: string; waitedMs: number }): Promise<void>;
+}
+
+/** Verbs that normally answer in well under a second, so a command that is still silent after the watchdog's time is held by something the daemon cannot see past. */
+export const WATCHED_VERBS: ReadonlySet<string> = new Set([
+  'click', 'dblclick', 'hover', 'type', 'fill', 'press', 'select', 'scroll', 'focus', 'check', 'uncheck', 'snapshot', 'get', 'is', 'find', 'screenshot',
+  'console', 'errors', 'network', 'set', 'cookies', 'storage', 'tab', 'eval', 'batch',
+]);
+
+interface Envelope<T> {
+  success: boolean;
+  data: T | null;
+  error: string | null;
+}
+
+export class AgentBrowserCli implements CliRunner {
+  private readonly session: string;
+  private readonly exec: ExecFn;
+  private readonly binary: string;
+  private readonly timeoutMs: number;
+  private readonly baseEnv: NodeJS.ProcessEnv;
+  private readonly allowEval: boolean;
+  private readonly policy: 'strict' | 'raw';
+  private readonly ownControl: SessionControl | undefined;
+  private readonly watchdog: Watchdog | undefined;
+
+  /**
+   * `allowEval` (default true) lets `eval` and `wait` through: adapters (sign-in) need them. The browser driver
+   * builds its CLI with `allowEval: false`, so nothing a step can do reaches page script (it keeps one fixed probe).
+   */
+  /** A page script the browser registers for every document of the session (`AGENT_BROWSER_INIT_SCRIPTS`), set by Hoʻike itself and never by a caller. */
+  private readonly initScript: string | undefined;
+
+  constructor(opts: {
+    session: string; exec?: ExecFn; binary?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; allowEval?: boolean; policy?: 'strict' | 'raw'; initScript?: string;
+    /** Shared by every command line of one browser session. */
+    control?: SessionControl;
+    /** Absent: a command runs until its own timeout. */
+    watchdog?: Watchdog;
+  }) {
+    this.ownControl = opts.control;
+    this.watchdog = opts.watchdog;
+    this.initScript = opts.initScript;
+    this.session = opts.session;
+    this.exec = opts.exec ?? defaultExec;
+    this.binary = opts.binary ?? 'agent-browser';
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+    this.baseEnv = opts.env ?? process.env;
+    this.allowEval = opts.allowEval ?? true;
+    // `raw` is the escape hatch: any verb except the refused ones. The default stays the allowlist.
+    this.policy = opts.policy ?? 'strict';
+  }
+
+  /**
+   * The environment of every command of this session. agent-browser reads the init script when the browser STARTS (the first command of a
+   * session starts it): a later command, or `addinitscript`, which 0.27.0 does not have, cannot add one. So the path is on every command, and
+   * only the first has any effect. It is added after the scrub, which removes the same variable from whatever the pod set.
+   */
+  /** The session's control: the one this command line was given, else the one its session name was registered with (an adapter's command line is given none). */
+  private get control(): SessionControl | undefined {
+    return this.ownControl ?? controls.get(this.session);
+  }
+
+  private childEnv(): NodeJS.ProcessEnv {
+    const env = { ...scrubbedEnv(this.baseEnv), ...egressLaunchEnv(this.baseEnv) };
+    return this.initScript !== undefined ? { ...env, AGENT_BROWSER_INIT_SCRIPTS: this.initScript } : env;
+  }
+
+  private assertAllowed(args: string[]): void {
+    if (this.policy === 'raw') assertRawAllowed(args);
+    else assertAllowedArgs(args, { allowEval: this.allowEval });
+  }
+
+  /**
+   * One agent-browser process, tracked so a forced close can kill it, and watched when the watchdog covers its verb. A process killed by the forced close
+   * answers `BrowserClosedError`; one the watchdog gave up on answers `NativeDialogUnhandledError`. `watch.stallMs` and `timeoutMs` are for the one command
+   * (a review batch is allowed what its commands need); `stallMs: 0` leaves the command unwatched.
+   */
+  private async execWatched(verb: string, full: string[], input?: string, watch: { stallMs?: number; timeoutMs?: number } = {}): Promise<ExecResult> {
+    const control = this.control;
+    const tracked = control?.track();
+    const base = this.watchdog !== undefined && this.watchdog.verbs.has(verb) ? this.watchdog : undefined;
+    const stallMs = watch.stallMs ?? base?.stallMs ?? 0;
+    const wd = base !== undefined && stallMs > 0 ? base : undefined;
+    let stuck: { waitedMs: number } | undefined;
+    let stallTimer: NodeJS.Timeout | undefined;
+    let graceTimer: NodeJS.Timeout | undefined;
+    let settleTimer: NodeJS.Immediate | undefined;
+    // Set the moment the command has answered. The timers below never act on a command that has: a browser is not closed because a command that already answered had been slow.
+    let finished = false;
+    const started = Date.now();
+    if (wd !== undefined) {
+      stallTimer = setTimeout(() => {
+        if (finished) return;
+        // Layer 2: ask the daemon to dismiss, out of band. On 0.27.0 it answers nothing while it is inside the stuck command (measured), so this is a chance, not the plan;
+        // its own limit keeps it from outliving the grace. It is a command like any other: never after the session was closed (it would start a daemon), and killed with the
+        // rest when the session is (a `close_session` inside its window must not find a new daemon behind it).
+        const dismiss = control?.closed === undefined ? control?.track() : undefined;
+        if (control === undefined || dismiss !== undefined) {
+          void this.exec(this.binary, ['--json', '--session', this.session, 'dialog', 'dismiss'], { timeoutMs: Math.max(1_000, Math.min(3_000, wd.graceMs - 500)), env: this.childEnv(), ...(dismiss !== undefined ? { signal: dismiss.signal } : {}) })
+            .catch(() => undefined)
+            .finally(() => dismiss?.done());
+        }
+        graceTimer = setTimeout(() => {
+          // A command whose process has exited but whose answer has not been read yet looks silent for one more turn of the loop: look again after it.
+          settleTimer = setImmediate(() => {
+            if (finished) return;
+            stuck = { waitedMs: Date.now() - started };
+            void wd.onStuck({ verb, waitedMs: stuck.waitedMs }).catch(() => undefined);
+          });
+        }, wd.graceMs);
+      }, stallMs);
+    }
+    try {
+      const res = await this.exec(this.binary, full, { timeoutMs: watch.timeoutMs ?? this.timeoutMs, env: this.childEnv(), ...(input !== undefined ? { input } : {}), ...(tracked !== undefined ? { signal: tracked.signal } : {}) });
+      finished = true;
+      if (res.aborted === true) {
+        if (stuck !== undefined) throw new NativeDialogUnhandledError(verb, stuck.waitedMs);
+        throw new BrowserClosedError(this.control?.closed?.reason ?? 'cancelled_by_close');
+      }
+      return res;
+    } finally {
+      finished = true;
+      if (stallTimer) clearTimeout(stallTimer);
+      if (graceTimer) clearTimeout(graceTimer);
+      if (settleTimer) clearImmediate(settleTimer);
+      tracked?.done();
+    }
+  }
+
+  /**
+   * `agent-browser batch`: the commands go in on standard input as a JSON array of argument lists, and one answer per command comes
+   * back. Every command is checked against the same policy as `run` BEFORE anything is spawned, so a batch cannot reach a verb or
+   * a flag that a single call could not. A batch whose own output cannot be read throws; a command that failed is `ok: false`.
+   */
+  async batch(commands: string[][], opts: { bail?: boolean } = {}): Promise<BatchItem[]> {
+    if (commands.length === 0) return [];
+    for (const c of commands) this.assertAllowed(c);
+    return this.runBatch(commands, opts, {});
+  }
+
+  /**
+   * Hoʻike's own review batch: `eval`, `wait` and `screenshot <path in its own directory>`, checked by `assertReviewBatchCommand` instead of the CLI's
+   * policy. It needs a CLI that may run page script (`allowEval`), as `eval` and `wait` always do; a CLI built without it refuses the whole batch. Nothing an agent
+   * sends reaches it: the typed steps, `raw` and `script` do not call it, and `batch` through `raw` is still refused.
+   */
+  async reviewBatch(commands: string[][], opts: ReviewBatchOptions = {}): Promise<BatchItem[]> {
+    if (commands.length === 0) return [];
+    for (const c of commands) {
+      assertReviewBatchCommand(c);
+      if (SCRIPT_VERBS.has(c[0]!) && !this.allowEval) throw new AgentBrowserRefusedError(`'${c[0]!}' runs page script and is only allowed from adapter code`);
+    }
+    // A review batch is not an ordinary quick command: it scrolls, waits and screenshots a heavy page. It is watched for being stuck, but for as long as its own commands may take
+    //; the capture says otherwise with `opts`.
+    const allowance = batchAllowanceMs(commands);
+    const stallMs = opts.stallMs ?? (this.watchdog !== undefined ? this.watchdog.stallMs + allowance : 0);
+    const grace = this.watchdog?.graceMs ?? 0;
+    const timeoutMs = opts.timeoutMs ?? Math.max(this.timeoutMs, stallMs + grace + 5_000);
+    return this.runBatch(commands, {}, { stallMs, timeoutMs });
+  }
+
+  private async runBatch(commands: string[][], opts: { bail?: boolean }, watch: { stallMs?: number; timeoutMs?: number }): Promise<BatchItem[]> {
+    const full = ['--json', '--session', this.session, 'batch', ...(opts.bail === true ? ['--bail'] : [])];
+    const { stdout, timedOut } = await this.execWatched('batch', full, JSON.stringify(commands), watch);
+    if (timedOut) throw new AgentBrowserTimeoutError('batch', watch.timeoutMs ?? this.timeoutMs);
+    // A batch exits non-zero when one of its commands failed, but the answer is still the list: read it either way.
+    let list: unknown;
+    try {
+      list = JSON.parse(stdout);
+    } catch {
+      throw new Error(`agent-browser produced unparseable output: ${stdout.slice(0, 500)}`);
+    }
+    if (!Array.isArray(list)) {
+      const env = list as Partial<Envelope<unknown>> | null;
+      throw new AgentBrowserError(env?.error ?? 'a batch did not answer with a list');
+    }
+    return list.map((x): BatchItem => {
+      const item = (x ?? {}) as { success?: unknown; result?: unknown; error?: unknown };
+      return item.success === true ? { ok: true, data: item.result ?? null } : { ok: false, error: typeof item.error === 'string' ? item.error : 'unknown error' };
+    });
+  }
+
+  async run<T = unknown>(args: string[]): Promise<T> {
+    this.assertAllowed(args);
+    const full = ['--json', '--session', this.session, ...args];
+    const { stdout, exitCode, timedOut } = await this.execWatched(args[0]!, full);
+    if (timedOut) throw new AgentBrowserTimeoutError(args[0]!, this.timeoutMs);
+    if (exitCode !== 0) {
+      throw new Error(`agent-browser exited with exit code ${exitCode}: ${stdout.slice(0, 500)}`);
+    }
+    let env: Envelope<T>;
+    try {
+      env = JSON.parse(stdout) as Envelope<T>;
+    } catch {
+      throw new Error(`agent-browser produced unparseable output: ${stdout.slice(0, 500)}`);
+    }
+    if (!env.success) {
+      throw new AgentBrowserError(env.error ?? 'unknown error');
+    }
+    return env.data as T;
+  }
+}

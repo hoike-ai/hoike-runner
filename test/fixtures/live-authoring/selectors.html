@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Selectors probe</title></head>
+<body>
+<main>
+  <h1>Selectors</h1>
+  <label>Nickname <input id="nick" placeholder="Your nickname" data-testid="nick-input"></label>
+  <button id="go" data-testid="go-btn" onclick="document.getElementById('out').textContent='went ' + document.getElementById('nick').value">Go</button>
+  <button class="secondary" onclick="document.getElementById('out').textContent='second'">Go</button>
+  <button onclick="document.getElementById('out').textContent='stop'" aria-label="Stop now">Stop</button>
+  <label><input id="agree" type="checkbox"> I agree</label>
+  <p id="out">idle</p>
+  <a id="away" href="https://example.com/">Elsewhere</a>
+  <label>Secret <input id="pw" type="password" value="hunter2"></label>
+</main>
+</body></html>

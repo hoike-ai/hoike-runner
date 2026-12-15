@@ -1,0 +1,46 @@
+{
+ "origin": "file:///fixture/page.html",
+ "refs": {
+  "e1": {
+   "name": "",
+   "role": "Iframe"
+  },
+  "e10": {
+   "name": "Inside",
+   "role": "link"
+  },
+  "e2": {
+   "name": "",
+   "role": "generic"
+  },
+  "e3": {
+   "name": "Home",
+   "role": "link"
+  },
+  "e4": {
+   "name": "Find \"it\"",
+   "role": "link"
+  },
+  "e5": {
+   "name": "Footer links",
+   "role": "navigation"
+  },
+  "e6": {
+   "name": "Back",
+   "role": "link"
+  },
+  "e7": {
+   "name": "Edit",
+   "role": "link"
+  },
+  "e8": {
+   "name": "Edit",
+   "role": "link"
+  },
+  "e9": {
+   "name": "Terms",
+   "role": "link"
+  }
+ },
+ "snapshot": "- navigation\n  - link \"Home\" [ref=e3]\n- article\n  - sectionheader\n    - link \"Back\" [ref=e6]\n- search\n  - link \"Find \\\"it\\\"\" [ref=e4]\n- list\n  - listitem [level=1]\n    - link \"Edit\" [ref=e7]\n  - listitem [level=1]\n    - link \"Edit\" [ref=e8]\n- contentinfo\n  - navigation \"Footer links\" [ref=e5]\n    - link \"Terms\" [ref=e9]\n- Iframe [ref=e1]\n  - main\n    - link \"Inside\" [ref=e10]\n- generic [ref=e2] clickable [cursor:pointer, onclick]"
+}

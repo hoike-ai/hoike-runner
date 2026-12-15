@@ -1,0 +1,374 @@
+import { describe, expect, it } from 'vitest';
+import type { LookupAll } from '../net/public-address.js';
+import {
+  CONTRACT_VERSION, DEFAULT_RUNNER_SETTINGS, NEVER_OVERRIDABLE, acceptEvent, acceptJob, addressVerdict, checkRunnerVersion, claimRequestSchema, claimResponseSchema, classifyRequest,
+  directUseVerdict, eventKey, eventsRequestSchema, guardSpecOf, heartbeatRequestSchema, heartbeatResponseSchema, jobSchema, pictureFingerprintSchema, readOnlyRules, runnerSettingsSchema,
+  liveOnSameHost, secretsFoundIn, secretsNamed, siteMarking, signInSchema, uploadRequestSchema, uploadResponseSchema, writeModeVerdict, writePolicyOf, type AcceptContext, type RequestRules, type RunnerSettings,
+} from './index.js';
+
+const SITE = 'https://books.test';
+const SHA = 'a'.repeat(64);
+const lookup: LookupAll = async (host) => [{ address: host === 'inside.test' ? '10.0.0.5' : '93.184.216.34', family: 4 }];
+
+type Raw = Record<string, any>; // a job as it arrives: not yet checked
+const job = (change: (j: Raw) => void = () => undefined): Raw => {
+  const j: Raw = {
+    contract: CONTRACT_VERSION, jobId: 'jr_1', leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 600,
+    target: { product: { id: 'books' }, environment: { id: 'books-staging', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/shop`, baseUrls: { web: `${SITE}/shop` }, allowedOrigins: [SITE], productionHosts: ['www.books.test'] },
+    signIn: { how: 'visitor', role: 'anonymous' },
+    safety: { writes: 'none', rules: readOnlyRules([SITE]) },
+    browser: { device: 'Desktop' },
+    work: {
+      journeyId: 'j1', versionId: 'jv_1', name: 'Look at a book', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [],
+      steps: [{ event: { kind: 'navigate', payload: '/books' } }, { event: { kind: 'click' }, targetName: 'Dune' }],
+    },
+  };
+  change(j);
+  return j;
+};
+const moveTo = (origin: string) => (j: Raw): void => {
+  j.target.baseUrl = origin; j.target.baseUrls = { web: origin }; j.target.allowedOrigins = [origin]; j.safety.rules = readOnlyRules([origin]);
+};
+const answer = async (raw: unknown, ctx: Partial<AcceptContext> = {}): Promise<string> => {
+  const r = await acceptJob(raw, { keyType: 'hosted', lookup, ...ctx });
+  return r.ok ? 'ok' : r.code;
+};
+const recipe = (over: Raw = {}): Raw => ({
+  how: 'recipe', role: 'owner', origins: [], doneWhen: [{ kind: 'text', contains: 'Your account' }],
+  steps: [
+    { event: { kind: 'navigate', payload: '/sign-in' } },
+    { event: { kind: 'fill', payload: '{{secret.owner_email}}' }, targetName: 'Email' },
+    { event: { kind: 'fill', payload: '{{secret.owner_password}}' }, targetName: 'Password' },
+    { event: { kind: 'press', payload: 'Enter' } },
+  ],
+  ...over,
+});
+
+describe('versions', () => {
+  it('takes a runner between the minimum and its own version, and tells an old one how to update', () => {
+    const policy = { minContract: 2, contract: 3 };
+    expect(checkRunnerVersion({ contract: 2, version: '1.0.0' }, policy)).toEqual({ ok: true });
+    expect(checkRunnerVersion({ contract: 1, version: '0.9.0' }, policy)).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
+    expect(checkRunnerVersion({ contract: 4, version: '2.0.0' }, policy)).toMatchObject({ ok: false, code: 'runner_too_new' });
+  });
+
+  it('compares releases as numbers; an unreadable version or a pre-release of the minimum is too old', () => {
+    const verdict = (version: string): boolean => checkRunnerVersion({ contract: CONTRACT_VERSION, version }, { minRunner: '1.10.0' }).ok;
+    expect([verdict('1.10.0'), verdict('1.11.0'), verdict('2.0.0'), verdict('1.9.9'), verdict('1.10.0-rc.1'), verdict('latest')]).toEqual([true, true, true, false, false, false]);
+  });
+
+  it('answers a job or event of another version with that, not with a list of bad fields', async () => {
+    expect(await answer({ contract: 99, anything: true })).toBe('contract_version');
+    expect(acceptEvent({ contract: 99 })).toMatchObject({ ok: false, code: 'contract_version' });
+    expect(await answer(undefined)).toBe('contract_version');
+  });
+});
+
+describe('what a job may ask for', () => {
+  it('accepts a read-only job of a public tested site', async () => {
+    expect(await answer(job())).toBe('ok');
+  });
+
+  it.each(['http://localhost:3000', 'http://127.0.0.1:3000', 'http://10.1.2.3', 'http://169.254.169.254', 'http://[::1]:3000', 'https://inside.test'])('refuses %s from a hosted key, and takes it from a customer\'s', async (origin) => {
+    expect(await answer(job(moveTo(origin)))).toBe('env_not_public');
+    expect(await answer(job(moveTo(origin)), { keyType: 'customer' })).toBe('ok');
+  });
+
+  it('checks every address, not only the first: a second origin, a sign-in provider', async () => {
+    expect(await answer(job((j) => { j.target.allowedOrigins.push('http://10.0.0.9'); j.safety.rules.origins.push('http://10.0.0.9'); }))).toBe('env_not_public');
+    expect(await answer(job((j) => { j.safety.rules.identityOrigins = ['http://10.0.0.9']; }))).toBe('env_not_public');
+    expect(await answer(job((j) => { j.signIn = recipe({ origins: ['http://10.0.0.9'] }); j.work.role = 'owner'; }))).toBe('env_not_public');
+  });
+
+  it('has no field by which a job could say what runner it is for, or lift a rule', async () => {
+    for (const extra of [{ keyType: 'customer' }, { allowPrivate: true }, { neverOverridable: [] }]) expect(await answer({ ...job(moveTo('http://10.0.0.9')), ...extra })).toBe('invalid');
+    expect(await answer(job((j) => { j.work.guards = { 'sensitive-field': 'off' }; }))).toBe('invalid');
+  });
+
+  it('refuses an environment that is not tested, and a production host in any address', async () => {
+    expect(await answer(job((j) => { j.target.environment.kind = 'production'; }))).toBe('env_not_staging');
+    expect(await answer(job((j) => { j.target.environment.kind = 'other'; }))).toBe('env_not_staging');
+    for (const keyType of ['hosted', 'customer'] as const) expect(await answer(job(moveTo('https://WWW.books.test'.toLowerCase())), { keyType })).toBe('env_not_staging');
+    expect(await answer(job(moveTo('https://www.books.test.')))).toBe('env_not_staging');
+    expect(await answer(job(), { keyType: 'customer', settings: { ...DEFAULT_RUNNER_SETTINGS, productionHosts: ['books.test'] } })).toBe('env_not_staging');
+  });
+
+  it('holds the hosted runner to reads: no scoped writes, and no exception to the rule', async () => {
+    const scoped = job((j) => { j.safety.writes = 'scoped'; });
+    expect(await answer(scoped)).toBe('writes_not_allowed');
+    expect(await answer(scoped, { keyType: 'customer' })).toBe('ok');
+    expect(await answer(scoped, { keyType: 'customer', settings: { ...DEFAULT_RUNNER_SETTINGS, sites: [{ origin: SITE, marking: 'live' }] } })).toBe('writes_not_allowed');
+    for (const hole of [{ everyPath: false }, { ignoredPaths: ['.*'] }, { readPaths: ['^/basket'] }]) expect(await answer(job((j) => { Object.assign(j.safety.rules, hole); }))).toBe('writes_not_allowed');
+  });
+
+  it('refuses a job whose parts do not agree', async () => {
+    const bad: Array<(j: Raw) => void> = [
+      (j) => { j.target.baseUrl = 'https://elsewhere.test'; },
+      (j) => { j.target.allowedOrigins.push('https://unjudged.test'); }, // no write rule covers it
+      (j) => { j.work.role = 'owner'; },
+      (j) => { j.work.window = { only: 2 }; },
+      (j) => { j.work.window = { from: 1, to: 0 }; },
+      (j) => { j.work.window = { only: 0, from: 1 }; },
+      (j) => { j.safety.rules.denied.paths = [{ path: '(', why: 'x' }]; }, // the guard would skip it
+      (j) => { j.target.baseUrl = 'https://me:pw@books.test/'; },
+      (j) => { j.kind = 'sign_in_check'; j.work = { role: 'anonymous' }; },
+    ];
+    for (const change of bad) expect(await answer(job(change)), String(change)).toBe('invalid');
+  });
+
+  it('takes the other kinds, and lets none that only look write', async () => {
+    const sweep = (j: Raw): void => { j.kind = 'sweep'; j.capture = 'recheck'; };
+    const crawl = (j: Raw): void => { j.kind = 'crawl'; j.work = { role: 'anonymous', startUrls: [SITE], maxStates: 40, stopWhenFull: true, checks: [] }; };
+    const check = (j: Raw): void => { j.kind = 'sign_in_check'; j.signIn = recipe(); j.work = { role: 'owner' }; };
+    const session = (j: Raw): void => { j.kind = 'session'; j.work = { role: 'anonymous', idleSeconds: 600 }; };
+    for (const kind of [sweep, crawl, check, session]) expect(await answer(job(kind)), String(kind)).toBe('ok');
+    for (const kind of [sweep, crawl]) expect(await answer(job((j) => { kind(j); j.safety.writes = 'scoped'; }), { keyType: 'customer' })).toBe('writes_not_allowed');
+    expect(await answer(job((j) => { crawl(j); j.work.startUrls = ['https://elsewhere.test']; }))).toBe('invalid');
+  });
+});
+
+describe('unattended writes: an open job from Hoʻike', () => {
+  const site = (origin: string, over: Raw = {}): Raw => ({ origin, marking: 'test', unattendedWrites: true, ...over });
+  const settings = (...sites: Raw[]): RunnerSettings => runnerSettingsSchema.parse({ sites, allowOpenWrites: false, productionHosts: [] });
+  const open = (change: (j: Raw) => void = () => undefined): Raw => job((j) => { change(j); j.safety.writes = 'open'; });
+  const asked = async (raw: Raw, ctx: Partial<AcceptContext>): Promise<{ ok: boolean; code?: string; message?: string }> => acceptJob(raw, { keyType: 'customer', lookup, ...ctx });
+
+  it('is taken by a customer\'s runner when every origin is a test site with the permission', async () => {
+    expect(await asked(open(), { settings: settings(site(SITE)) })).toMatchObject({ ok: true, job: { safety: { writes: 'open' } } });
+  });
+
+  it('is refused with a hosted key, whatever the settings', async () => {
+    expect(await asked(open(), { keyType: 'hosted', settings: settings(site(SITE)) })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+    expect(await asked(open(), { keyType: 'hosted', sitesCheckedByRunner: true })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+  });
+
+  it('is refused without the permission, and allowOpenWrites alone is not it; the answer names the setting and the site', async () => {
+    const without = { ...settings(site(SITE, { unattendedWrites: undefined })), allowOpenWrites: true };
+    const r = await asked(open(), { settings: without });
+    expect(r).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining('unattendedWrites') });
+    expect(r.message).toContain(SITE);
+    expect(await asked(open(), { settings: settings(site(SITE, { unattendedWrites: false })) })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+  });
+
+  it('loads a settings file from before the permission, and reads it as no', async () => {
+    const old = runnerSettingsSchema.parse({ sites: [{ origin: SITE, marking: 'test' }], allowOpenWrites: true, productionHosts: [] });
+    expect(await asked(open(), { settings: old })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+  });
+
+  it('is refused when the runner has no settings, or the caller forgot to pass them', async () => {
+    expect(await asked(open(), { settings: DEFAULT_RUNNER_SETTINGS })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+    expect(await asked(open(), {})).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+  });
+
+  it('is refused when any origin is not marked as a test site: a second app, a sign-in provider, a recipe\'s page', async () => {
+    const other = 'https://admin.books.test';
+    const second = open((j) => { j.target.baseUrls.admin = other; j.target.allowedOrigins.push(other); j.safety.rules = readOnlyRules([SITE, other]); });
+    expect(await asked(second, { settings: settings(site(SITE)) })).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining(other) });
+    expect(await asked(second, { settings: settings(site(SITE), site(other, { unattendedWrites: undefined })) })).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining(other) });
+    expect(await asked(second, { settings: settings(site(SITE), site(other)) })).toMatchObject({ ok: true });
+    const provider = open((j) => { j.safety.rules.identityOrigins = ['https://id.test']; });
+    expect(await asked(provider, { settings: settings(site(SITE)) })).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining('https://id.test') });
+    const recipes = open((j) => { j.signIn = recipe({ origins: ['https://login.test'] }); j.work.role = 'owner'; });
+    expect(await asked(recipes, { settings: settings(site(SITE)) })).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining('https://login.test') });
+  });
+
+  it.each([
+    ['the same origin', SITE, SITE], ['another port', SITE, 'https://books.test:8443'], ['another scheme', SITE, 'http://books.test'], ['a final dot', SITE, 'https://books.test.'],
+    ['localhost by another name', 'http://localhost:3000', 'http://127.0.0.1:4000'], ['an app.localhost', 'http://localhost:3000', 'http://app.localhost'], ['IPv6 loopback', 'http://localhost:3000', 'http://[::1]:9000'],
+    ['a mapped address', 'http://203.0.113.5:3000', 'http://[::ffff:203.0.113.5]'],
+  ])('is refused when the same host is marked live: %s', async (_name, origin, live) => {
+    const sites = origin === live ? [site(origin, { marking: 'live' })] : [site(origin), { origin: live, marking: 'live' }];
+    const s = { sites, allowOpenWrites: true, productionHosts: [] } as unknown as RunnerSettings;
+    expect(await asked(open(moveTo(origin)), { settings: s })).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining('live') });
+  });
+
+  it('is refused on a production host, from the job or the settings, before any permission', async () => {
+    const s = settings(site(SITE));
+    expect(await asked(open((j) => { j.target.productionHosts = ['books.test']; }), { settings: s })).toMatchObject({ ok: false, code: 'env_not_staging' });
+    expect(await asked(open(), { settings: { ...s, productionHosts: ['books.test'] } })).toMatchObject({ ok: false, code: 'env_not_staging' });
+    expect(await asked(open((j) => { j.target.environment.kind = 'production'; }), { settings: s })).toMatchObject({ ok: false, code: 'env_not_staging' });
+  });
+
+  it.each([
+    ['203.0.113.5', 'https://203.0.113.5'], ['203.0.113.5', 'https://[::ffff:cb00:7105]'], ['[::ffff:203.0.113.5]', 'https://203.0.113.5'],
+    ['localhost', 'http://127.0.0.1'], ['127.0.0.1', 'http://localhost:3000'], ['LOCALHOST.', 'http://[::1]:3000'], ['Books.test.', 'https://books.test'],
+  ])('is refused on a production host in another spelling: %s is %s', async (host, origin) => {
+    const s = settings(site(origin));
+    expect(await asked(open((j) => { moveTo(origin)(j); j.target.productionHosts = [host]; }), { settings: s })).toMatchObject({ ok: false, code: 'env_not_staging' });
+    expect(await asked(open(moveTo(origin)), { settings: { ...s, productionHosts: [host] } })).toMatchObject({ ok: false, code: 'env_not_staging' });
+    expect(addressVerdict(`${origin}/x`, { allowedOrigins: [origin], productionHosts: [host] })).toMatchObject({ ok: false, rule: 'refuse_production_hosts' });
+    expect(await asked(open(moveTo(origin)), { settings: { ...s, productionHosts: ['203.0.113.6', 'other.test'] } })).toMatchObject({ ok: true });
+  });
+
+  it('is for a journey only: no sweep, crawl, sign-in check or live session', async () => {
+    const kinds: Array<(j: Raw) => void> = [
+      (j) => { j.kind = 'sweep'; j.capture = 'recheck'; },
+      (j) => { j.kind = 'crawl'; j.work = { role: 'anonymous', startUrls: [SITE], stopWhenFull: true, checks: [] }; },
+      (j) => { j.kind = 'sign_in_check'; j.signIn = recipe(); j.work = { role: 'owner' }; },
+      (j) => { j.kind = 'session'; j.work = { role: 'anonymous', idleSeconds: 600 }; },
+    ];
+    for (const kind of kinds) {
+      expect(await asked(job(kind), { settings: settings(site(SITE)) }), String(kind)).toMatchObject({ ok: true });
+      expect(await asked(open(kind), { settings: settings(site(SITE)) }), String(kind)).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+      expect(await asked(open(kind), { sitesCheckedByRunner: true }), String(kind)).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+    }
+  });
+
+  it('on Hoʻike\'s side the sites are left to the runner, and everything the job itself says is still checked', async () => {
+    expect(await asked(open(), { sitesCheckedByRunner: true })).toMatchObject({ ok: true });
+    expect(await asked(open((j) => { j.target.productionHosts = ['books.test']; }), { sitesCheckedByRunner: true })).toMatchObject({ ok: false, code: 'env_not_staging' });
+  });
+});
+
+describe('the sign-in recipe', () => {
+  it('names its secrets', () => {
+    const signIn = signInSchema.parse(recipe());
+    expect(secretsNamed(signIn)).toEqual(['owner_email', 'owner_password']);
+    expect(signIn).toEqual(recipe());
+  });
+
+  it.each([
+    ['a value', { kind: 'fill', payload: 'hunter22' }],
+    ['a value beside a name', { kind: 'type', payload: 'x{{secret.owner_password}}' }],
+    ['a script', { kind: 'script', payload: 'document.querySelector("#p").value = "hunter22"' }],
+    ['a raw command', { kind: 'raw', payload: ['fill', '#p', 'hunter22'] }],
+    ['a value typed key by key', { kind: 'press', payload: 'h' }],
+    ['a secret in an address', { kind: 'navigate', payload: '/sign-in?p={{secret.owner_password}}' }],
+    ['a password in an address', { kind: 'navigate', payload: 'https://me:hunter22@books.test/' }],
+  ])('has no way to carry %s', (_what, event) => {
+    expect(signInSchema.safeParse(recipe({ steps: [{ event, ...(event.kind === 'press' || event.kind === 'navigate' ? {} : { targetName: 'Password' }) }] })).success).toBe(false);
+  });
+});
+
+describe('the rules as data', () => {
+  const rules: RequestRules = {
+    ...readOnlyRules([SITE]), everyPath: false, ignoredPaths: ['^/api/ingest/'], readPaths: ['^/api/search$'], allowed: [{ method: 'POST', path: '^/api/groups$' }], whyNot: 'not on the list',
+    denied: { procedures: [{ name: 'mail.send', why: 'emails people' }], paths: [{ path: '^/api/pay', why: 'costs money' }] }, blockedRoutes: ['/api/billing*'], identityOrigins: ['https://id.test'],
+    refusedAddresses: [{ contains: 'Acct-1', why: 'nobody may touch it' }],
+  };
+
+  it('classifies, allows and guards from one set of rules', () => {
+    const kind = (m: string, path: string): string => classifyRequest(rules, m, `${SITE}${path}`);
+    expect([kind('post', '/api/groups'), kind('GET', '/api/groups'), kind('POST', '/api/search'), kind('POST', '/api/ingest/x'), kind('POST', '/page'), kind('DELETE', '/api')]).toEqual(['write', 'read', 'read', 'ignore', 'ignore', 'write']);
+    expect(classifyRequest(rules, 'POST', 'https://other.test/api/x')).toBe('ignore');
+    const scoped = writePolicyOf(rules, 'scoped');
+    expect(scoped.allowed({ method: 'POST', path: '/api/groups?x=1' })).toEqual({ ok: true });
+    expect(scoped.allowed({ method: 'DELETE', path: '/api/groups' })).toEqual({ ok: false, why: 'not on the list' });
+    expect(scoped.refusedAddress!(`${SITE}/a/acct%2D1`)).toBe('nobody may touch it');
+    expect(guardSpecOf(rules, 'scoped')).toEqual({
+      origins: [SITE], blockUnsafe: false, allowUnsafePaths: ['^/api/ingest/', '^/api/search$'], deniedProcedures: [{ proc: 'mail.send', why: 'emails people' }],
+      deniedPaths: [{ pattern: '^/api/pay', why: 'costs money' }], identityOrigins: ['https://id.test'],
+    });
+    expect([guardSpecOf(rules, 'none').blockUnsafe, guardSpecOf(rules, 'open').blockUnsafe]).toEqual([true, false]);
+    expect(guardSpecOf(rules, 'open').deniedPaths).toHaveLength(1); // open writes still never email people or pay
+  });
+
+  it('keeps the browser on the target and off production, in that order of words', () => {
+    const target = { allowedOrigins: [SITE, 'https://www.books.test'], productionHosts: ['www.books.test'] };
+    expect(addressVerdict(`${SITE}/x`, target, rules)).toEqual({ ok: true });
+    expect(addressVerdict('https://www.books.test/x', target)).toMatchObject({ ok: false, rule: 'refuse_production_hosts' }); // even when it is listed as allowed
+    expect(addressVerdict('https://evil.test/', target)).toMatchObject({ ok: false, rule: 'stay_on_allowed_origins' });
+    expect(addressVerdict('javascript:alert(1)', target)).toMatchObject({ ok: false, rule: 'stay_on_allowed_origins' });
+    expect(addressVerdict(`${SITE}/acct-1`, target, rules)).toMatchObject({ ok: false, rule: 'refused_address' });
+    expect(NEVER_OVERRIDABLE.map((r) => r.id)).toEqual(['stay_on_allowed_origins', 'refuse_production_hosts', 'never_record_secrets']);
+  });
+
+  it('finds a secret by name anywhere in what is about to be sent', () => {
+    const secrets = { owner_password: 'p@ss word', owner_email: 'owner@books.test', pin: '12' };
+    expect(secretsFoundIn({ a: [{ text: 'typed p@ss word' }] }, secrets)).toEqual(['owner_password']);
+    expect(secretsFoundIn({ url: '/x?p=p%40ss%20word', 'owner@books.test': 1 }, secrets)).toEqual(['owner_password', 'owner_email']);
+    expect(secretsFoundIn({ text: 'room 12' }, secrets)).toEqual([]); // too short to tell from ordinary text
+  });
+});
+
+describe('using a runner directly', () => {
+  const settings = (over: Partial<RunnerSettings> = {}): RunnerSettings => runnerSettingsSchema.parse({ ...DEFAULT_RUNNER_SETTINGS, ...over });
+  const marked = settings({ sites: [{ origin: SITE, marking: 'test' }, { origin: 'https://live.test', marking: 'live' }], allowOpenWrites: true, productionHosts: ['books.test'] });
+
+  it('opens localhost, asks about any other address, and refuses production whatever it is marked', () => {
+    for (const u of ['http://localhost:3000/x', 'http://127.0.0.1:8080', 'http://[::1]:3000', 'http://app.localhost']) expect(directUseVerdict(u, settings())).toEqual({ verdict: 'open' });
+    for (const u of [SITE, 'http://192.168.1.4', 'https://localhost.evil.test', 'https://127.0.0.1.evil.test']) expect(directUseVerdict(u, settings())).toMatchObject({ verdict: 'ask' });
+    expect(directUseVerdict('https://live.test/a', marked)).toEqual({ verdict: 'open', marking: 'live' });
+    expect(directUseVerdict(SITE, marked)).toMatchObject({ verdict: 'refused' });
+    expect(directUseVerdict('file:///etc/passwd', marked)).toMatchObject({ verdict: 'refused' });
+  });
+
+  it('all of localhost is one host, a mapped IPv6 address is its IPv4 one, and live wins when entries disagree', () => {
+    const liveLocal = settings({ sites: [{ origin: 'http://localhost:3000', marking: 'live' }] });
+    for (const u of ['http://127.0.0.1:3000', 'http://127.1:3000', 'http://127.0.0.2:3000', 'http://[::1]:3000', 'http://app.localhost:3000', 'http://[::ffff:127.0.0.1]:3000', 'http://0.0.0.0:3000', 'http://0:3000', 'http://[::]:3000']) {
+      expect(liveOnSameHost(u, liveLocal), u).toBe('http://localhost:3000');
+    }
+    const liveIp = settings({ sites: [{ origin: 'http://203.0.113.5', marking: 'live' }] });
+    for (const u of ['http://[::ffff:203.0.113.5]/', 'http://[::ffff:cb00:7105]/', 'http://203.0.113.5:8080/']) expect(liveOnSameHost(u, liveIp), u).toBe('http://203.0.113.5');
+    expect(liveOnSameHost('http://203.0.113.6/', liveIp)).toBeUndefined();
+    expect(liveOnSameHost('https://example.test', liveLocal)).toBeUndefined();
+    expect(directUseVerdict('http://[::ffff:7f00:1]:3000', settings())).toEqual({ verdict: 'open' });
+    const both = (order: Array<'test' | 'live'>) => settings({ sites: order.map((marking, i) => ({ origin: i === 0 ? 'https://staging.example.test.' : 'https://staging.example.test', marking })) });
+    for (const order of [['test', 'live'], ['live', 'test']] as const) {
+      expect(siteMarking('https://staging.example.test', both([...order])), order.join()).toBe('live');
+      expect(writeModeVerdict('open', { from: 'direct', keyType: 'customer', origins: ['https://staging.example.test'], settings: { ...both([...order]), allowOpenWrites: true } }).ok).toBe(false);
+    }
+  });
+
+  it('allows open writes only for a customer, used directly, on a marked test site, with permission', () => {
+    const at = { from: 'direct', keyType: 'customer', origins: [SITE], settings: marked } as const;
+    expect(writeModeVerdict('open', at)).toEqual({ ok: true });
+    for (const change of [{ from: 'job' }, { keyType: 'hosted' }, { origins: [] }, { origins: ['http://localhost:3000'] }, { origins: [SITE, 'https://live.test'] }, { settings: { ...marked, allowOpenWrites: false } }] as const) {
+      expect(writeModeVerdict('open', { ...at, ...change }).ok, JSON.stringify(change)).toBe(false);
+    }
+    expect(writeModeVerdict('none', { ...at, origins: ['https://live.test'] })).toEqual({ ok: true });
+  });
+});
+
+describe('events and transport', () => {
+  const step = (over: Raw = {}): Raw => ({
+    contract: CONTRACT_VERSION, jobId: 'jr_1', type: 'step', step: 0, status: 'pass', action: 'Open /books', diffs: [], checks: [], screenChecks: [], writes: [], times: { started: 1, judged: 2, ended: 3 }, ...over,
+  });
+  const page = { url: `${SITE}/books`, route: '/books', sig: 's', elements: [{ role: 'link', name: 'Dune' }] };
+  const usage = { browserSeconds: 4.2, bytesCaptured: 10, bytesUploaded: 10, picturesTaken: 1, picturesKept: 1 };
+
+  it('keys an event by its job and step, so a repeat is the same event', () => {
+    const e = acceptEvent(step());
+    expect(e.ok && eventKey(e.event)).toBe('jr_1:step:0');
+    expect(eventKey({ jobId: 'jr_1', type: 'finished' })).toBe('jr_1:finished');
+  });
+
+  it('has no place for what must not leave: bodies, cookies, storage, a typed value, a script\'s output', () => {
+    expect(acceptEvent(step({ after: page })).ok).toBe(true);
+    const request = { method: 'GET', url: '/x', startMs: 0, failed: false };
+    for (const leak of [
+      { cookies: [] }, { storage: {} }, { result: 'x' },
+      { observation: { console: [], network: [{ ...request, responseBody: 'x' }] } },
+      { observation: { console: [], network: [{ ...request, headers: {} }] } },
+      { after: { ...page, elements: [{ role: 'textbox', name: 'Password', value: 'hunter22' }] } },
+    ]) expect(acceptEvent(step(leak)), JSON.stringify(leak)).toMatchObject({ ok: false, code: 'invalid' });
+  });
+
+  it('checks a fingerprint\'s size, and takes a picture that is new, the same or missing', () => {
+    const fingerprint = { method: 1, image: { width: 2, height: 1 }, columns: 2, rows: 1, colors: 'ffffff000000', text: SHA, sig: 's' };
+    expect(pictureFingerprintSchema.safeParse(fingerprint).success).toBe(true);
+    expect(pictureFingerprintSchema.safeParse({ ...fingerprint, colors: 'ffffff' }).success).toBe(false);
+    for (const picture of [{ kept: 'uploaded', pictureId: 'shot_1', sha256: SHA, bytes: 9, fingerprint, why: 'first' }, { kept: 'same', sameAs: 'shot_0' }, { kept: 'none', reason: 'the browser closed' }]) expect(acceptEvent(step({ picture })).ok).toBe(true);
+  });
+
+  it('carries claims, heartbeats, batches and uploads through JSON unchanged', () => {
+    const ids = { contract: CONTRACT_VERSION, jobId: 'jr_1', leaseId: 'lease_1' };
+    const finished = { contract: CONTRACT_VERSION, jobId: 'jr_1', type: 'finished', at: 9, status: 'passed', summary: { steps: 1, failed: false, failedSteps: [] }, usage };
+    const file = { ref: 'a', step: 0, contentType: 'image/png', bytes: 10, sha256: SHA };
+    const messages = [
+      [claimRequestSchema, { contract: CONTRACT_VERSION, runner: { version: '0.1.0', platform: 'linux/arm64' }, kinds: ['journey'], free: 1, waitMs: 25_000 }],
+      [claimResponseSchema, { status: 'none' }],
+      [claimResponseSchema, { status: 'job', job: job(), heartbeatSeconds: 15, leaseExpiresAt: 99 }],
+      [heartbeatRequestSchema, { contract: CONTRACT_VERSION, jobs: [{ jobId: 'jr_1', leaseId: 'lease_1' }] }],
+      [heartbeatResponseSchema, { jobs: [{ jobId: 'jr_1', leaseId: 'lease_1', state: 'cancel' }] }],
+      [eventsRequestSchema, { ...ids, events: [step(), finished] }],
+      [uploadRequestSchema, { ...ids, files: [file] }],
+      [uploadResponseSchema, { uploads: [{ ref: 'a', pictureId: 'shot_1', method: 'PUT', url: 'https://bucket.example/x?sig=1', headers: { 'content-length': '10' }, expiresAt: 99 }] }],
+    ] as const;
+    for (const [schema, message] of messages) expect(schema.parse(JSON.parse(JSON.stringify(message)))).toEqual(message);
+    expect(claimRequestSchema.safeParse({ ...messages[0][1], keyType: 'customer' }).success).toBe(false);
+    expect(eventsRequestSchema.safeParse({ ...ids, events: [step({ jobId: 'jr_2' })] }).success).toBe(false);
+    expect(uploadRequestSchema.safeParse({ ...ids, files: [{ ...file, key: 'mine.png' }] }).success).toBe(false);
+    expect(uploadRequestSchema.safeParse({ ...ids, files: [{ ...file, contentType: 'text/html' }] }).success).toBe(false);
+  });
+});

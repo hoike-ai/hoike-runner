@@ -1,0 +1,17 @@
+{
+ "messages": [
+  {
+   "type": "log",
+   "text": "hello"
+  },
+  {
+   "type": "warning",
+   "text": "slow Bearer TOPSECRET thing"
+  },
+  {
+   "type": "error",
+   "text": "save failed https://x.test/cb?code=SECRET123&n=1",
+   "args": []
+  }
+ ]
+}

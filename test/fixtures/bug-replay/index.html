@@ -1,0 +1,11 @@
+<!doctype html><title>Probe</title><button id="go" onclick="go()">Save</button>
+<script>
+console.log('hello'); console.warn('careful'); console.error('plain error');
+async function go(){
+  console.warn('careful on click'); console.error('save failed Bearer TOPSECRET');
+  await fetch('/api/ok?token=abc123&x=1',{headers:{Authorization:'Bearer TOPSECRET'}});
+  await fetch('/api/save',{method:'POST',body:JSON.stringify({pw:'hunter2'})});
+  await fetch('/missing.png');
+  setTimeout(()=>{throw new Error('boom token=SECRET123')},0);
+}
+</script>

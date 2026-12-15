@@ -1,0 +1,155 @@
+import { z } from 'zod';
+import { deviceSchema, dialogAnswerSchema, guardSettingsSchema, journeyStepSchema, storySchema } from '../control/step-schema.js';
+import type { DeviceSpec, DialogAnswer, GuardSettings, JourneyStep, Story } from '../control/types.js';
+import { hostSchema, httpUrlSchema, idSchema, originOf, originSchema, refuseWith, type SchemaOf } from './parts.js';
+import { jobWriteModeSchema, requestRulesSchema } from './safety.js';
+import { lastPictureSchema, runnerTestSchema } from './shared.js';
+import { signInSchema } from './sign-in.js';
+import { CONTRACT_VERSION } from './version.js';
+
+// The job: everything a runner needs for one piece of work, so that it never asks Hoʻike a question while it works. It holds no secret
+// value, no storage key and no address of Hoʻike's own.
+
+export const JOB_KINDS = ['journey', 'sweep', 'crawl', 'sign_in_check', 'session'] as const;
+export type JobKind = (typeof JOB_KINDS)[number];
+
+const roleSchema = z.string().min(1).max(100);
+
+const targetSchema = z.object({
+  product: z.object({ id: idSchema }).strict(),
+  /** The runner refuses any kind but `tested`, whatever Hoʻike checked before it queued the job. */
+  environment: z.object({ id: idSchema, name: z.string().min(1).max(200), kind: z.enum(['tested', 'production', 'other']) }).strict(),
+  /** Where the browser starts, and what a path such as `/pricing` is relative to. */
+  baseUrl: httpUrlSchema,
+  /** Every app of the environment, by its key. */
+  baseUrls: z.record(httpUrlSchema),
+  allowedOrigins: z.array(originSchema).min(1).max(50),
+  /**
+   * Production hosts of the job's OWN workspace. Hoʻike's fence knows every workspace's; a job must never carry another customer's (it may go to a third party's machine).
+   */
+  productionHosts: z.array(hostSchema).max(1000),
+}).strict();
+export type JobTarget = z.infer<typeof targetSchema>;
+
+/** The checks of one screen, for a route and role. The standard checks (the page has an address, it shows no error) always run and are not listed. */
+const screenChecksSchema = z.object({
+  /** A route pattern such as `/books/:id`. */
+  route: z.string().min(1).max(500),
+  role: roleSchema,
+  /** The screen's name, for the words of a result. */
+  name: z.string().max(300).optional(),
+  navHasNames: z.array(z.string()).max(200).optional(),
+  formHasControls: z.array(z.string()).max(200).optional(),
+  tests: z.array(runnerTestSchema).max(500),
+}).strict();
+export type ScreenChecks = z.infer<typeof screenChecksSchema>;
+
+const journeyWorkSchema = z.object({
+  journeyId: idSchema,
+  /** The pinned version. Absent only for a journey that has none. */
+  versionId: idSchema.optional(),
+  name: z.string().min(1).max(500),
+  role: roleSchema,
+  steps: z.array(journeyStepSchema as unknown as SchemaOf<JourneyStep>).max(2000),
+  story: (storySchema as unknown as SchemaOf<Story>).optional(),
+  guards: (guardSettingsSchema as unknown as SchemaOf<GuardSettings>).optional(),
+  dialogPolicy: (dialogAnswerSchema as unknown as SchemaOf<DialogAnswer>).optional(),
+  /** Which steps to record, 0-based. Earlier ones are replayed without a record. `only` is one step; otherwise `from` and `to`, each optional. */
+  window: z.union([z.object({ only: z.number().int().min(0) }).strict(), z.object({ from: z.number().int().min(0).optional(), to: z.number().int().min(0).optional() }).strict()]),
+  /** What the `{{fixture.*}}` and `{{gen.*}}` tokens of the steps stand for. Never a secret. */
+  templates: z.object({ fixture: z.record(z.string()), tag: z.string().min(1).max(40) }).strict(),
+  checks: z.array(screenChecksSchema).max(2000),
+  pictures: z.array(lastPictureSchema).max(2000),
+  /** M2: how the runner keeps pictures (the product's mode). Absent: every picture is kept, as before M2. `pictures` is what it compares with. */
+  pictureMode: z.enum(['off', 'shadow', 'on']).optional(),
+}).strict();
+export type JourneyWork = z.infer<typeof journeyWorkSchema>;
+
+const crawlWorkSchema = z.object({
+  role: roleSchema,
+  startUrls: z.array(httpUrlSchema).min(1).max(100),
+  maxStates: z.number().int().min(1).max(5000).optional(),
+  maxDepth: z.number().int().min(0).max(100).optional(),
+  /** Stop as soon as `maxStates` is reached. */
+  stopWhenFull: z.boolean(),
+  checks: z.array(screenChecksSchema).max(2000),
+}).strict();
+
+/** What a review capture measures against: numbers from the rubric and the product, never the rubric itself. */
+const reviewSettingsSchema = z.object({
+  thresholds: z.record(z.number()).optional(),
+  tokens: z.object({ colors: z.array(z.string().max(100)).max(200), fonts: z.array(z.string().max(200)).max(200) }).strict().optional(),
+  primarySelector: z.string().max(300).optional(),
+}).strict();
+export type ReviewSettings = z.infer<typeof reviewSettingsSchema>;
+
+const common = {
+  contract: z.literal(CONTRACT_VERSION),
+  jobId: idSchema,
+  /** Who holds the job now. A result that names an older lease is refused. */
+  leaseId: idSchema,
+  target: targetSchema,
+  signIn: signInSchema,
+  safety: z.object({ writes: jobWriteModeSchema, rules: requestRulesSchema }).strict(),
+  browser: z.object({ device: deviceSchema as unknown as SchemaOf<DeviceSpec>, userAgent: z.string().min(1).max(500).optional() }).strict(),
+  /** For a job whose capture is `review`. */
+  review: reviewSettingsSchema.optional(),
+  /** The job ends by itself after this long. */
+  maxSeconds: z.number().int().min(1).max(24 * 3600),
+};
+
+export const jobSchema = z.discriminatedUnion('kind', [
+  z.object({ ...common, kind: z.literal('journey'), capture: z.enum(['light', 'full', 'review']), work: journeyWorkSchema }).strict(),
+  /** Screens visited again on a new build: a journey that judges nothing. */
+  z.object({ ...common, kind: z.literal('sweep'), capture: z.literal('recheck'), work: journeyWorkSchema }).strict(),
+  z.object({ ...common, kind: z.literal('crawl'), capture: z.enum(['light', 'full', 'review']), work: crawlWorkSchema }).strict(),
+  /** Signs in and ends. */
+  z.object({
+    ...common, kind: z.literal('sign_in_check'), capture: z.enum(['light', 'full']),
+    /** `startPath` is where the check lands: the role's first discovery start path. */
+    work: z.object({ role: roleSchema, startPath: z.string().min(1).max(500).startsWith('/').optional() }).strict(),
+  }).strict(),
+  /** A live session: what it does arrives as commands, not in the job. */
+  z.object({
+    ...common, kind: z.literal('session'), capture: z.enum(['light', 'full', 'review']),
+    work: z.object({ role: roleSchema, guards: (guardSettingsSchema as unknown as SchemaOf<GuardSettings>).optional(), dialogPolicy: (dialogAnswerSchema as unknown as SchemaOf<DialogAnswer>).optional(), idleSeconds: z.number().int().min(1).max(24 * 3600) }).strict(),
+  }).strict(),
+]).superRefine((job, ctx) => {
+  const { target, safety, signIn } = job;
+  const bad = (message: string, path: Array<string | number>): void => refuseWith(ctx, 'invalid', message, path);
+  const inside = (url: string, path: Array<string | number>): void => {
+    if (!target.allowedOrigins.includes(originOf(url) ?? '')) bad(`${url.slice(0, 200)} is outside the job's allowed origins`, path);
+  };
+
+  inside(target.baseUrl, ['target', 'baseUrl']);
+  for (const [app, url] of Object.entries(target.baseUrls)) inside(url, ['target', 'baseUrls', app]);
+  // An origin the browser may visit and no rule judges would be one where a write passes unseen.
+  for (const [i, origin] of target.allowedOrigins.entries()) {
+    if (!safety.rules.origins.includes(origin) && !safety.rules.identityOrigins.includes(origin)) bad(`no write rule covers ${origin}`, ['target', 'allowedOrigins', i]);
+  }
+
+  if (job.work.role !== signIn.role) bad(`the work is for the role ${job.work.role}, and the job signs in as ${signIn.role}`, ['signIn', 'role']);
+  if (job.kind === 'sign_in_check' && signIn.how !== 'recipe') bad('a sign-in check needs a sign-in recipe', ['signIn']);
+  if (job.kind === 'crawl') job.work.startUrls.forEach((u, i) => inside(u, ['work', 'startUrls', i]));
+  if (job.kind !== 'journey' && safety.writes === 'open') refuseWith(ctx, 'writes_not_allowed', `only a journey may change data on the site, and this job is a ${job.kind.replace(/_/g, ' ')}`, ['safety', 'writes']);
+  else if ((job.kind === 'crawl' || job.kind === 'sweep') && safety.writes !== 'none') refuseWith(ctx, 'writes_not_allowed', `a ${job.kind} only looks: its write mode is none`, ['safety', 'writes']);
+
+  if (job.kind === 'journey' || job.kind === 'sweep') {
+    const { steps, window, pictures } = job.work;
+    const within = (n: number | undefined, path: Array<string | number>): void => {
+      if (n !== undefined && n >= steps.length) bad(`step ${String(n)} is outside the journey's ${String(steps.length)} steps`, path);
+    };
+    if ('only' in window) within(window.only, ['work', 'window', 'only']);
+    else {
+      within(window.from, ['work', 'window', 'from']);
+      within(window.to, ['work', 'window', 'to']);
+      if (window.from !== undefined && window.to !== undefined && window.to < window.from) bad('the window ends before it starts', ['work', 'window']);
+    }
+    pictures.forEach((p, i) => within(p.step, ['work', 'pictures', i, 'step']));
+    if (new Set(pictures.map((p) => p.step)).size !== pictures.length) bad('a step has two last pictures', ['work', 'pictures']);
+  }
+});
+
+/** A job as it was checked. */
+export type Job = z.infer<typeof jobSchema>;
+export type JobOf<K extends JobKind> = Extract<Job, { kind: K }>;

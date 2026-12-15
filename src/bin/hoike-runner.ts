@@ -1,0 +1,83 @@
+#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+import { platform, arch } from 'node:os';
+import { RunnerClient, KeyRefused } from '../serve/client.js';
+import { ConfigError, readServeConfig } from '../serve/config.js';
+import { makeExecutor } from '../serve/execute.js';
+import { runMcp } from '../local/run.js';
+import { DEFAULT_RUNNER_SETTINGS } from '../contract/safety.js';
+import { loadSettings, settingsPathOf } from '../local/settings.js';
+import { hostPortsOf, inContainer, startHostForwarder, type HostAccess } from '../net/host-forwarder.js';
+import { loadSecrets } from '../secrets/store.js';
+import { serve } from '../serve/serve.js';
+
+// hoike-runner serve   long-polls Hoʻike for jobs and runs them (the hosted runner's container and a customer's)
+// hoike-runner mcp     Claude's tools on this machine, over stdio, with files in .hoike/ and no Hoʻike account
+// In a container, an app on the computer around it is opened as http://localhost:<port>: list the ports in HOIKE_HOST_PORTS (default 3000).
+// Test passwords are read by name from HOIKE_SECRETS_FILE (a mounted file) or HOIKE_SECRET_<NAME>; only their names are ever said.
+// A key is read from HOIKE_RUNNER_KEY_FILE (a mounted file) or HOIKE_RUNNER_KEY, and is never printed.
+
+const VERSION = ((): string => {
+  try {
+    return (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version?: string }).version ?? '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+})();
+
+const log = (line: string): void => { process.stderr.write(`${new Date().toISOString()} ${line}\n`); };
+
+async function main(argv: string[]): Promise<number> {
+  const [command] = argv;
+  if (command === 'serve') return runServe();
+  if (command === 'mcp') return runMcp(argv.slice(1), VERSION, log);
+  process.stderr.write('usage: hoike-runner serve | mcp [--dir <folder>]\n');
+  return command === undefined || command === '--help' || command === '-h' ? 0 : 2;
+}
+
+async function runServe(): Promise<number> {
+  let config;
+  try {
+    config = readServeConfig(process.env);
+  } catch (err) {
+    log(err instanceof ConfigError ? err.message : 'The runner could not read its settings.');
+    return 78;
+  }
+  // What only a customer's runner has: its own settings, named secrets, and the way to apps on the computer around its container. Hoʻike's own runner is given none of them: a test sign-in comes with the lease of the job that needs it.
+  let settings = DEFAULT_RUNNER_SETTINGS;
+  let secrets;
+  let hostAccess: HostAccess | undefined;
+  if (config.keyType === 'customer') {
+    try {
+      const loaded = loadSettings(settingsPathOf(process.env));
+      if (loaded.problem !== undefined) throw new Error(loaded.problem); // it may name hosts that must stay refused
+      settings = loaded.settings;
+      secrets = loadSecrets(process.env);
+      if (inContainer(process.env)) hostAccess = await startHostForwarder({ ports: hostPortsOf(process.env), log });
+    } catch (err) {
+      log(err instanceof Error ? err.message : 'The runner could not read its settings.');
+      return 78;
+    }
+    if (secrets.names().length > 0) log(`secrets by name: ${secrets.names().join(', ')}`);
+    if (hostAccess !== undefined) log(`localhost ports passed on to this computer: ${[...hostAccess.ports].join(', ')}`);
+  }
+  const abort = new AbortController();
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { log(`${sig}: stopping`); abort.abort(); });
+  log(`hoike-runner ${VERSION} serving ${config.url} as a ${config.keyType} runner`);
+  try {
+    await serve({
+      client: new RunnerClient({ baseUrl: config.url, key: config.key, behindProxy: config.egressProxy !== undefined, ...(config.egressProxy !== undefined ? { egressProxy: config.egressProxy } : {}) }),
+      config, version: VERSION, platform: `${platform()}-${arch()}`, kinds: config.keyType === 'customer' ? ['journey', 'sweep', 'sign_in_check', 'session'] : ['journey', 'sweep', 'sign_in_check', 'session'],
+      execute: makeExecutor({ keyType: config.keyType, version: VERSION, settings, maxSessions: config.concurrency, ...(secrets !== undefined ? { secrets } : {}), ...(hostAccess !== undefined ? { hostAccess } : {}) }), signal: abort.signal, log,
+    });
+    return 0;
+  } catch (err) {
+    if (err instanceof KeyRefused) { log('Hoʻike refused this runner’s key. Make a new one and start the runner again.'); return 77; }
+    log(`stopped: ${err instanceof Error ? err.message : 'error'}`);
+    return 1;
+  } finally {
+    await hostAccess?.close();
+  }
+}
+
+main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err: unknown) => { log(`stopped: ${err instanceof Error ? err.name : 'error'}`); process.exitCode = 1; });

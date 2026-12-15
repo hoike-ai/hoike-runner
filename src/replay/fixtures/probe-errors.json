@@ -1,0 +1,10 @@
+{
+ "errors": [
+  {
+   "text": "Uncaught Error: boom\n    at save (app.js:10:5) token=SECRET123",
+   "line": 10,
+   "column": 5,
+   "url": "http://127.0.0.1:8123/app.js"
+  }
+ ]
+}

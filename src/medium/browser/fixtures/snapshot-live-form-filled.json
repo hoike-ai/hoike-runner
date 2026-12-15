@@ -1,0 +1,110 @@
+{
+ "origin": "file:///fixture/form.html",
+ "refs": {
+  "e1": {
+   "name": "Main",
+   "role": "navigation"
+  },
+  "e10": {
+   "name": "Show date picker Show date picker",
+   "role": "button"
+  },
+  "e11": {
+   "name": "Show local date and time picker Show local date and time picker",
+   "role": "button"
+  },
+  "e12": {
+   "name": "Show time picker Show time picker",
+   "role": "button"
+  },
+  "e13": {
+   "name": "Weekly",
+   "role": "option"
+  },
+  "e14": {
+   "name": "Biweekly",
+   "role": "option"
+  },
+  "e15": {
+   "name": "Month Month",
+   "role": "spinbutton"
+  },
+  "e16": {
+   "name": "Day Day",
+   "role": "spinbutton"
+  },
+  "e17": {
+   "name": "Year Year",
+   "role": "spinbutton"
+  },
+  "e18": {
+   "name": "Month Month",
+   "role": "spinbutton"
+  },
+  "e19": {
+   "name": "Day Day",
+   "role": "spinbutton"
+  },
+  "e2": {
+   "name": "Plan a meeting",
+   "role": "heading"
+  },
+  "e20": {
+   "name": "Year Year",
+   "role": "spinbutton"
+  },
+  "e21": {
+   "name": "Hours Hours",
+   "role": "spinbutton"
+  },
+  "e22": {
+   "name": "Minutes Minutes",
+   "role": "spinbutton"
+  },
+  "e23": {
+   "name": "AM/PM AM/PM",
+   "role": "spinbutton"
+  },
+  "e24": {
+   "name": "Hours Hours",
+   "role": "spinbutton"
+  },
+  "e25": {
+   "name": "Minutes Minutes",
+   "role": "spinbutton"
+  },
+  "e26": {
+   "name": "AM/PM AM/PM",
+   "role": "spinbutton"
+  },
+  "e3": {
+   "name": "Home",
+   "role": "link"
+  },
+  "e4": {
+   "name": "Remind me",
+   "role": "checkbox"
+  },
+  "e5": {
+   "name": "Save",
+   "role": "button"
+  },
+  "e6": {
+   "name": "More options",
+   "role": "button"
+  },
+  "e7": {
+   "name": "Open dialog",
+   "role": "button"
+  },
+  "e8": {
+   "name": "Title",
+   "role": "textbox"
+  },
+  "e9": {
+   "name": "Cadence",
+   "role": "combobox"
+  }
+ },
+ "snapshot": "- banner\n  - navigation \"Main\" [ref=e1]\n    - link \"Home\" [ref=e3]\n- main\n  - heading \"Plan a meeting\" [level=1, ref=e2]\n  - paragraph\n    - StaticText \"Oops! That date/time overlaps another meeting.\"\n  - form \"Meeting\"\n    - LabelText\n      - StaticText \"Title \"\n      - textbox \"Title\" [ref=e8]: Chapter \"3\": 4\n        - StaticText \"Chapter \\\"3\\\": 4\"\n    - LabelText\n      - StaticText \"Cadence \"\n      - combobox \"Cadence\" [expanded=false, ref=e9]: Weekly\n        - MenuListPopup\n          - option \"Weekly\" [selected, ref=e13]\n          - option \"Biweekly\" [ref=e14]\n    - LabelText\n      - StaticText \"Date \"\n      - Date \"Date\": 2026-12-01\n        - generic\n          - spinbutton \"Month Month\" [ref=e15]: 12\n            - StaticText \"12\"\n          - StaticText \"/\"\n          - spinbutton \"Day Day\" [ref=e16]: 1\n            - StaticText \"01\"\n          - StaticText \"/\"\n          - spinbutton \"Year Year\" [ref=e17]: 2026\n            - StaticText \"2026\"\n        - button \"Show date picker Show date picker\" [ref=e10]\n    - LabelText\n      - StaticText \"Starts \"\n      - DateTime \"Starts\": 2027-07-15T18:05\n        - generic\n          - spinbutton \"Month Month\" [ref=e18]: 7\n            - StaticText \"07\"\n          - StaticText \"/\"\n          - spinbutton \"Day Day\" [ref=e19]: 15\n            - StaticText \"15\"\n          - StaticText \"/\"\n          - spinbutton \"Year Year\" [ref=e20]: 2027\n            - StaticText \"2027\"\n          - StaticText \", \"\n          - spinbutton \"Hours Hours\" [ref=e21]: 6\n            - StaticText \"06\"\n          - StaticText \":\"\n          - spinbutton \"Minutes Minutes\" [ref=e22]: 5\n            - StaticText \"05\"\n          - StaticText \" \"\n          - spinbutton \"AM/PM AM/PM\" [ref=e23]: 2\n            - StaticText \"PM\"\n        - button \"Show local date and time picker Show local date and time picker\" [ref=e11]\n    - LabelText\n      - StaticText \"Time \"\n      - InputTime \"Time\"\n        - generic\n          - spinbutton \"Hours Hours\" [ref=e24]: 0\n            - StaticText \"--\"\n          - StaticText \":\"\n          - spinbutton \"Minutes Minutes\" [ref=e25]: 0\n            - StaticText \"--\"\n          - StaticText \" \"\n          - spinbutton \"AM/PM AM/PM\" [ref=e26]: 0\n            - StaticText \"--\"\n        - button \"Show time picker Show time picker\" [ref=e12]\n    - checkbox \"Remind me\" [checked=true, ref=e4]\n    - button \"Save\" [disabled, ref=e5]\n    - button \"More options\" [expanded=true, ref=e6]\n    - button \"Open dialog\" [ref=e7]\n  - paragraph\n    - StaticText \"Last saved: never\""
+}

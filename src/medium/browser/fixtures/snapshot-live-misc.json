@@ -1,0 +1,62 @@
+{
+ "origin": "file:///fixture/misc.html",
+ "refs": {
+  "e1": {
+   "name": "Notifications",
+   "role": "switch"
+  },
+  "e10": {
+   "name": "Ann",
+   "role": "cell"
+  },
+  "e11": {
+   "name": "Leader",
+   "role": "cell"
+  },
+  "e12": {
+   "name": "Alpha",
+   "role": "option"
+  },
+  "e13": {
+   "name": "Beta",
+   "role": "option"
+  },
+  "e14": {
+   "name": "Gamma",
+   "role": "option"
+  },
+  "e2": {
+   "name": "Small",
+   "role": "radio"
+  },
+  "e3": {
+   "name": "Large",
+   "role": "radio"
+  },
+  "e4": {
+   "name": "Notes",
+   "role": "textbox"
+  },
+  "e5": {
+   "name": "Password",
+   "role": "textbox"
+  },
+  "e6": {
+   "name": "Groups",
+   "role": "listbox"
+  },
+  "e7": {
+   "name": "with link",
+   "role": "link"
+  },
+  "e8": {
+   "name": "Name",
+   "role": "columnheader"
+  },
+  "e9": {
+   "name": "Role",
+   "role": "columnheader"
+  }
+ },
+ "snapshot": "- main\n  - alert\n    - StaticText \"Heads up: saved \\\"twice\\\"\"\n  - status\n    - StaticText \"Draft ready\"\n  - list\n    - listitem [level=1]\n      - ListMarker \"• \"\n      - StaticText \"First item\"\n    - listitem [level=1]\n      - ListMarker \"• \"\n      - StaticText \"Second item \"\n      - link \"with link\" [ref=e7]\n  - table\n    - row\n      - columnheader \"Name\" [ref=e8]\n      - columnheader \"Role\" [ref=e9]\n    - row\n      - cell \"Ann\" [ref=e10]\n      - cell \"Leader\" [ref=e11]\n  - image \"Logo mark\"\n  - group \"Size\"\n    - Legend\n      - StaticText \"Size\"\n    - radio \"Small\" [checked=true, ref=e2]\n    - radio \"Large\" [checked=false, ref=e3]\n  - switch \"Notifications\" [checked=true, ref=e1]\n    - StaticText \"On\"\n  - LabelText\n    - StaticText \"Notes \"\n    - textbox \"Notes\" [ref=e4]: line one\nline two\n      - generic\n        - StaticText \"line one\"\n        - LineBreak \"\\n\"\n        - StaticText \"line two\"\n  - LabelText\n    - StaticText \"Password \"\n    - textbox \"Password\" [ref=e5]: •••••••\n      - StaticText \"•••••••\"\n  - LabelText\n    - StaticText \"Groups \"\n    - listbox \"Groups\" [ref=e6]\n      - option \"Alpha\" [selected, ref=e12]\n      - option \"Beta\" [ref=e13]\n      - option \"Gamma\" [selected, ref=e14]\n  - group\n    - DisclosureTriangle \"Details\" [expanded=false]\n      - StaticText \"Details\"\n  - paragraph\n    - StaticText \"Mixed \"\n    - strong\n      - StaticText \"bold\"\n    - StaticText \" and plain text.\"\n  - alertdialog \"Warning\"\n    - paragraph\n      - StaticText \"Careful now\""
+}

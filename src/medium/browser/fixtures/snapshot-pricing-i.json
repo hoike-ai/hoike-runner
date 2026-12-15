@@ -1,0 +1,50 @@
+{
+ "origin": "file:///fixture/page.html",
+ "refs": {
+  "e1": {
+   "name": "Main",
+   "role": "navigation"
+  },
+  "e10": {
+   "name": "Send",
+   "role": "button"
+  },
+  "e11": {
+   "name": "Email",
+   "role": "textbox"
+  },
+  "e2": {
+   "name": "Pricing",
+   "role": "heading"
+  },
+  "e3": {
+   "name": "Plans",
+   "role": "region"
+  },
+  "e4": {
+   "name": "For members",
+   "role": "link"
+  },
+  "e5": {
+   "name": "For members",
+   "role": "link"
+  },
+  "e6": {
+   "name": "For members",
+   "role": "link"
+  },
+  "e7": {
+   "name": "Pricing",
+   "role": "link"
+  },
+  "e8": {
+   "name": "Choose",
+   "role": "button"
+  },
+  "e9": {
+   "name": "Choose",
+   "role": "button"
+  }
+ },
+ "snapshot": "- navigation \"Main\" [ref=e1]\n  - link \"For members\" [ref=e6]\n  - link \"Pricing\" [ref=e7]\n- heading \"Pricing\" [level=1, ref=e2]\n- region \"Plans\" [ref=e3]\n  - button \"Choose\" [ref=e8]\n  - button \"Choose\" [ref=e9]\n- textbox \"Email\" [ref=e11]\n- button \"Send\" [ref=e10]\n- link \"For members\" [ref=e4]\n- link \"For members\" [ref=e5]"
+}

@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Connect probe</title></head>
+<body>
+  <main>
+    <h1>Connect</h1>
+    <!-- An OAuth connect: the app shows "Connecting" and moves to another origin when its awaited call returns, a while after the click. -->
+    <button id="connect" onclick="document.getElementById('out').textContent='Connecting'; setTimeout(function () { location.href = '__OUTSIDE__/outside.html'; }, __DELAY__)">Connect</button>
+    <!-- A script-scheduled move needs no button: window.__go(ms) is called from a script step. -->
+    <p id="out">idle</p>
+  </main>
+</body>
+</html>

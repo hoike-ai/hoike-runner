@@ -1,0 +1,50 @@
+{
+ "origin": "file:///fixture/page.html",
+ "refs": {
+  "e1": {
+   "name": "Main",
+   "role": "navigation"
+  },
+  "e10": {
+   "name": "Send",
+   "role": "button"
+  },
+  "e11": {
+   "name": "Email",
+   "role": "textbox"
+  },
+  "e2": {
+   "name": "Pricing",
+   "role": "heading"
+  },
+  "e3": {
+   "name": "Plans",
+   "role": "region"
+  },
+  "e4": {
+   "name": "For members",
+   "role": "link"
+  },
+  "e5": {
+   "name": "For members",
+   "role": "link"
+  },
+  "e6": {
+   "name": "For members",
+   "role": "link"
+  },
+  "e7": {
+   "name": "Pricing",
+   "role": "link"
+  },
+  "e8": {
+   "name": "Choose",
+   "role": "button"
+  },
+  "e9": {
+   "name": "Choose",
+   "role": "button"
+  }
+ },
+ "snapshot": "- banner\n  - navigation \"Main\" [ref=e1]\n    - link \"For members\" [ref=e6]\n    - link \"Pricing\" [ref=e7]\n- main\n  - heading \"Pricing\" [level=1, ref=e2]\n  - region \"Plans\" [ref=e3]\n    - button \"Choose\" [ref=e8]\n    - button \"Choose\" [ref=e9]\n  - form \"Contact\"\n    - LabelText\n      - textbox \"Email\" [ref=e11]\n    - button \"Send\" [ref=e10]\n- complementary\n  - link \"For members\" [ref=e4]\n- contentinfo\n  - link \"For members\" [ref=e5]"
+}

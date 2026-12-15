@@ -1,0 +1,160 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { acceptJob, type AcceptContext, type FinishedEvent, type Job, type JobEvent, type RunnerKeyType } from '../contract/index.js';
+import { DEFAULT_RUNNER_SETTINGS, sitesWritten, type RunnerSettings } from '../contract/safety.js';
+import { CONTRACT_VERSION } from '../contract/version.js';
+import type { RowStore } from '../core/oracle.js';
+import { runJob } from '../job/run.js';
+import type { HostAccess } from '../net/host-forwarder.js';
+import type { SecretStore } from '../secrets/store.js';
+import { Unreachable, openSessionBrowser, type SessionBrowser, type SessionDriverFactory } from '../session/browser.js';
+import { redactSecrets } from '../session/redact.js';
+import { SessionService, type SessionEnd } from '../session/service.js';
+import { SignInFailed, cannotSignIn } from '../session/sign-in.js';
+import type { JobExecutor, JobRun } from './serve.js';
+import { serveSession, sessionEnds } from './session.js';
+
+// The runner's own job execution: check the job again (section 6: refused on both sides), open a fresh guarded browser, sign in, run the runner half, close the browser.
+// Journeys, sweeps and sign-in checks are done here, and a live session in `session.ts`. A crawl is not yet: it ends with a plain error.
+// A customer's runner signs in with the secrets it was started with. Hoʻike's own has none: it uses the values that came with the job's lease, for that job and no other.
+
+export interface ExecutorDeps {
+  keyType: RunnerKeyType;
+  version: string;
+  /** Seams for tests: a driver in place of agent-browser, and the address check. */
+  createDriver?: SessionDriverFactory;
+  lookup?: AcceptContext['lookup'];
+  env?: NodeJS.ProcessEnv;
+  /** Where live sessions' browsers are kept. Default: one of this executor's own. A seam for tests. */
+  sessions?: (onEnd: (end: SessionEnd) => void) => SessionService;
+  maxSessions?: number;
+  /** This runner's own settings: which sites are live, which hosts are production. */
+  settings?: RunnerSettings;
+  /** The secrets a sign-in recipe or a step may name. A customer's runner only. */
+  secrets?: SecretStore;
+  /** In a container: the way to apps on the computer around it. */
+  hostAccess?: HostAccess;
+}
+
+const NO_USAGE: FinishedEvent['usage'] = { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 };
+
+const stepsOf = (job: Job): number => (job.kind === 'journey' || job.kind === 'sweep' ? job.work.steps.length : 0);
+
+function failed(job: Job, error: string, reason: string): FinishedEvent {
+  const steps = stepsOf(job);
+  return { contract: CONTRACT_VERSION, jobId: job.jobId, type: 'finished', at: Date.now(), status: 'error', summary: { steps, error, reason }, usage: NO_USAGE };
+}
+
+/**
+ * No runner has the product's data. A test that reads some is not run on an empty table, which could pass: it says that it could not be done, and `required` ends the job in error.
+ */
+const NO_DATA: RowStore = { query: async () => { throw new Error('it reads the product’s data, which this runner does not have'); } };
+
+/**
+ * One writing journey at a time per site. Hoʻike already holds the second one back; this is the runner's own wall, for a job that comes anyway. A job takes all its sites at
+ * once or waits, so two can't each hold what the other needs. Answers undefined when the wait was given up.
+ */
+export function siteTurns(): (sites: readonly string[], signal: AbortSignal) => Promise<(() => void) | undefined> {
+  const busy = new Set<string>();
+  const waiting = new Set<() => void>();
+  return async (sites, signal) => {
+    while (sites.some((s) => busy.has(s))) {
+      if (signal.aborted) return undefined;
+      await new Promise<void>((resolve) => {
+        const done = (): void => { waiting.delete(done); signal.removeEventListener('abort', done); resolve(); };
+        waiting.add(done);
+        signal.addEventListener('abort', done, { once: true });
+      });
+    }
+    if (signal.aborted) return undefined;
+    for (const s of sites) busy.add(s);
+    return () => {
+      for (const s of sites) busy.delete(s);
+      for (const wake of [...waiting]) wake();
+    };
+  };
+}
+
+export function makeExecutor(deps: ExecutorDeps): JobExecutor {
+  const env = deps.env ?? process.env;
+  const settings = deps.settings ?? DEFAULT_RUNNER_SETTINGS;
+  const ownSecrets = deps.keyType === 'customer' ? deps.secrets : undefined;
+  const ends = sessionEnds();
+  const turn = siteTurns();
+  const sessions = deps.sessions?.(ends.onEnd) ?? new SessionService({
+    keyType: deps.keyType, env, settings, secrets: ownSecrets, onEnd: ends.onEnd, ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
+    ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}), ...(deps.maxSessions !== undefined ? { maxSessions: deps.maxSessions } : {}),
+  });
+  return async (claimed: Job, run: JobRun): Promise<void> => {
+    const secrets = deps.keyType === 'customer' ? ownSecrets : run.secrets;
+    // The last wall: nothing with a secret's value in it leaves this computer. The browser's own wall took it out of everything the page said already.
+    const emit = (e: JobEvent): Promise<void> => run.emit(secrets === undefined ? e : redactSecrets(e, secrets.values()));
+    // A session's answers are cleaned by the service; what is said of the session itself goes through `emit`.
+    if (claimed.kind === 'session') return serveSession(claimed, { emit, exchange: run.exchange, signal: run.signal, get lost() { return run.lost; } }, { sessions, ends, version: deps.version, where: deps.keyType });
+    // Check it again here, with this runner's own idea of what it is. The key type is the runner's configuration, never the job.
+    // The hosted runner opens nothing without its egress proxy, the wall that refuses private addresses (a session checks the same in its service).
+    const behindProxy = (env['HOIKE_EGRESS_PROXY'] ?? '').trim() !== '';
+    if (deps.keyType === 'hosted' && !behindProxy) {
+      await emit(failed(claimed, 'runner_error', 'Hoʻike’s own runner opens no browser without its egress proxy (HOIKE_EGRESS_PROXY).'));
+      return;
+    }
+    const accepted = await acceptJob(claimed, { keyType: deps.keyType, settings, deferWithoutDns: deps.keyType === 'hosted' && behindProxy, ...(deps.lookup ? { lookup: deps.lookup } : {}) });
+    if (!accepted.ok) {
+      await emit(failed(claimed, accepted.code, accepted.message));
+      return;
+    }
+    const job = accepted.job;
+    if (job.kind !== 'journey' && job.kind !== 'sweep' && job.kind !== 'sign_in_check') {
+      await emit(failed(job, 'unsupported_job', `This runner can’t run a ${job.kind} job yet.`));
+      return;
+    }
+    const unable = cannotSignIn(job.signIn, deps.keyType, secrets);
+    if (unable !== undefined) {
+      await emit(failed(job, 'cannot_sign_in', `${unable.charAt(0).toUpperCase()}${unable.slice(1)}.`));
+      return;
+    }
+
+    const release = job.safety.writes === 'open' ? await turn(sitesWritten([...job.target.allowedOrigins, ...job.safety.rules.identityOrigins]), run.signal) : () => undefined;
+    if (release === undefined) {
+      if (!run.lost) await emit({ ...failed(job, '', ''), summary: { steps: stepsOf(job), cancelled: true, cancelledAt: 0, failed: false, failedSteps: [] } });
+      return;
+    }
+
+    // A fresh browser and a fresh temporary folder for this job, and nothing of it left behind.
+    const dir = mkdtempSync(join(tmpdir(), 'hoike-job-'));
+    const limit = new AbortController();
+    const stopOnRun = (): void => limit.abort();
+    run.signal.addEventListener('abort', stopOnRun, { once: true });
+    if (run.signal.aborted) stopOnRun();
+    const over = setTimeout(stopOnRun, job.maxSeconds * 1000);
+    let browser: SessionBrowser | undefined;
+    try {
+      browser = await openSessionBrowser(job, {
+        settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, signInWritesOnce: deps.keyType === 'hosted',
+        ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
+        ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}),
+      }, () => undefined);
+      const { driver, writePolicy, fence } = browser;
+      await driver.open(job.target.baseUrl);
+      await runJob(job, {
+        driver, emit, runner: { version: deps.version, where: deps.keyType }, signal: limit.signal, writePolicy, refused: (url) => fence.hasRefused(url), takeRefused: () => fence.takeRefused(),
+        // As in Hoʻike's own process: a run that may write runs no test on the way.
+        screenChecks: { store: NO_DATA, guard: { canMutate: () => job.safety.writes !== 'none' }, required: true },
+        // With nowhere to send them, each step says so: a picture that is not there is never left unsaid.
+        pictures: { keep: run.keepPicture ?? (async () => { throw new Error('this runner can’t send pictures'); }) },
+      });
+    } catch (err) {
+      if (run.lost) return;
+      const [code, why] = err instanceof SignInFailed ? ['sign_in_failed', err.message] : err instanceof Unreachable ? ['app_unreachable', err.message]
+        : ['runner_error', `The browser stopped this job (${err instanceof Error ? err.name : 'error'}).`];
+      await emit(failed(job, code!, why!)).catch(() => undefined);
+    } finally {
+      clearTimeout(over);
+      run.signal.removeEventListener('abort', stopOnRun);
+      await browser?.close().catch(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+      release();
+    }
+  };
+}

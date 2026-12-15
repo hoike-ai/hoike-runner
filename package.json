@@ -1,0 +1,49 @@
+{
+  "name": "@hoike/runner",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@12.29.0",
+  "description": "The Hoʻike browser runner: a driver, step engine, crawler, page measurement and scrubbing. No database and no storage.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "exports": {
+    "./*.js": "./src/*.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      "./*.js": {
+        "types": "./dist/*.d.ts",
+        "default": "./dist/*.js"
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "axe-core": "4.14.0",
+    "pngjs": "7.0.0",
+    "web-vitals": "6.2.3",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.2",
+    "@types/pngjs": "6.0.5",
+    "tsx": "4.19.2",
+    "typescript": "5.7.2",
+    "vitest": "2.1.8"
+  },
+  "bin": {
+    "hoike-runner": "./dist/bin/hoike-runner.js"
+  }
+}

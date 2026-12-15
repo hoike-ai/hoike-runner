@@ -1,0 +1,213 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { CONTRACT_VERSION, acceptEvent, type Job, type JobEvent, type RunnerSettings } from '../contract/index.js';
+import { readOnlyRules } from '../contract/safety.js';
+import { FixtureDriver, type FixtureSpec } from '../core/driver.js';
+import type { EngineEvent } from '../core/types.js';
+import { NO_SECRETS, secretStoreOf } from '../secrets/store.js';
+import { makeExecutor, type ExecutorDeps } from '../serve/execute.js';
+import { createStepEngine } from '../steps/engine.js';
+import { SessionService, type SessionServiceDeps } from './service.js';
+import { done, refusal, sessionJob } from './session.testkit.js';
+
+// Signing in by a recipe, and open writes, with a fake browser: who may, who may not, and that a password is in nothing that comes out. `sign-in.integration.test.ts` is the same in Chrome.
+
+const SITE = 'https://books.test';
+const PASSWORD = 'correct-horse/9 &c';
+const EMAIL = 'owner@books.test';
+const secrets = secretStoreOf({ owner_email: EMAIL, owner_password: PASSWORD });
+const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+
+const spec: FixtureSpec = {
+  start: 'home',
+  states: [
+    { sig: 'blank', url: 'about:blank', elements: [] },
+    { sig: 'signin', url: `${SITE}/sign-in`, elements: [{ ref: '@e1', role: 'textbox', name: 'Email' }, { ref: '@e2', role: 'textbox', name: 'Password' }, { ref: '@e3', role: 'button', name: 'Sign in' }] },
+    // An app at its worst: it repeats the password in the page, in its console and in an address.
+    { sig: 'home', url: `${SITE}/`, elements: [{ ref: '@e1', role: 'heading', name: `Hello ${EMAIL}` }], text: [{ text: `Your password is ${PASSWORD}`, region: [] }], console: [{ type: 'error', text: `signed in with ${PASSWORD}` }],
+      network: [{ startedDateTime: new Date(Date.now() + 1e7).toISOString(), time: 1, request: { method: 'GET', url: `${SITE}/me?p=${encodeURIComponent(PASSWORD)}` }, response: { status: 200 } }] },
+    { sig: 'again', url: `${SITE}/again`, elements: [{ ref: '@e1', role: 'heading', name: 'Again' }], text: [{ text: `Still ${PASSWORD}`, region: [] }], console: [{ type: 'error', text: `signed in with ${PASSWORD}` }] },
+  ],
+  transitions: [{ fromSig: 'blank', eventKind: 'navigate', toSig: 'signin' }, { fromSig: 'home', eventKind: 'navigate', toSig: 'again' }, { fromSig: 'signin', eventKind: 'click', targetRef: '@e3', toSig: 'home' }],
+  results: { 'attr @e2 type': 'password' },
+};
+const recipe = {
+  how: 'recipe' as const, role: 'owner', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }],
+  steps: [
+    { event: { kind: 'navigate', payload: '/sign-in' } }, { event: { kind: 'fill', payload: '{{secret.owner_email}}' }, targetName: 'Email' },
+    { event: { kind: 'fill', payload: '{{secret.owner_password}}' }, targetName: 'Password' }, { event: { kind: 'click' }, targetName: 'Sign in' },
+  ],
+};
+const withRecipe = (j: Record<string, any>): void => { j.signIn = structuredClone(recipe); j.work.role = 'owner'; };
+const without = (text: string): void => { for (const s of [PASSWORD, encodeURIComponent(PASSWORD), EMAIL]) expect(text).not.toContain(s); };
+
+const services: SessionService[] = [];
+afterEach(async () => { await Promise.all(services.splice(0).map((s) => s.shutdown())); });
+
+class Fake extends FixtureDriver {
+  readonly sent: EngineEvent[] = [];
+  override async dispatch(e: EngineEvent): Promise<void> { this.sent.push(e); await super.dispatch(e); }
+}
+function browsers(of: FixtureSpec = spec) {
+  const all: Fake[] = [];
+  return { all, createDriver: () => { const d = new Fake(of); all.push(d); return d; } };
+}
+function service(over: Partial<SessionServiceDeps> = {}) {
+  const b = browsers();
+  const s = new SessionService({ keyType: 'customer', env: {}, secrets, engine: createStepEngine({ pollMs: 1, env: {}, actionTimeoutMs: 200 }), createDriver: b.createDriver, ...over });
+  services.push(s);
+  return { s, b };
+}
+
+describe('a live session that signs in', () => {
+  it('types the secrets by name, starts signed in, and shows no value in any answer', async () => {
+    const { s, b } = service();
+    expect(await s.hold(sessionJob(SITE, withRecipe))).toMatchObject({ ok: true });
+    const opened = await done(s, 'open');
+    expect(b.all[0]!.sent.filter((e) => e.kind === 'fill').map((e) => e.payload)).toEqual([EMAIL, PASSWORD]);
+    const acted = await done(s, 'execute', { steps: [{ event: { kind: 'navigate', payload: '/' } }] });
+    const seen = await done(s, 'observe', { extras: ['network', 'console', 'snapshot', 'text', 'elements'] });
+    without(JSON.stringify([opened, acted, seen]));
+    expect(JSON.stringify(seen)).toContain('[redacted]');
+  });
+
+  it('says which step failed, or what did not show, with no value in it', async () => {
+    const { s } = service();
+    await s.hold(sessionJob(SITE, (j) => { withRecipe(j); j.signIn.steps[3].targetName = 'Log on'; }));
+    const r = await refusal(s, 'open');
+    expect(r).toMatchObject({ code: 'open_failed', message: expect.stringMatching(/did not work at step 4 of 4/) });
+    without(JSON.stringify(r));
+  });
+
+  it('names the secrets that are missing before any browser opens; a hosted runner signs in with none', async () => {
+    const few = service({ secrets: secretStoreOf({ owner_email: EMAIL }) });
+    expect(await few.s.hold(sessionJob(SITE, withRecipe))).toMatchObject({ ok: false, message: expect.stringMatching(/no secret named owner_password.*HOIKE_SECRET_OWNER_PASSWORD/) });
+    const hosted = service({ keyType: 'hosted', lookup: publicLookup, env: { HOIKE_EGRESS_PROXY: 'http://egress:4750' } });
+    expect(await hosted.s.hold(sessionJob(SITE, withRecipe))).toMatchObject({ ok: false, message: expect.stringContaining('own runner cannot sign in') });
+    expect([...few.b.all, ...hosted.b.all]).toEqual([]);
+  });
+});
+
+const journey = (change: (j: any) => void = () => undefined): Job => {
+  const j: any = {
+    contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 60,
+    target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], productionHosts: [] },
+    signIn: recipe, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
+    work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [{ id: 's1', event: { kind: 'navigate', payload: '/' } }] },
+  };
+  change(j);
+  return j as Job;
+};
+async function execute(job: Job, over: Partial<ExecutorDeps> = {}) {
+  const b = browsers();
+  const events: JobEvent[] = [];
+  await makeExecutor({ keyType: 'customer', version: '1', env: {}, secrets, createDriver: b.createDriver, lookup: publicLookup, ...over })(job, { signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); } } as never);
+  for (const e of events) expect(acceptEvent(JSON.parse(JSON.stringify(e)))).toMatchObject({ ok: true });
+  return { events, b, end: events.at(-1) as Extract<JobEvent, { type: 'finished' }> };
+}
+
+describe('a job that signs in', () => {
+  it('runs signed in, and no event holds a value', async () => {
+    const { events, end, b } = await execute(journey());
+    expect(events.map((e) => e.type)).toEqual(['started', 'step', 'finished']);
+    expect(end.status).toBe('passed');
+    expect(b.all[0]!.sent.some((e) => e.payload === PASSWORD)).toBe(true);
+    without(JSON.stringify(events));
+    expect(JSON.stringify(events)).toContain('[redacted]');
+  });
+
+  it('a sign-in check runs here too, and a failed sign-in is said as one', async () => {
+    const check = await execute(journey((j) => { j.kind = 'sign_in_check'; j.work = { role: 'owner' }; }));
+    expect(check.end.status).toBe('passed');
+    const bad = await execute(journey((j) => { j.signIn = { ...recipe, steps: [{ event: { kind: 'click' }, targetName: 'Nowhere' }] }; j.maxSeconds = 2; }));
+    expect(bad.end).toMatchObject({ status: 'error', summary: { error: 'sign_in_failed', reason: expect.stringContaining('did not work at step 1') } });
+  }, 30_000);
+
+  it('a missing secret, or a hosted runner, ends it before a browser opens', async () => {
+    for (const over of [{ secrets: NO_SECRETS }, { keyType: 'hosted' as const, env: { HOIKE_EGRESS_PROXY: 'http://egress:4750' } }]) {
+      const { end, b } = await execute(journey(), over);
+      expect(end).toMatchObject({ status: 'error', summary: { error: 'cannot_sign_in' } });
+      expect(b.all).toEqual([]);
+    }
+  });
+});
+
+describe('what a runner refuses a job from Hoʻike', () => {
+  const visitor = (change: (j: any) => void = () => undefined): Job => journey((j) => { j.signIn = { how: 'visitor', role: 'anonymous' }; j.work.role = 'anonymous'; change(j); });
+  const at = (origin: string) => (j: any): void => { j.target.baseUrl = `${origin}/`; j.target.baseUrls = { web: `${origin}/` }; j.target.allowedOrigins = [origin]; j.safety.rules = readOnlyRules([origin]); };
+
+  it('open writes, for either kind of runner, whatever its settings', async () => {
+    const settings: RunnerSettings = { sites: [{ origin: SITE, marking: 'test' }], allowOpenWrites: true, productionHosts: [] };
+    for (const keyType of ['hosted', 'customer'] as const) {
+      const { end, b } = await execute(visitor((j) => { j.safety.writes = 'open'; }), { keyType, settings, env: { HOIKE_EGRESS_PROXY: 'http://egress:4750' } });
+      expect(end.summary.error).toBe('writes_not_allowed');
+      expect(b.all).toEqual([]);
+      const { s } = service({ keyType, settings, lookup: publicLookup, env: { HOIKE_EGRESS_PROXY: 'http://egress:4750' } });
+      expect(await s.hold(sessionJob(SITE, (j) => { j.safety.writes = 'open'; }))).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+    }
+  });
+
+  it('a private address on the hosted runner; a customer\'s own runner may open one', async () => {
+    for (const origin of ['http://localhost:3000', 'http://10.0.0.5', 'http://169.254.169.254']) {
+      const { end, b } = await execute(visitor(at(origin)), { keyType: 'hosted', env: { HOIKE_EGRESS_PROXY: 'http://egress:4750' }, lookup: async (h) => [{ address: h, family: 4 }] });
+      expect([origin, end.summary.error]).toEqual([origin, 'env_not_public']);
+      expect(b.all).toEqual([]);
+    }
+    expect((await execute(visitor(at('http://10.0.0.5')))).b.all).toHaveLength(1);
+  });
+
+  it('a site its owner marked live, for writes, and a host its owner called production', async () => {
+    const settings: RunnerSettings = { sites: [{ origin: SITE, marking: 'live' }], allowOpenWrites: false, productionHosts: [] };
+    expect((await execute(visitor((j) => { j.safety.writes = 'scoped'; }), { settings })).end.summary.error).toBe('writes_not_allowed');
+    expect((await execute(visitor(), { settings: { ...settings, productionHosts: ['books.test'] } })).end.summary.error).toBe('env_not_staging');
+  });
+});
+
+describe('open writes, asked for directly', () => {
+  const settings = (over: Partial<RunnerSettings> = {}): RunnerSettings => ({ sites: [{ origin: SITE, marking: 'test' }], allowOpenWrites: true, productionHosts: [], ...over });
+  it('needs the test mark, the person\'s permission and a customer\'s runner, all three', async () => {
+    const ask = (over: Partial<SessionServiceDeps>) => service(over).s.holdDirect(sessionJob(SITE), { writes: 'open' });
+    expect(await ask({ settings: settings() })).toMatchObject({ ok: true });
+    expect(await ask({ settings: settings({ sites: [] }) })).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining('not marked as a test site') });
+    expect(await ask({ settings: settings({ allowOpenWrites: false }) })).toMatchObject({ ok: false, message: expect.stringContaining('do not allow open writes') });
+    expect(await ask({ settings: settings({ sites: [{ origin: SITE, marking: 'live' }] }) })).toMatchObject({ ok: false, message: expect.stringContaining('live site') });
+    expect(await ask({})).toMatchObject({ ok: false });
+    expect(await ask({ settings: settings(), keyType: 'hosted', lookup: publicLookup, env: { HOIKE_EGRESS_PROXY: 'http://egress:4750' } })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+  });
+
+  it('lifts the read-only guard in that browser, and only there', async () => {
+    const { s, b } = service({ settings: settings() });
+    await s.holdDirect(sessionJob(SITE), { writes: 'open' });
+    await done(s, 'open');
+    expect(b.all[0]!.guardCalls).toMatchObject([{ blockUnsafe: false }]);
+    const plain = service({ settings: settings() });
+    await plain.s.hold(sessionJob(SITE));
+    await done(plain.s, 'open');
+    expect(plain.b.all[0]!.guardCalls).toMatchObject([{ blockUnsafe: true }]);
+  });
+});
+
+describe('a live session that `serve` was given, and that signs in', () => {
+  it('is held by the executor with its own secrets and settings: signed in, and no answer or event holds a value', async () => {
+    const b = browsers();
+    const events: JobEvent[] = [];
+    const answers: any[] = [];
+    const job = sessionJob(SITE, withRecipe) as Job;
+    const command = (commandId: string, kind: string, body: object = {}) => ({ contract: CONTRACT_VERSION, jobId: job.jobId, leaseId: job.leaseId, commandId, kind, ...body });
+    const queue = [command('c1', 'open'), command('c2', 'observe', { extras: ['text', 'console'] }), command('c3', 'close')];
+    await makeExecutor({ keyType: 'customer', version: '1', env: {}, secrets, createDriver: b.createDriver, lookup: publicLookup })(job, {
+      signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); },
+      exchange: async ({ answers: given }: { answers: unknown[] }) => { answers.push(...given); return { state: 'active', commands: given.length === 0 && answers.length === 3 - queue.length ? queue.splice(0, 1) : [] }; },
+    } as never);
+    expect(answers.map((a) => [a.commandId, a.ok])).toEqual([['c1', true], ['c2', true], ['c3', true]]);
+    expect(b.all[0]!.sent.filter((e) => e.kind === 'fill').map((e) => e.payload)).toEqual([EMAIL, PASSWORD]);
+    expect(events.map((e) => e.type)).toEqual(['started', 'finished']);
+    expect(JSON.stringify(answers)).toContain('[redacted]');
+    without(JSON.stringify([answers, events]));
+  });
+
+  it('with a secret missing ends with a plain error that names it, and no browser opens', async () => {
+    const { end, b } = await execute(sessionJob(SITE, withRecipe) as Job, { secrets: secretStoreOf({ owner_email: EMAIL }) });
+    expect(end).toMatchObject({ status: 'error', summary: { reason: expect.stringContaining('owner_password') } });
+    expect(b.all).toEqual([]);
+  });
+});

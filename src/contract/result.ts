@@ -1,0 +1,276 @@
+import { z } from 'zod';
+import type { ClassifiedRequest } from '../core/fixtures.js';
+import type { Diff, DiffCandidate } from '../core/types.js';
+import type { NativeDialogRecord } from '../control/types.js';
+import { GUARD_NAMES, NATIVE_DIALOG_TYPES, SELECTOR_KINDS } from '../control/types.js';
+import type { CrawlEdge, CrawlVia } from '../crawl/crawler.js';
+import type { BrowserClient, StepObservation } from '../replay/scrub.js';
+import type { ReplayConsole, ReplayLogEntry, ReplayRequest } from '../replay/types.js';
+import type { ResolvedTarget } from '../screens/identity.js';
+import type { CheckOutcome, GuardSkip, MatchedBranch } from '../steps/types.js';
+import { CAPTURE_GAP_CODES, type CaptureGap } from '../review/measure/capture-gaps.js';
+import type { CaptureElement, CaptureTimings } from '../review/contracts/capture.js';
+import type { ReviewDevice } from '../review/contracts/device.js';
+import { parseBundleResult, type BundleResult } from '../review/measure/result.js';
+import { countSchema, idSchema, objectOf, sha256Schema, timeSchema, type SchemaOf } from './parts.js';
+import { box, engineEvent, landmark, pictureFingerprintSchema, refusedAddress, sizeSchema } from './shared.js';
+import { CONTRACT_VERSION } from './version.js';
+
+// The result: `started`, one `step` for each step, and `finished`. The runner reports what it saw; Hoʻike decides what counts. Every object is
+// strict, so what must never leave the customer's network (request and response bodies, cookies, storage, a field's value, a script's output) has no place to go: an event that
+// carries one is refused, not trimmed. Text is scrubbed BEFORE an event is made.
+
+const candidateFields = { role: z.string(), name: z.string().optional(), region: z.array(landmark).optional(), ordinal: z.number().int().optional(), identity: z.string() };
+const diff = objectOf<Diff>()({
+  kind: z.enum(['count', 'shape', 'event-missing', 'ui-mismatch', 'invariant-failed']),
+  table: z.string().optional(),
+  expected: z.unknown(),
+  actual: z.unknown(),
+  message: z.string(),
+  candidates: z.array(objectOf<DiffCandidate>()(candidateFields)).optional(),
+  element: z.string().optional(),
+});
+
+/** An element of a page: what the screens library keeps. Its value (what somebody typed) is not in it. */
+export interface PageElement { role: string; name?: string; region?: Array<{ role: string; name?: string }> }
+const page = z.object({
+  /** Scrubbed. */
+  url: z.string(),
+  /** The address as a route pattern, worked out before scrubbing, because scrubbing can change it. Hoʻike computes the screen's id from it. */
+  route: z.string(),
+  sig: z.string(),
+  /** In document order. */
+  elements: z.array(objectOf<PageElement>()({ role: z.string(), name: z.string().optional(), region: z.array(landmark).optional() })),
+}).strict();
+
+/** The step's own checks, its guards, and the story. */
+const checkOutcome = objectOf<CheckOutcome>()({
+  id: z.string(), kind: z.string(), label: z.string(), status: z.enum(['pass', 'fail', 'not-applicable']),
+  expected: z.string().optional(), actual: z.string().optional(), warning: z.boolean().optional(),
+  branch: z.object({ index: z.number().int(), of: z.number().int(), label: z.string() }).strict().optional(),
+  element: z.string().optional(),
+});
+
+/** A check of the screen the step landed on. */
+export interface ScreenCheckOutcome {
+  checkId: string;
+  status: 'pass' | 'fail' | 'not-applicable' | 'skipped';
+  reason?: string;
+  note?: string;
+  description: string;
+  diffs: Diff[];
+  testId?: string;
+  element?: string;
+}
+const screenCheck = objectOf<ScreenCheckOutcome>()({
+  checkId: z.string(), status: z.enum(['pass', 'fail', 'not-applicable', 'skipped']), reason: z.string().optional(), note: z.string().optional(),
+  description: z.string(), diffs: z.array(diff), testId: z.string().optional(), element: z.string().optional(),
+});
+
+const client = objectOf<BrowserClient>()({ browser: z.object({ name: z.string(), version: z.string() }).strict().optional(), agentBrowser: z.string().optional(), userAgent: z.string().optional() });
+const consoleLine = objectOf<ReplayConsole>()({ level: z.enum(['error', 'warning', 'pageerror', 'info', 'log']), text: z.string(), atMs: z.number().optional(), atApprox: z.boolean().optional() });
+const request = objectOf<ReplayRequest>()({
+  method: z.string(), url: z.string(), status: z.number().int().optional(), type: z.string().optional(), startMs: z.number(), durationMs: z.number().optional(), failed: z.boolean(),
+});
+/** What the step engine reads from the browser and does not report: refused writes are in `writes`, dialogs in `nativeDialogs`, and the rest is never kept. */
+export type ReportedObservation = Omit<StepObservation, 'blockedWrites' | 'dialogs' | 'initEvents' | 'networkUnavailable'>;
+const observation = objectOf<ReportedObservation>()({
+  console: z.array(consoleLine), network: z.array(request), info: z.array(consoleLine).optional(), client: client.optional(), startedMs: z.number().optional(),
+});
+
+const write = objectOf<ClassifiedRequest>()({
+  method: z.string(), path: z.string(), status: z.number().int().optional(), class: z.enum(['in-scope', 'not-allowed', 'unscoped']), operation: z.string().optional(),
+  blocked: z.boolean().optional(), why: z.string().optional(), denied: z.literal(true).optional(), onOpen: z.literal(true).optional(),
+});
+
+const nativeDialog = objectOf<NativeDialogRecord>()({
+  type: z.enum(NATIVE_DIALOG_TYPES), message: z.string(), answer: z.enum(['accept', 'dismiss', 'leave', 'none']), answered: z.literal(true).optional(),
+});
+
+/** The pieces a live session's answers are made of too (`session.ts`). */
+export { candidateFields, checkOutcome, diff, nativeDialog, observation, page, write };
+
+const guardIds = [...GUARD_NAMES.map((g) => `guard:${g}`)] as [string, ...string[]];
+
+export const guardSkip = objectOf<GuardSkip>()({ id: z.enum(guardIds), mode: z.enum(['warn', 'off']), source: z.enum(['step', 'context', 'flag']) });
+export const matchedBranch = objectOf<MatchedBranch>()({ in: z.string(), branch: z.number().int(), of: z.number().int(), label: z.string() });
+
+/** Why a picture matters (M2). */
+export const PICTURE_REASONS = ['step_failed', 'before_failure', 'first', 'structure_changed', 'pixels_changed', 'text_changed', 'always_kept', 'unchanged'] as const;
+
+/** The step's picture: uploaded, the same as one Hoʻike has, or none. */
+const picture = z.discriminatedUnion('kept', [
+  z.object({
+    kept: z.literal('uploaded'),
+    /** From the answer to the upload request. Hoʻike chose it, and the storage key behind it. */
+    pictureId: idSchema,
+    sha256: sha256Schema,
+    bytes: z.number().int().min(1),
+    image: sizeSchema.optional(),
+    /** The viewport the boxes are in, in CSS pixels. */
+    viewport: sizeSchema.optional(),
+    /** Where each element is, by identity. */
+    boxes: z.record(box).optional(),
+    hidden: z.array(z.string()).optional(),
+    fingerprint: pictureFingerprintSchema.optional(),
+    why: z.enum(PICTURE_REASONS),
+    /** Shadow mode: the picture was kept, and would not have been. */
+    wouldDrop: z.literal(true).optional(),
+  }).strict(),
+  z.object({ kept: z.literal('same'), sameAs: idSchema, boxes: z.record(box).optional(), /** What the picture would have weighed, for the usage record of a picture that was taken and not kept. */ bytes: z.number().int().min(1).optional() }).strict(),
+  z.object({ kept: z.literal('none'), reason: z.string() }).strict(),
+]);
+export type StepPicture = z.infer<typeof picture>;
+
+/**
+ * The bundle's answer, as the bundle's own reader keeps it: a field it does not know is dropped, a string is cut, a list is capped. So an answer that carries anything more than
+ * the bundle reports has nowhere to put it.
+ */
+const bundleResult: SchemaOf<BundleResult> = z.unknown().transform((v, ctx) => {
+  const parsed = parseBundleResult(v);
+  if (parsed === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'is not an answer of the measurement bundle' });
+  return parsed as BundleResult;
+});
+
+/**
+ * What a review capture saw of one screen: the measurement bundle's answer, the elements with their boxes, the page's text as a reviewer reads it, and
+ * the screenshots by the id of their upload. What the checks make of it, and every row, is Hoʻike's. Text is scrubbed (e-mail addresses and phone numbers) before it is here.
+ */
+const measurementSchema = z.object({
+  device: objectOf<ReviewDevice>()({ name: z.string().optional(), width: z.number().positive(), height: z.number().positive(), scale: z.number().positive(), touch: z.boolean(), mobile: z.boolean().optional() }),
+  /** Absent when the bundle did not answer. */
+  bundle: bundleResult.optional(),
+  elements: z.array(objectOf<CaptureElement>()({
+    identity: z.string(), box: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).strict(), role: z.string().optional(), name: z.string().optional(), destination: z.string().optional(),
+  })).max(5000),
+  snapshot: z.string().max(70_000).optional(),
+  /** The screenshots, top to bottom. `index` is the place among the offsets the page was cut at: 0 is the first, which the image checks read. */
+  segments: z.array(z.object({ index: countSchema, scrollY: z.number().min(0), pictureId: idSchema, image: sizeSchema.optional() }).strict()).max(8),
+  viewportHeight: z.number().positive(),
+  pageHeight: z.number().min(0),
+  gaps: z.array(objectOf<CaptureGap>()({ code: z.enum(CAPTURE_GAP_CODES), detail: z.string().max(300) })).max(100),
+  /** Writes the page made while the capture scrolled it. */
+  writes: z.array(write).optional(),
+  timings: objectOf<CaptureTimings>()({ settleMs: z.number().optional(), segmentsMs: z.number().optional(), bundleMs: z.number().optional(), snapshotMs: z.number().optional(), blocksMs: z.number().optional(), totalMs: z.number().optional() }),
+}).strict();
+export type StepMeasurement = z.infer<typeof measurementSchema>;
+
+const viewport = z.object({ width: z.number().positive(), height: z.number().positive(), deviceScaleFactor: z.number().positive() }).strict();
+
+const keyed = { contract: z.literal(CONTRACT_VERSION), jobId: idSchema };
+
+const startedSchema = z.object({
+  ...keyed,
+  type: z.literal('started'),
+  at: timeSchema,
+  runner: z.object({
+    version: z.string().min(1).max(100),
+    /** How it runs, for people to read. Who pays, and what may be reached, comes from the runner's key and never from this. */
+    where: z.enum(['hosted', 'customer', 'in_process']),
+    /** Such as `linux/arm64`. */
+    platform: z.string().max(100).optional(),
+  }).strict(),
+  /** What is known before the first request. A step's `observation.client` fills in the rest. */
+  browser: client,
+  viewport: viewport.optional(),
+}).strict();
+
+const stepSchema = z.object({
+  ...keyed,
+  type: z.literal('step'),
+  /** 0-based, in the journey. In a crawl, the order in which screens were found. */
+  step: countSchema,
+  stepId: z.string().optional(),
+  status: z.enum(['pass', 'fail', 'skipped']),
+  /** Why it failed or was skipped. */
+  reason: z.string().optional(),
+  /** The action in words. */
+  action: z.string(),
+  eventKind: z.string().optional(),
+  event: engineEvent.optional(),
+  target: objectOf<ResolvedTarget>()({ ...candidateFields, ref: z.string() }).optional(),
+  selector: z.object({ by: z.enum(SELECTOR_KINDS), value: z.string(), name: z.string().optional() }).strict().optional(),
+  /** Why the action itself could not be done. */
+  actionError: z.string().optional(),
+  /** The page before and after. Absent when the browser had no usable page. */
+  before: page.optional(),
+  after: page.optional(),
+  diffs: z.array(diff),
+  checks: z.array(checkOutcome),
+  screenChecks: z.array(screenCheck),
+  observation: observation.optional(),
+  /** Every write the step made or tried. In `open` mode this is the list of what was changed. */
+  writes: z.array(write),
+  nativeDialogs: z.array(nativeDialog).optional(),
+  warnings: z.array(z.string()).optional(),
+  guardsSkipped: z.array(guardSkip).optional(),
+  matched: z.array(matchedBranch).optional(),
+  /** Epoch milliseconds: when the step began, its own checks were judged, the screen's were, the last check was, and it ended. */
+  times: z.object({ started: timeSchema, judged: timeSchema, screenChecked: timeSchema.optional(), checked: timeSchema.optional(), ended: timeSchema }).strict(),
+  timing: z.object({ actMs: z.number(), waitMs: z.number(), readyMs: z.number().optional(), captureMs: z.number().optional() }).strict().optional(),
+  /** The browser commands, scrubbed. */
+  log: z.array(objectOf<ReplayLogEntry>()({ args: z.array(z.string()), exit: z.number().int(), ms: z.number(), batch: z.number().int().optional() })).optional(),
+  picture: picture.optional(),
+  /** The review capture of the screen the step landed on (a job whose capture is `review`). */
+  measurement: measurementSchema.optional(),
+}).strict();
+
+export const MAX_WRITES_LISTED = 500;
+export const MAX_REFUSED_LISTED = 50;
+/** `host`: where it went, with its port, when that is not the target itself (an API of another origin, an error reporter). */
+const writtenSchema = z.object({ step: countSchema, method: z.string(), host: z.string().max(300).optional(), path: z.string(), status: z.number().int().optional() }).strict();
+export type Written = z.infer<typeof writtenSchema>;
+
+/** The summary a journey run stores today. */
+const summarySchema = z.object({
+  steps: countSchema,
+  failed: z.boolean().optional(),
+  failedSteps: z.array(countSchema).optional(),
+  skippedSteps: z.array(countSchema).optional(),
+  scope: z.object({ stepIndex: countSchema }).strict().optional(),
+  fromStep: countSchema.optional(),
+  toStep: countSchema.optional(),
+  replayed: countSchema.optional(),
+  replayFailedAt: countSchema.optional(),
+  savePointAt: countSchema.optional(),
+  /** No usable page: why the run stopped. */
+  ended: z.string().optional(),
+  error: z.string().optional(),
+  reason: z.string().optional(),
+  cancelled: z.boolean().optional(),
+  cancelledAt: countSchema.optional(),
+  recheck: z.boolean().optional(),
+  brokenAtStep: countSchema.optional(),
+  /** Only a run that may write openly: what reached the app, or another origin its pages write to, and may have changed it, steps that were only replayed too. `step` is 0-based. Nothing of it was cleaned up. */
+  writes: z.array(writtenSchema).max(MAX_WRITES_LISTED).optional(),
+  /** How many more there were than the list holds. */
+  moreWrites: countSchema.optional(),
+  /** Only a run that may write openly: what its pages asked for and the runner's network refused, a site marked live above all. Those requests did not arrive. */
+  refused: z.array(refusedAddress).max(MAX_REFUSED_LISTED).optional(),
+}).strict();
+
+const via = objectOf<CrawlVia>()({ role: z.string(), name: z.string().optional(), region: z.array(landmark).optional(), ordinal: z.number().int().optional() });
+
+const finishedSchema = z.object({
+  ...keyed,
+  type: z.literal('finished'),
+  at: timeSchema,
+  /** A cancelled job is `error` with `summary.cancelled`. A runner that stops answering never gets to say anything: Hoʻike ends its job as lost. */
+  status: z.enum(['passed', 'failed', 'error']),
+  summary: summarySchema,
+  /** A crawl's screens and the links between them. */
+  graph: z.object({ nodes: z.array(z.string()), edges: z.array(objectOf<CrawlEdge>()({ from: z.string(), to: z.string(), via })) }).strict().optional(),
+  usage: z.object({ browserSeconds: z.number().min(0), bytesCaptured: countSchema, bytesUploaded: countSchema, picturesTaken: countSchema, picturesKept: countSchema }).strict(),
+}).strict();
+
+export const jobEventSchema = z.discriminatedUnion('type', [startedSchema, stepSchema, finishedSchema]);
+export type JobEvent = z.infer<typeof jobEventSchema>;
+export type StartedEvent = Extract<JobEvent, { type: 'started' }>;
+export type StepEvent = Extract<JobEvent, { type: 'step' }>;
+export type FinishedEvent = Extract<JobEvent, { type: 'finished' }>;
+
+/**
+ * What an event is about. Two events with one key are the same event: the first is kept and a repeat changes nothing. So an event is final: a runner sends a step once its
+ * picture is decided, which for "the step before a failure" is when the next step ends.
+ */
+export const eventKey = (e: Pick<JobEvent, 'jobId' | 'type'> & { step?: number }): string => (e.type === 'step' ? `${e.jobId}:step:${String(e.step)}` : `${e.jobId}:${e.type}`);

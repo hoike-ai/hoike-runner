@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Misc probe</title></head>
+<body>
+<main>
+  <div role="alert">Heads up: saved "twice"</div>
+  <div role="status">Draft ready</div>
+  <ul><li>First item</li><li>Second item <a href="#x">with link</a></li></ul>
+  <table><tr><th>Name</th><th>Role</th></tr><tr><td>Ann</td><td>Leader</td></tr></table>
+  <img alt="Logo mark" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+  <fieldset><legend>Size</legend>
+    <label><input type="radio" name="s" value="a" checked> Small</label>
+    <label><input type="radio" name="s" value="b"> Large</label>
+  </fieldset>
+  <button role="switch" aria-checked="true" aria-label="Notifications" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true')">On</button>
+  <label>Notes <textarea id="notes">line one
+line two</textarea></label>
+  <label>Password <input type="password" id="pw" value="hunter2"></label>
+  <label>Groups <select multiple id="multi"><option selected>Alpha</option><option>Beta</option><option selected>Gamma</option></select></label>
+  <details><summary>Details</summary>Hidden text</details>
+  <p>Mixed <strong>bold</strong> and plain text.</p>
+  <div role="alertdialog" aria-label="Warning"><p>Careful now</p></div>
+</main>
+</body></html>

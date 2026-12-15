@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Third party</title></head>
+<body>
+  <main>
+    <h1>Authorize this app</h1>
+    <!-- Its handler runs on the third party's origin: the test counts how often it ran. -->
+    <button id="allow" onclick="fetch('/allowed-hit'); document.getElementById('out').textContent='authorized'">Allow</button>
+    <p id="out">waiting</p>
+  </main>
+</body>
+</html>

@@ -1,0 +1,17 @@
+# Scanner settings. Every allowed finding is one exact made-up value (sequential digits, "signature" in base64, a throwaway TLS key), matched whole: a file that holds
+# one of these is still scanned for everything else. Nothing is allowed by path.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "exact made-up values in tests and a check script"
+regexTarget = "secret"
+regexes = [
+  '''^hoike_rnk_0123456789abcdef$''',
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiJ1c2VyXzEifQ\.c2lnbmF0dXJl$''',
+  '''^-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgdngDaUUrttktn\+h4\neTknWzqkItTwTFrG8NPtwswm7UehRANCAAQW9T5iNpp1bbkF6d1\+49jFUMbNeJa3\nd6D3H0sSIwmBPvdx\+oiHZwDFCmbDuQcztR0cfuztK5A6yzdAoTsVOUgM\n-----END PRIVATE KEY-----$''',
+  '''^abcdef0123456789abcdef0123456789abcd$''',
+  '''^k8Hq2ZpL0vRtYw3XcB7nMa9Ds5FgJe1UiO4h$''',
+  '''^abc123def456ghi789jkl012mno$''',
+  '''^hoike_rnk_0123456789abcdefghij$''',
+]

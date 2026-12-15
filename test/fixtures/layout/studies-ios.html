@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Studies (iOS order)</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; width: 420px }
+  button, input { font: 16px sans-serif; box-sizing: border-box }
+  #new { width: 76px; padding: 8px 12px; white-space: normal }
+  #q { display: block; width: 100%; height: 40px; margin: 12px 0 }
+  ul { list-style: none; padding: 0; margin: 0 }
+  li { display: flex; justify-content: space-between; align-items: center; height: 56px }
+  .flexbtn { display: inline-flex; align-items: center; width: 90px; padding: 8px 12px; border: 1px solid #333; text-decoration: none; color: #000 }
+  .lbl { margin-left: 4px }
+  .menu { width: 32px; height: 32px }
+</style></head>
+<body>
+<main>
+  <h1>Studies</h1>
+  <input id="q" type="search" aria-label="Search studies">
+  <h2>Read</h2>
+  <button id="new" type="button">New study</button>
+  <!-- a typical LinkButton: inline-flex, an icon and a label in a span (a flex item, so its text is not a direct child of the button) -->
+  <a id="flex" href="#new" class="flexbtn"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M7 1v12M1 7h12" stroke="currentColor" stroke-width="2"/></svg><span class="lbl">Create study</span></a>
+  <ul aria-label="Studies list">
+    <li><a href="#chapter">Chapter 3-4</a><button class="menu" type="button" aria-label="Row menu">&#8943;</button></li>
+    <li><a href="#second">Chapter 8</a><button class="menu" type="button" aria-label="Row menu">&#8943;</button></li>
+  </ul>
+</main>
+</body>
+</html>

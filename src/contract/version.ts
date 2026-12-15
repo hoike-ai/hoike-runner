@@ -1,0 +1,56 @@
+// The contract between Hoʻike and a runner has one whole-number version. Every object in it is strict: a field the other side does not
+// know is refused, never dropped, because an unknown field may be a safety rule. So ANY change of shape, an added optional field included, is a new version.
+
+/** The version this package writes and reads. 2 added a live session's commands and answers (`session.ts`). 3 added the picture mode to a journey's work. 4 lets a journey's write mode be `open`. 5 names the host of a write to another origin;
+ * a runner from before it also lets a writing journey's page reach a site marked live, so none is given work. 6 says what a writing journey's pages asked for and were refused. */
+export const CONTRACT_VERSION = 6;
+/** The oldest version Hoʻike still takes from a runner. */
+export const MIN_CONTRACT_VERSION = 6;
+
+export interface RunnerVersion {
+  /** The contract version the runner speaks. */
+  contract: number;
+  /** The runner package's own version (`1.4.0`). */
+  version: string;
+}
+
+export interface VersionPolicy {
+  minContract?: number;
+  contract?: number;
+  /** The oldest runner release allowed, for a fix that did not change the contract. */
+  minRunner?: string;
+}
+
+export type VersionVerdict = { ok: true } | { ok: false; code: 'runner_too_old' | 'runner_too_new'; message: string };
+
+const HOW_TO_UPDATE = 'Update it: get the newest runner release and start it again. Its settings and key stay as they are.';
+
+/** Hoʻike's check of a runner that asks for work: refused below the minimum, with how to update. */
+export function checkRunnerVersion(runner: RunnerVersion, policy: VersionPolicy = {}): VersionVerdict {
+  const min = policy.minContract ?? MIN_CONTRACT_VERSION;
+  const current = policy.contract ?? CONTRACT_VERSION;
+  if (runner.contract > current) {
+    return { ok: false, code: 'runner_too_new', message: `This runner (${runner.version}) speaks contract version ${String(runner.contract)}, and this Hoʻike speaks up to ${String(current)}. Use an older runner release, or update Hoʻike.` };
+  }
+  if (runner.contract < min) {
+    return { ok: false, code: 'runner_too_old', message: `This runner (${runner.version}) speaks contract version ${String(runner.contract)}, and Hoʻike needs at least ${String(min)}. ${HOW_TO_UPDATE}` };
+  }
+  if (policy.minRunner !== undefined && olderThan(runner.version, policy.minRunner)) {
+    return { ok: false, code: 'runner_too_old', message: `This runner is ${runner.version}, and Hoʻike needs at least ${policy.minRunner}. ${HOW_TO_UPDATE}` };
+  }
+  return { ok: true };
+}
+
+const release = (v: string): { n: number[]; pre: boolean } | undefined => {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(v);
+  return m ? { n: m.slice(1, 4).map(Number), pre: m[4] !== undefined } : undefined;
+};
+
+/** A version that cannot be read counts as older, and a pre-release as older than its release. */
+function olderThan(version: string, min: string): boolean {
+  const a = release(version);
+  const b = release(min);
+  if (a === undefined || b === undefined) return true;
+  for (let i = 0; i < 3; i++) if (a.n[i] !== b.n[i]) return a.n[i]! < b.n[i]!;
+  return a.pre && !b.pre;
+}

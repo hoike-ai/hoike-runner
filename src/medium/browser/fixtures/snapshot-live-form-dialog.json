@@ -1,0 +1,10 @@
+{
+ "origin": "file:///fixture/form.html",
+ "refs": {
+  "e1": {
+   "name": "Close dialog",
+   "role": "button"
+  }
+ },
+ "snapshot": "- dialog \"Confirm plan\"\n  - paragraph\n    - StaticText \"Are you sure?\"\n  - button \"Close dialog\" [ref=e1]"
+}

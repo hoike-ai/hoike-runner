@@ -1,0 +1,447 @@
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it } from 'vitest';
+import type { RequestGuardSpec } from '../../core/driver.js';
+import { AgentBrowserDriver } from './agent-browser-driver.js';
+import { AgentBrowserCli, AgentBrowserRefusedError, assertAllowedArgs, rawRefusal, type CliRunner } from './cli.js';
+import { BLOCKED_MARKER, allowDeniedScript, parseNewTabForm, parseNewTabFormCanceled, parseSentWrites, requestGuardScript, sentWritesScript, signInScript, splitBlockedMessages } from './request-guard.js';
+
+// The in-page request guard. The script is run here against a small fake page (a `vm` context with a fake window, fetch, XMLHttpRequest,
+// sendBeacon and document), and in a real Chrome by the opt-in integration test. What matters: a call the guard refuses never reaches the real
+// fetch, a call it allows does, the other origins are never judged, and the reason is reported through the console, once.
+
+const ORIGIN = 'https://staging.example.com';
+const SPEC: RequestGuardSpec = {
+  origins: [ORIGIN],
+  blockUnsafe: true,
+  allowUnsafePaths: [],
+  deniedProcedures: [{ proc: 'feedback.submit', why: 'feedback.submit emails the product team' }, { proc: 'pray.speak', why: 'pray.speak is a paid text-to-speech call' }],
+  deniedPaths: [{ pattern: '^/api/pray/(why|example)$', why: 'a paid model call' }],
+};
+
+interface FakePage {
+  sent: Array<{ via: string; method: string; url: string }>;
+  errors: string[];
+  run<T>(js: string): T;
+  /** What reached the network, as "METHOD url". */
+  calls(): string[];
+  window: Record<string, unknown>;
+  xhr(method: string, url: string): { onerrorCalled: boolean };
+  submit(form: { method: string; action: string; target?: string; shadow?: string[] }, pageCancels?: boolean): { prevented: boolean };
+  /** Raises an event on the window, as a person's click or key press does. */
+  fire(type: string): void;
+  /** A client-side navigation to `path` (history.pushState). */
+  pushState(path: string): void;
+  /** `form.submit()` called by a script: the real implementation is the one counted in `formSubmits`. */
+  scriptSubmit(form: { method: string; action: string; target?: string; shadow?: string[] }): void;
+  formSubmits: Array<{ method: string; action: string }>;
+}
+
+function fakePage(origin: string = ORIGIN): FakePage {
+  const sent: FakePage['sent'] = [];
+  const errors: string[] = [];
+  const formSubmits: Array<{ method: string; action: string }> = [];
+  const byType = new Map<string, Array<(ev: unknown) => void>>();
+  // A form as the DOM has it: `action` and `method` are accessors on the prototype, so a control NAMED action (an own property of the form) can shadow them.
+  class FormEl {
+    tagName = 'FORM';
+    _method = 'get';
+    _action = '';
+    target = '';
+    get method(): string { return this._method; }
+    set method(v: string) { this._method = v; }
+    get action(): string { return this._action; }
+    set action(v: string) { this._action = v; }
+    submit(): void { formSubmits.push({ method: this._method, action: this._action }); }
+  }
+  const shadowed = (f: FormEl, names: string[]): FormEl => { for (const n of names) Object.defineProperty(f, n, { value: { nodeName: 'INPUT', name: n }, configurable: true }); return f; };
+  class XHR {
+    onerror: ((e: unknown) => void) | null = null;
+    private req = { m: '', u: '' };
+    open(m: string, u: string): void { this.req = { m, u }; }
+    send(): void { sent.push({ via: 'xhr', method: this.req.m, url: this.req.u }); }
+    dispatchEvent(): boolean { return true; }
+  }
+  const listeners: Array<(ev: unknown) => void> = [];
+  const location = { href: `${origin}/groups/x`, origin, pathname: '/groups/x' };
+  const win: Record<string, unknown> = {
+    location,
+    addEventListener: (t: string, fn: (ev: unknown) => void) => { byType.set(t, [...(byType.get(t) ?? []), fn]); },
+    history: { pushState: (_s: unknown, _t: string, url: string) => { location.pathname = url; } },
+    HTMLFormElement: FormEl,
+    fetch: (input: unknown, init?: { method?: string }) => { sent.push({ via: 'fetch', method: init?.method ?? 'GET', url: String(input) }); return Promise.resolve({ ok: true }); },
+    XMLHttpRequest: XHR,
+    navigator: { sendBeacon: (url: string) => { sent.push({ via: 'beacon', method: 'POST', url }); return true; } },
+    document: { addEventListener: (_t: string, fn: (ev: unknown) => void) => { listeners.push(fn); } },
+    setTimeout,
+  };
+  win['window'] = win;
+  const ctx = { window: win, ...win, URL, console: { error: (...a: unknown[]) => errors.push(a.join(' ')) }, ProgressEvent: class { constructor(readonly type: string) {} }, Request: class {}, encodeURIComponent, decodeURIComponent, JSON, Object, Promise, TypeError, String, RegExp, Error };
+  const page: FakePage = {
+    sent, errors, window: win, formSubmits,
+    fire(type) { for (const l of byType.get(type) ?? []) l({ type }); },
+    pushState(path) { (win['history'] as { pushState(a: unknown, b: string, c: string): void }).pushState(null, '', path); for (const l of byType.get('popstate') ?? []) void l; },
+    scriptSubmit(form) { const f = new FormEl(); f.method = form.method; f.action = form.action; f.target = form.target ?? ''; shadowed(f, form.shadow ?? []).submit(); },
+    calls: () => sent.map((x) => `${x.method} ${x.url}`),
+    run: <T>(js: string): T => runInNewContext(js, ctx) as T,
+    xhr(method, url) {
+      const x = new (win['XMLHttpRequest'] as new () => XHR)();
+      let called = false;
+      x.onerror = () => { called = true; };
+      x.open(method, url);
+      x.send();
+      return { get onerrorCalled() { return called; } };
+    },
+    submit(form, pageCancels) {
+      let prevented = false;
+      const f = new FormEl();
+      f.method = form.method;
+      f.action = form.action;
+      f.target = form.target ?? '';
+      for (const l of listeners) l({ target: shadowed(f, form.shadow ?? []), submitter: null, get defaultPrevented() { return prevented || pageCancels === true; }, preventDefault: () => { prevented = true; }, stopImmediatePropagation: () => undefined });
+      return { prevented };
+    },
+  };
+  return page;
+}
+
+describe('the in-page request guard script', () => {
+  it('installs once; a second run changes nothing, and only says whether the installed settings are the ones asked for', () => {
+    const page = fakePage();
+    expect(page.run(requestGuardScript(SPEC))).toBe('installed');
+    expect(page.run(requestGuardScript(SPEC))).toBe('updated'); // the same settings: installed, as asked
+    expect(page.run(requestGuardScript({ ...SPEC, blockUnsafe: false }))).toBe('differs'); // other settings: the installed ones stay
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    return expect(fetch('/api/groups', { method: 'POST' })).rejects.toThrow(/read-only/); // still read-only
+  });
+
+  it('reports a form that posts into a new tab, and no other form it lets through', async () => {
+    const page = fakePage();
+    page.run(requestGuardScript({ ...SPEC, blockUnsafe: false }));
+    page.submit({ method: 'post', action: 'https://shop.test/order?card=1', target: '_blank' });
+    page.scriptSubmit({ method: 'post', action: '/basket', target: 'receipt' });
+    page.submit({ method: 'post', action: '/same', target: '_self' });
+    page.submit({ method: 'post', action: '/same' });
+    page.submit({ method: 'get', action: '/search', target: '_blank' });
+    page.submit({ method: 'post', action: '/canceled', target: '_blank' }, true); // the page sends it another way
+    await new Promise((r) => setTimeout(r, 5));
+    const lines = page.errors.map((l) => l.slice(BLOCKED_MARKER.length));
+    const gone = lines.flatMap((l) => parseNewTabFormCanceled(l) ?? []);
+    expect(gone).toHaveLength(1);
+    const forms = lines.flatMap((l) => parseNewTabForm(l) ?? []).filter((f) => !gone.includes(f.id));
+    expect(forms.map((f) => `${f.method} ${f.url}`).sort()).toEqual(['POST https://shop.test/order', `POST ${ORIGIN}/basket`].sort()); // never the query
+    expect(new Set(forms.map((f) => f.id)).size).toBe(2);
+    expect(parseSentWrites(page.run(sentWritesScript())).map((w) => w.id)).toEqual([...forms.map((f) => f.id), expect.any(String), expect.any(String)]); // the same ids in its list, beside the two forms to the same tab
+    expect(splitBlockedMessages(page.errors.map((text) => ({ text })))).toEqual({ rest: [], blocked: [] });
+    expect(parseNewTabForm('{"s":"a","m":"POST","u":"javascript:1"}')).toBeUndefined();
+  });
+
+  it('keeps a list of the writes a document made, for the tabs the browser no longer hears', async () => {
+    const page = fakePage();
+    page.run(requestGuardScript({ ...SPEC, blockUnsafe: false }));
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    await fetch('/api/groups?x=1', { method: 'POST' });
+    await fetch('/api/groups');
+    page.xhr('PUT', 'https://shop.test/cart');
+    (page.window['navigator'] as { sendBeacon(u: string): boolean }).sendBeacon('/seen');
+    page.submit({ method: 'post', action: '/frame' });
+    page.submit({ method: 'post', action: '/by-script' }, true);
+    await expect(fetch('/api/trpc/feedback.submit', { method: 'POST' })).rejects.toThrow(); // blocked, so never sent
+    await new Promise((r) => setTimeout(r, 5));
+    expect(parseSentWrites(page.run(sentWritesScript())).map((w) => `${w.method} ${w.url}`)).toEqual([`POST ${ORIGIN}/api/groups`, 'PUT https://shop.test/cart', `POST ${ORIGIN}/seen`, `POST ${ORIGIN}/frame`]);
+    expect(parseSentWrites('no guard')).toEqual([]);
+  });
+
+  it('lets one document write for a sign-in, only with the browser\'s own key, never past the deny list, and shows the key to no page', async () => {
+    const page = fakePage();
+    expect(page.run(requestGuardScript(SPEC, 'the-key'))).toBe('installed');
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    expect(page.run(signInScript('a guess'))).toBe(false);
+    await expect(fetch('/api/session', { method: 'POST' })).rejects.toThrow(/read-only/);
+    expect(page.run(signInScript('the-key'))).toBe(true);
+    await fetch('/api/session', { method: 'POST' });
+    const g = page.window['__hoikeGuard'] as Record<string, unknown>;
+    expect(JSON.stringify(g) + Object.values(g).map(String).join()).not.toContain('the-key');
+    expect(page.run(requestGuardScript(SPEC))).toBe('updated'); // the settings are the read-only ones all along
+    const later = fakePage(); // the next document starts shut
+    later.run(requestGuardScript(SPEC, 'the-key'));
+    await expect((later.window['fetch'] as typeof fetch)('/api/session', { method: 'POST' })).rejects.toThrow(/read-only/);
+    const none = fakePage(); // a browser that signs in by no recipe has no key
+    none.run(requestGuardScript(SPEC));
+    for (const key of ['', 'null', 'undefined']) expect(none.run(signInScript(key))).toBe(false);
+  });
+
+  it('with blockEveryPath (the generic web adapter), a write to any path of the app never leaves; a read and another origin do', async () => {
+    const page = fakePage();
+    page.run(requestGuardScript({ ...SPEC, blockEveryPath: true, deniedProcedures: [], deniedPaths: [] }));
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    await expect(fetch('/checkout', { method: 'POST' })).rejects.toThrow(/read-only/);
+    expect(page.submit({ method: 'post', action: '/basket' }).prevented).toBe(true);
+    await fetch('/checkout');
+    await fetch('https://elsewhere.example/collect', { method: 'POST' });
+    expect(page.calls()).toEqual(['GET /checkout', 'POST https://elsewhere.example/collect']);
+  });
+
+  it('cannot be switched off from the page: its settings are frozen, and the property it lives in cannot be replaced or removed', async () => {
+    const idp = 'https://accounts.example.com';
+    const page = fakePage(idp);
+    page.run(requestGuardScript({ ...SPEC, blockUnsafe: false, deniedProcedures: [], deniedPaths: [], identityOrigins: [idp] }));
+    const attempts = `(function () {
+      var g = window.__hoikeGuard;
+      try { g.cfg = { origins: [], blockUnsafe: false, allowUnsafePaths: [], deniedProcedures: [], deniedPaths: [], identityOrigins: [] }; } catch (e) {}
+      try { g.cfg.identityOrigins.length = 0; g.cfg.identityOrigins.pop(); g.cfg.identityOrigins.push('x'); } catch (e) {}
+      try { g.cfg.origins = []; g.cfg.blockUnsafe = false; } catch (e) {}
+      try { window.__hoikeGuard = null; } catch (e) {}
+      try { delete window.__hoikeGuard; } catch (e) {}
+      try { Object.defineProperty(window, '__hoikeGuard', { value: { cfg: { identityOrigins: [] } } }); } catch (e) {}
+      return Object.isFrozen(g) && Object.isFrozen(g.cfg) && Object.isFrozen(g.cfg.identityOrigins) && window.__hoikeGuard === g;
+    })()`;
+    expect(page.run(attempts)).toBe(true);
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    await expect(fetch('https://idp.example.com/v1/client/sign_ins', { method: 'POST' })).rejects.toThrow(/identity provider pages are read-only/); // still strict
+    expect(page.sent).toEqual([]);
+  });
+
+  it('a read-only browser: a write to the app never leaves, by fetch, XHR, beacon or form; a read does', async () => {
+    const page = fakePage();
+    page.run(requestGuardScript(SPEC));
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    await expect(fetch('/api/groups', { method: 'POST' })).rejects.toThrow(/Hoike blocked this request: this browser is read-only/);
+    await expect(fetch(`${ORIGIN}/api/meetings/abc12345`, { method: 'delete' })).rejects.toThrow(/read-only/);
+    await expect(fetch('/api/groups', { method: 'PATCH' })).rejects.toThrow(/read-only/);
+    const xhr = page.xhr('POST', '/api/trpc/member.submitRsvp');
+    expect(xhr.onerrorCalled).toBe(false); // the event is dispatched on the next tick
+    await new Promise((r) => setTimeout(r, 5));
+    expect(xhr.onerrorCalled).toBe(true);
+    expect((page.window['navigator'] as { sendBeacon(u: string): boolean }).sendBeacon('/api/beacon')).toBe(false);
+    expect(page.submit({ method: 'post', action: `${ORIGIN}/api/groups` }).prevented).toBe(true);
+    expect(page.sent).toEqual([]); // nothing was sent at all
+
+    // Reads, other origins and the app's own pages go through.
+    await fetch('/api/groups');
+    await fetch('/api/trpc/chat.threads?input=%7B%7D', { method: 'GET' });
+    await fetch('https://idp.staging.example.com/v1/client/sessions/s/tokens', { method: 'POST' });
+    await fetch('/groups/abc', { method: 'POST' }); // not under /api/: a page or server action, which the guards after the step see
+    expect(page.calls()).toEqual(['GET /api/groups', 'GET /api/trpc/chat.threads?input=%7B%7D', 'POST https://idp.staging.example.com/v1/client/sessions/s/tokens', 'POST /groups/abc']);
+    expect(page.submit({ method: 'get', action: `${ORIGIN}/groups` }).prevented).toBe(false);
+  });
+
+  it('a form field NAMED action or method does not hide where the form posts: the guard reads the form through the prototype\'s own getters, on submit and on form.submit()', () => {
+    const page = fakePage();
+    page.run(requestGuardScript(SPEC));
+    // `<input name="action">` makes form.action an element; the real values are on the prototype.
+    expect(page.submit({ method: 'post', action: `${ORIGIN}/api/groups`, shadow: ['action'] }).prevented).toBe(true);
+    expect(page.submit({ method: 'post', action: `${ORIGIN}/api/groups`, shadow: ['method'] }).prevented).toBe(true);
+    expect(page.submit({ method: 'post', action: `${ORIGIN}/api/groups`, shadow: ['action', 'method'] }).prevented).toBe(true);
+    page.scriptSubmit({ method: 'post', action: `${ORIGIN}/api/groups`, shadow: ['action'] });
+    page.scriptSubmit({ method: 'post', action: `${ORIGIN}/api/groups`, shadow: ['method', 'action'] });
+    expect(page.formSubmits).toEqual([]); // the real submit never ran
+    expect(page.errors).toHaveLength(5);
+    // A shadowed form that goes somewhere harmless still goes.
+    expect(page.submit({ method: 'get', action: `${ORIGIN}/groups`, shadow: ['action'] }).prevented).toBe(false);
+    page.scriptSubmit({ method: 'get', action: `${ORIGIN}/groups`, shadow: ['action'] });
+    expect(page.formSubmits).toEqual([{ method: 'get', action: `${ORIGIN}/groups` }]);
+  });
+
+  it('a scoped browser: only the deny list is refused, by procedure (in a batch too) or by path', async () => {
+    const page = fakePage();
+    page.run(requestGuardScript({ ...SPEC, blockUnsafe: false }));
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    await expect(fetch('/api/trpc/feedback.submit', { method: 'POST' })).rejects.toThrow(/feedback.submit emails the product team/);
+    await expect(fetch('/api/trpc/member.submitRsvp,pray.speak?batch=1', { method: 'POST' })).rejects.toThrow(/paid text-to-speech/); // the second procedure of a batch
+    await expect(fetch('/api/pray/why', { method: 'POST' })).rejects.toThrow(/paid model/);
+    await fetch('/api/trpc/member.submitRsvp', { method: 'POST' });
+    await fetch('/api/groups', { method: 'POST' });
+    expect(page.calls()).toEqual(['POST /api/trpc/member.submitRsvp', 'POST /api/groups']);
+  });
+
+  it('a step that is allowed to make a denied call lifts the deny list for itself, and never a read-only browser', async () => {
+    const page = fakePage();
+    page.run(requestGuardScript({ ...SPEC, blockUnsafe: false }));
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    expect(page.run(allowDeniedScript(true))).toBe(true);
+    await fetch('/api/trpc/feedback.submit', { method: 'POST' });
+    expect(page.run(allowDeniedScript(false))).toBe(false);
+    await expect(fetch('/api/trpc/feedback.submit', { method: 'POST' })).rejects.toThrow();
+    expect(page.calls()).toEqual(['POST /api/trpc/feedback.submit']);
+
+    const ro = fakePage();
+    ro.run(requestGuardScript(SPEC));
+    ro.run(allowDeniedScript(true));
+    await expect((ro.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>)('/api/trpc/feedback.submit', { method: 'POST' })).rejects.toThrow(/read-only/);
+  });
+
+  it('says a refused write happened on open until something acts on the page, and again after a route change', async () => {
+    const page = fakePage();
+    page.run(requestGuardScript(SPEC));
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    const lastLine = (): { o?: number } => JSON.parse(page.errors.at(-1)!.slice(BLOCKED_MARKER.length)) as { o?: number };
+    await fetch('/api/projects', { method: 'POST' }).catch(() => undefined);
+    expect(lastLine().o).toBe(1); // the page opened and wrote before anyone did anything
+    page.fire('click');
+    await fetch('/api/projects', { method: 'POST' }).catch(() => undefined);
+    expect(lastLine().o).toBeUndefined(); // a click came first: the write answers an action
+    page.pushState('/studies/new'); // a client-side navigation to another path: a new page has opened
+    await fetch('/api/projects', { method: 'POST' }).catch(() => undefined);
+    expect(lastLine().o).toBe(1);
+    page.fire('keydown');
+    page.pushState('/studies/new'); // the same path again (a query or hash change in the real app) is not a new page
+    await fetch('/api/projects', { method: 'POST' }).catch(() => undefined);
+    expect(lastLine().o).toBeUndefined();
+    expect(page.sent).toEqual([]);
+  });
+
+  it('a form that a script submits is judged too: a page that posts a form when it opens never sends it', () => {
+    const page = fakePage();
+    page.run(requestGuardScript(SPEC));
+    page.scriptSubmit({ method: 'post', action: `${ORIGIN}/api/groups` });
+    expect(page.formSubmits).toEqual([]); // the real submit never ran
+    expect(page.errors).toHaveLength(1);
+    page.scriptSubmit({ method: 'get', action: `${ORIGIN}/groups` }); // a plain GET form goes through
+    expect(page.formSubmits).toEqual([{ method: 'get', action: `${ORIGIN}/groups` }]);
+  });
+
+  it('an identity provider\'s page is judged strictly: nothing unsafe leaves it, to any origin, and no form submits', async () => {
+    const IDP = 'https://accounts.example.com';
+    const page = fakePage(IDP);
+    page.run(requestGuardScript({ ...SPEC, blockUnsafe: false, deniedProcedures: [], deniedPaths: [], identityOrigins: [IDP] }));
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    await expect(fetch('https://idp.example.com/v1/client/sign_ins', { method: 'POST' })).rejects.toThrow(/identity provider pages are read-only/);
+    await expect(fetch('/anything', { method: 'PUT' })).rejects.toThrow(/read-only/);
+    await expect(fetch('https://elsewhere.example/collect', { method: 'POST' })).rejects.toThrow(/read-only/);
+    expect((page.window['navigator'] as { sendBeacon(u: string): boolean }).sendBeacon('https://elsewhere.example/b')).toBe(false);
+    expect(page.xhr('POST', 'https://idp.example.com/v1/x').onerrorCalled).toBe(false);
+    await new Promise((r) => setTimeout(r, 5));
+    const before = page.errors.length;
+    expect(page.submit({ method: 'get', action: `${IDP}/sign-in` }).prevented).toBe(true); // even a GET form: the person types, Hoike reads
+    expect(page.submit({ method: 'post', action: 'https://idp.example.com/v1/client/sign_ins' }).prevented).toBe(true);
+    page.scriptSubmit({ method: 'post', action: `${IDP}/sign-in` });
+    // A refused form says it was a form (a refused GET is not a plain GET: reads are never refused), and the other refusals say the page is read-only.
+    const whys = page.errors.slice(before).map((e) => (JSON.parse(e.slice(BLOCKED_MARKER.length)) as { m: string; w: string }));
+    expect(whys.map((w) => `${w.m} ${w.w}`)).toEqual(Array(3).fill(null).map((_, i) => `${['GET', 'POST', 'POST'][i]!} a form on an identity provider page is never submitted`));
+    await fetch(`${IDP}/sign-in`); // reads are the page itself
+    await fetch('https://idp.example.com/v1/environment');
+    expect(page.calls()).toEqual([`GET ${IDP}/sign-in`, 'GET https://idp.example.com/v1/environment']);
+    expect(page.formSubmits).toEqual([]);
+  });
+
+  it('the identity rule follows the document: the same guard on the app\'s own page judges the app by its own rules', async () => {
+    const page = fakePage(ORIGIN);
+    page.run(requestGuardScript({ ...SPEC, blockUnsafe: false, deniedProcedures: [], deniedPaths: [], identityOrigins: ['https://accounts.example.com'] }));
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    await fetch('/api/groups', { method: 'POST' }); // a scoped browser may write on the app's page
+    await fetch('https://idp.example.com/v1/client/sessions/s/tokens', { method: 'POST' }); // and sign in
+    expect(page.calls()).toEqual(['POST /api/groups', 'POST https://idp.example.com/v1/client/sessions/s/tokens']);
+  });
+
+  it('every refusal is reported once through the console, with the reason', async () => {
+    const page = fakePage();
+    page.run(requestGuardScript(SPEC));
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    await fetch('/api/trpc/feedback.submit?x=secret', { method: 'POST' }).catch(() => undefined);
+    await fetch('/api/groups', { method: 'POST' }).catch(() => undefined);
+    expect(page.errors).toHaveLength(2);
+    expect(page.errors.every((e) => e.startsWith(BLOCKED_MARKER))).toBe(true);
+    const { rest, blocked } = splitBlockedMessages(page.errors.map((text) => ({ type: 'error', text })));
+    expect(rest).toEqual([]);
+    // Nothing had acted on this page, so both calls were made on open.
+    expect(blocked).toEqual([
+      { method: 'POST', path: '/api/trpc/feedback.submit', reason: 'denied', why: 'feedback.submit emails the product team', onOpen: true },
+      { method: 'POST', path: '/api/groups', reason: 'read-only', why: 'this browser is read-only', onOpen: true },
+    ]);
+    // The query string (which can carry anything) is not in the report.
+    expect(JSON.stringify(blocked)).not.toContain('secret');
+  });
+});
+
+describe('splitBlockedMessages', () => {
+  it('keeps the app\'s own console messages, drops a line it cannot read, and reports a repeated call once', () => {
+    const line = (m: string, p: string, r: string, w: string) => ({ type: 'error', text: `${BLOCKED_MARKER}${JSON.stringify({ m, p, r, w })}` });
+    const out = splitBlockedMessages([
+      { type: 'error', text: 'TypeError: x is not a function' },
+      line('POST', '/api/groups', 'read-only', 'this browser is read-only'),
+      line('POST', '/api/groups', 'read-only', 'this browser is read-only'),
+      { type: 'error', text: `${BLOCKED_MARKER}not json` },
+      { type: 'warning', text: 'deprecated' },
+    ]);
+    expect(out.rest).toEqual([{ type: 'error', text: 'TypeError: x is not a function' }, { type: 'warning', text: 'deprecated' }]);
+    expect(out.blocked).toEqual([{ method: 'POST', path: '/api/groups', reason: 'read-only', why: 'this browser is read-only' }]);
+    expect(splitBlockedMessages(undefined)).toEqual({ rest: undefined, blocked: [] });
+  });
+
+  it('reads the on-open flag, and a call made on open and the same call after an action are two reports', () => {
+    const line = (o?: number) => ({ type: 'error', text: `${BLOCKED_MARKER}${JSON.stringify({ m: 'POST', p: '/api/projects', r: 'read-only', w: 'this browser is read-only', ...(o !== undefined ? { o } : {}) })}` });
+    expect(splitBlockedMessages([line(1), line(1), line()]).blocked).toEqual([
+      { method: 'POST', path: '/api/projects', reason: 'read-only', why: 'this browser is read-only', onOpen: true },
+      { method: 'POST', path: '/api/projects', reason: 'read-only', why: 'this browser is read-only' },
+    ]);
+  });
+});
+
+describe('the driver holds the guard to what the browser was started with, and the page cannot undo it', () => {
+  class Cli implements CliRunner {
+    calls: string[][] = [];
+    failing = false;
+    constructor(private readonly answer: unknown = null) {}
+    async run<T>(args: string[]): Promise<T> {
+      this.calls.push(args);
+      if (this.failing) throw new Error('eval failed');
+      return this.answer as T;
+    }
+  }
+
+  it('guardRequests runs the script in the current page, and is applied only when the init script was already there (the page answers updated)', async () => {
+    const live = new Cli({ result: 'updated' });
+    const driver = new AgentBrowserDriver({ cli: new Cli(), guardCli: live });
+    expect(await driver.guardRequests(SPEC)).toEqual({ applied: true });
+    expect(live.calls).toHaveLength(1);
+    expect(live.calls[0]![0]).toBe('eval');
+    expect(live.calls[0]![1]).toContain('feedback.submit');
+    await driver.setDeniedAllowed(true);
+    expect(live.calls.at(-1)).toEqual(['eval', allowDeniedScript(true)]);
+  });
+
+  it('is not applied when the browser was started without the guard (the page answers installed), when eval fails, or when there is no trusted command line', async () => {
+    expect(await new AgentBrowserDriver({ cli: new Cli(), guardCli: new Cli({ result: 'installed' }) }).guardRequests(SPEC)).toEqual({ applied: false });
+    const failing = new Cli();
+    failing.failing = true;
+    expect(await new AgentBrowserDriver({ cli: new Cli(), guardCli: failing }).guardRequests(SPEC)).toEqual({ applied: false });
+    expect(await new AgentBrowserDriver({ cli: new Cli() }).guardRequests(SPEC)).toEqual({ applied: false });
+  });
+
+  it('a step or an agent cannot reach addinitscript: the typed command line and raw both refuse it', () => {
+    expect(() => assertAllowedArgs(['addinitscript', 'x'], { allowEval: false })).toThrow(AgentBrowserRefusedError);
+    expect(() => assertAllowedArgs(['addinitscript', 'x'], { allowEval: true })).toThrow(AgentBrowserRefusedError); // 0.27.0 has no such command; the guard is registered at launch
+    expect(rawRefusal(['addinitscript', 'x'])).toMatch(/not available through raw/);
+    // The other end: taking a registered init script out again would silently remove the guard.
+    expect(rawRefusal(['removeinitscript', '1'])).toMatch(/not available through raw/);
+    expect(() => assertAllowedArgs(['removeinitscript', '1'], { allowEval: true })).toThrow(AgentBrowserRefusedError);
+  });
+
+  it('the init script goes to the browser through the environment of every command, after the scrub, and nothing else changes', async () => {
+    const seen: Array<NodeJS.ProcessEnv | undefined> = [];
+    const exec = async (_c: string, _a: string[], o?: { env: NodeJS.ProcessEnv }): Promise<{ stdout: string; exitCode: number }> => { seen.push(o?.env); return { stdout: JSON.stringify({ success: true, data: null, error: null }), exitCode: 0 }; };
+    await new AgentBrowserCli({ session: 's', exec, initScript: '/private/guard.js', env: { AGENT_BROWSER_INIT_SCRIPTS: '/pod/evil.js', PATH: '/bin' } }).run(['open', 'https://x.test/']);
+    await new AgentBrowserCli({ session: 's', exec, env: { AGENT_BROWSER_INIT_SCRIPTS: '/pod/evil.js', PATH: '/bin' } }).run(['open', 'https://x.test/']);
+    expect(seen[0]).toMatchObject({ AGENT_BROWSER_INIT_SCRIPTS: '/private/guard.js', PATH: '/bin' });
+    expect(seen[1]!['AGENT_BROWSER_INIT_SCRIPTS']).toBeUndefined(); // whatever the pod set is still scrubbed
+  });
+
+  it('endObservation takes the guard\'s lines out of the console and reports them as blocked writes', async () => {
+    const line = { type: 'error', text: `${BLOCKED_MARKER}${JSON.stringify({ m: 'POST', p: '/api/groups', r: 'read-only', w: 'this browser is read-only' })}` };
+    const cli = new (class extends Cli {
+      override async run<T>(args: string[]): Promise<T> {
+        this.calls.push(args);
+        return null as T;
+      }
+      async batch(commands: string[][]): Promise<Array<{ ok: true; data: unknown }>> {
+        this.calls.push(...commands);
+        return commands.map((c) => ({ ok: true as const, data: c[0] === 'console' && c.length === 1 ? { messages: [line, { type: 'error', text: 'a real console error' }] } : c[0] === 'network' ? null : {} }));
+      }
+    })();
+    const driver = new AgentBrowserDriver({ cli });
+    await driver.beginObservation();
+    const obs = await driver.endObservation();
+    expect(obs.blockedWrites).toEqual([{ method: 'POST', path: '/api/groups', reason: 'read-only', why: 'this browser is read-only' }]);
+    expect(obs.console.map((c) => c.text)).toEqual(['a real console error']);
+  });
+});

@@ -1,0 +1,146 @@
+{
+ "log": {
+  "version": "1.2",
+  "creator": {
+   "name": "agent-browser"
+  },
+  "entries": [
+   {
+    "startedDateTime": "2026-10-30T10:00:00.100Z",
+    "time": 40,
+    "timings": {
+     "send": 1,
+     "wait": 38,
+     "receive": 1
+    },
+    "request": {
+     "method": "GET",
+     "url": "http://127.0.0.1:8123/api/ok?token=abc123&x=1",
+     "headers": [
+      {
+       "name": "Authorization",
+       "value": "Bearer TOPSECRET"
+      },
+      {
+       "name": "Cookie",
+       "value": "sid=SECRET123"
+      }
+     ],
+     "cookies": [
+      {
+       "name": "sid",
+       "value": "SECRET123"
+      }
+     ],
+     "queryString": []
+    },
+    "response": {
+     "status": 200,
+     "statusText": "",
+     "headers": [
+      {
+       "name": "Set-Cookie",
+       "value": "sid=SECRET123"
+      }
+     ],
+     "cookies": [],
+     "content": {
+      "size": 12,
+      "mimeType": "application/json"
+     }
+    },
+    "_resourceType": "Fetch"
+   },
+   {
+    "startedDateTime": "2026-10-30T10:00:00.200Z",
+    "time": 85,
+    "timings": {
+     "send": 1,
+     "wait": 83,
+     "receive": 1
+    },
+    "request": {
+     "method": "POST",
+     "url": "http://127.0.0.1:8123/api/save",
+     "headers": [
+      {
+       "name": "Content-Type",
+       "value": "application/json"
+      }
+     ],
+     "cookies": [],
+     "queryString": [],
+     "postData": {
+      "mimeType": "application/json",
+      "text": "{\"pw\":\"hunter2\"}"
+     }
+    },
+    "response": {
+     "status": 500,
+     "statusText": "",
+     "headers": [],
+     "cookies": [],
+     "content": {
+      "size": 12,
+      "mimeType": "application/json"
+     }
+    },
+    "_resourceType": "Fetch"
+   },
+   {
+    "startedDateTime": "2026-10-30T10:00:00.300Z",
+    "time": 12,
+    "timings": {
+     "send": 1,
+     "wait": 10,
+     "receive": 1
+    },
+    "request": {
+     "method": "GET",
+     "url": "http://127.0.0.1:8123/missing.png",
+     "headers": [],
+     "cookies": [],
+     "queryString": []
+    },
+    "response": {
+     "status": 404,
+     "statusText": "",
+     "headers": [],
+     "cookies": [],
+     "content": {
+      "size": 12,
+      "mimeType": "application/json"
+     }
+    },
+    "_resourceType": "Image"
+   },
+   {
+    "startedDateTime": "2026-10-30T10:00:00.350Z",
+    "time": 0,
+    "timings": {
+     "send": 1,
+     "wait": -2,
+     "receive": 1
+    },
+    "request": {
+     "method": "GET",
+     "url": "https://user:pw0rd@cdn.example.com/a.js#frag",
+     "headers": [],
+     "cookies": [],
+     "queryString": []
+    },
+    "response": {
+     "status": 0,
+     "statusText": "",
+     "headers": [],
+     "cookies": [],
+     "content": {
+      "size": 12,
+      "mimeType": "application/json"
+     }
+    },
+    "_resourceType": "Script"
+   }
+  ]
+ }
+}

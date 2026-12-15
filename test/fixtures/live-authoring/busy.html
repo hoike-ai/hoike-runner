@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Busy probe</title></head>
+<body>
+<main>
+  <h1>Study guide</h1>
+  <p>Echo is writing the welcome message.</p>
+  <div id="slot"><button type="button" id="stop">Stop</button></div>
+  <p id="out"></p>
+</main>
+<script>
+  // What a fresh study editor does: while Echo streams its welcome message the button is "Stop"; when the stream ends it is a
+  // "Send" button that is disabled for a moment, then enabled. A replay that acts at machine speed meets "Stop", then a disabled "Send".
+  // `?delay=<ms>` is how long the "Stop" lasts (default 1500), `?never=1` keeps it for good.
+  var q = new URLSearchParams(location.search);
+  var delay = Number(q.get('delay') || '1500');
+  if (!q.get('never')) {
+    setTimeout(function () {
+      document.getElementById('slot').innerHTML = '<button type="button" id="send" disabled>Send</button>';
+      setTimeout(function () {
+        var b = document.getElementById('send');
+        b.disabled = false;
+        b.onclick = function () { document.getElementById('out').textContent = 'Sent: hello'; };
+      }, 800);
+    }, delay);
+  }
+</script>
+</body></html>

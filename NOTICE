@@ -1,0 +1,9 @@
+Hoʻike runner
+Copyright 2026 Hoʻike
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party software this package depends on (see each package for its own terms):
+  axe-core        MPL-2.0         https://github.com/dequelabs/axe-core
+  agent-browser   Apache-2.0      https://www.npmjs.com/package/agent-browser (installed by the Dockerfile, not bundled)
+  @modelcontextprotocol/sdk, pngjs, web-vitals, zod, and the dev tools: see their packages' licenses.

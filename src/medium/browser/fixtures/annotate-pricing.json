@@ -1,0 +1,136 @@
+{
+ "annotations": [
+  {
+   "box": {
+    "height": 18,
+    "width": 1264,
+    "x": 8,
+    "y": 8
+   },
+   "name": "Main",
+   "number": 1,
+   "ref": "e1",
+   "role": "navigation"
+  },
+  {
+   "box": {
+    "height": 37,
+    "width": 1264,
+    "x": 8,
+    "y": 47
+   },
+   "name": "Pricing",
+   "number": 2,
+   "ref": "e2",
+   "role": "heading"
+  },
+  {
+   "box": {
+    "height": 21,
+    "width": 1264,
+    "x": 8,
+    "y": 106
+   },
+   "name": "Plans",
+   "number": 3,
+   "ref": "e3",
+   "role": "region"
+  },
+  {
+   "box": {
+    "height": 18,
+    "width": 85,
+    "x": 8,
+    "y": 148
+   },
+   "name": "For members",
+   "number": 4,
+   "ref": "e4",
+   "role": "link"
+  },
+  {
+   "box": {
+    "height": 18,
+    "width": 85,
+    "x": 8,
+    "y": 166
+   },
+   "name": "For members",
+   "number": 5,
+   "ref": "e5",
+   "role": "link"
+  },
+  {
+   "box": {
+    "height": 18,
+    "width": 85,
+    "x": 8,
+    "y": 8
+   },
+   "name": "For members",
+   "number": 6,
+   "ref": "e6",
+   "role": "link"
+  },
+  {
+   "box": {
+    "height": 18,
+    "width": 46,
+    "x": 97,
+    "y": 8
+   },
+   "name": "Pricing",
+   "number": 7,
+   "ref": "e7",
+   "role": "link"
+  },
+  {
+   "box": {
+    "height": 21,
+    "width": 62,
+    "x": 8,
+    "y": 106
+   },
+   "name": "Choose",
+   "number": 8,
+   "ref": "e8",
+   "role": "button"
+  },
+  {
+   "box": {
+    "height": 21,
+    "width": 62,
+    "x": 74,
+    "y": 106
+   },
+   "name": "Choose",
+   "number": 9,
+   "ref": "e9",
+   "role": "button"
+  },
+  {
+   "box": {
+    "height": 21,
+    "width": 47,
+    "x": 203,
+    "y": 127
+   },
+   "name": "Send",
+   "number": 10,
+   "ref": "e10",
+   "role": "button"
+  },
+  {
+   "box": {
+    "height": 21,
+    "width": 153,
+    "x": 50,
+    "y": 127
+   },
+   "name": "Email",
+   "number": 11,
+   "ref": "e11",
+   "role": "textbox"
+  }
+ ]
+}
