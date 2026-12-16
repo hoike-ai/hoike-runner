@@ -23,6 +23,9 @@ export interface JobRun {
 /** Runs one job and ends with a `finished` event through `emit`. If it throws or returns without one, `serve` sends an error result. */
 export type JobExecutor = (job: Job, run: JobRun) => Promise<void>;
 
+/** What a customer's own runner does, however it is started. Hoʻike's own is given no crawl: those run in Hoʻike's process. */
+export const CUSTOMER_KINDS = ['journey', 'sweep', 'crawl', 'sign_in_check', 'session'] as const;
+
 export interface ServeOptions {
   client: Pick<RunnerClient, 'claim' | 'heartbeat' | 'events'> & Partial<Pick<RunnerClient, 'session' | 'sendPicture'>>;
   config: Pick<ServeConfig, 'concurrency'>;

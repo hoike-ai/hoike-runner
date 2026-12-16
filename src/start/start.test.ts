@@ -1,0 +1,139 @@
+import { describe, expect, it, vi } from 'vitest';
+import { KeyRefused, Unavailable } from '../serve/client.js';
+import { startRunner, type StartDeps } from './start.js';
+
+const KEY = 'hoike_rnk_madeUpKey0123456789';
+const argv = ['--hoike', 'https://hoike.example.com', '--app', 'http://localhost:3000'];
+
+function setup(over: Partial<StartDeps> = {}) {
+  const said: string[] = [];
+  const order: string[] = [];
+  const env: NodeJS.ProcessEnv = { HOIKE_RUNNER_KEY: KEY, PATH: '/bin' };
+  const deps: StartDeps = {
+    argv, env, version: '0.1.0', nodeVersion: '22.1.0',
+    log: (l) => said.push(l), signal: new AbortController().signal,
+    machine: { platform: 'darwin', env, home: '/h', isProgram: (p) => p.includes('Google Chrome'), versionOf: async () => 'agent-browser 0.27.0' },
+    check: async () => { order.push('check'); return { ok: true }; },
+    sleep: async () => undefined,
+    client: () => ({
+      claim: async () => { order.push('claim'); return { status: 'refused', code: 'key_revoked', message: 'This key was revoked.' }; },
+      heartbeat: async () => ({ jobs: [] }),
+      events: async () => ({ accepted: 0, repeated: 0, state: 'active' }),
+    }),
+    ...over,
+  };
+  return { said, order, env, run: () => startRunner(deps) };
+}
+
+describe('hoike-runner start', () => {
+  it('asks for work only after the app has answered', async () => {
+    let calls = 0;
+    const t = setup();
+    const order: string[] = [];
+    const u = setup({
+      check: async () => { order.push('check'); return ++calls < 3 ? { ok: false, problem: 'Nothing is answering.' } : { ok: true }; },
+      client: () => ({
+        claim: async () => { order.push('claim'); throw new KeyRefused(401); },
+        heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }),
+      }),
+    });
+    await u.run();
+    expect(order).toEqual(['check', 'check', 'check', 'claim']);
+    expect(t.said).toEqual([]);
+  });
+
+  it('checks again before each time it asks', async () => {
+    let claims = 0;
+    const order: string[] = [];
+    const t = setup({
+      check: async () => { order.push('check'); return { ok: true }; },
+      client: () => ({
+        claim: async () => { order.push('claim'); if (++claims < 3) return { status: 'none' }; throw new KeyRefused(401); },
+        heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }),
+      }),
+    });
+    await t.run();
+    expect(order.filter((x) => x === 'claim')).toHaveLength(3);
+    order.forEach((x, i) => { if (x === 'claim') expect(order[i - 1]).toBe('check'); });
+  });
+
+  it('says it is connected at the first answer from Hoʻike, once', async () => {
+    let claims = 0;
+    const t = setup({
+      client: () => ({
+        claim: async () => { if (++claims < 3) return { status: 'none' }; throw new KeyRefused(401); },
+        heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }),
+      }),
+    });
+    await t.run();
+    expect(t.said.filter((l) => l.startsWith('Connected'))).toEqual(['Connected to https://hoike.example.com. Waiting for work; leave this window open. Press Ctrl+C to stop.']);
+  });
+
+  it('says so when Hoʻike can’t be reached', async () => {
+    let claims = 0;
+    const t = setup({
+      client: () => ({
+        claim: async () => { if (++claims < 3) throw new Unavailable('TypeError'); throw new KeyRefused(401); },
+        heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }),
+      }),
+    });
+    await t.run();
+    expect(t.said.filter((l) => l.includes('Can’t reach https://hoike.example.com'))).toHaveLength(1);
+  });
+
+  it('a refused key: says what to do, exit 77', async () => {
+    const t = setup({ client: () => ({ claim: async () => { throw new KeyRefused(401); }, heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }) }) });
+    expect(await t.run()).toBe(77);
+    expect(t.said.at(-1)).toMatch(/refused this runner’s key.*new one/);
+  });
+  it('a revoked key: the same', async () => {
+    expect(await setup().run()).toBe(77);
+  });
+  it('a runner that is too old: says to copy the command again', async () => {
+    const t = setup({ client: () => ({ claim: async () => ({ status: 'refused', code: 'runner_too_old', message: 'This runner is too old.' }), heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }) }) });
+    const code = await Promise.race([t.run(), new Promise((r) => setTimeout(() => r('still going'), 2000))]);
+    expect(code).toBe(1);
+    expect(t.said.at(-1)).toMatch(/too old/);
+  });
+
+  it('no Chrome: exit 78, and Hoʻike is never called', async () => {
+    const client = vi.fn();
+    const t = setup({ client, machine: { platform: 'darwin', env: {}, home: '/h', isProgram: () => false, versionOf: async () => 'agent-browser 0.27.0' } });
+    expect(await t.run()).toBe(78);
+    expect(t.said.join('\n')).toMatch(/Chrome isn’t installed/);
+    expect(client).not.toHaveBeenCalled();
+  });
+  it('wrong agent-browser: exit 78, and Hoʻike is never called', async () => {
+    const client = vi.fn();
+    const t = setup({ client, machine: { platform: 'darwin', env: {}, home: '/h', isProgram: () => true, versionOf: async () => 'agent-browser 0.20.0' } });
+    expect(await t.run()).toBe(78);
+    expect(client).not.toHaveBeenCalled();
+  });
+  it('an old Node: says which one it needs', async () => {
+    const t = setup({ nodeVersion: '18.19.0' });
+    expect(await t.run()).toBe(78);
+    expect(t.said.join('\n')).toMatch(/needs Node 22.*18\.19\.0/);
+  });
+
+  it('hands the browser the Chrome it found, and takes the key out of the environment', async () => {
+    const t = setup();
+    await t.run();
+    expect(t.env['AGENT_BROWSER_EXECUTABLE_PATH']).toBe('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+    expect(t.env['CHROME_PATH']).toBe(t.env['AGENT_BROWSER_EXECUTABLE_PATH']);
+    expect(t.env['HOIKE_RUNNER_KEY']).toBeUndefined();
+  });
+  it('never prints the key', async () => {
+    const t = setup();
+    await t.run();
+    expect(t.said.length).toBeGreaterThan(0);
+    expect(t.said.join('\n')).not.toContain(KEY);
+  });
+  it('a settings file that can’t be read stops it before it connects', async () => {
+    const client = vi.fn();
+    const t = setup({ client });
+    t.env['HOIKE_RUNNER_SETTINGS'] = import.meta.dirname; // a folder, not a file
+    expect(await t.run()).toBe(78);
+    expect(t.said.join('\n')).toMatch(/settings file/);
+    expect(client).not.toHaveBeenCalled();
+  });
+});

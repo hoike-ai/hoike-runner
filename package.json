@@ -1,6 +1,6 @@
 {
   "name": "@hoike/runner",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "packageManager": "pnpm@12.29.0",
   "description": "The Hoʻike browser runner: a driver, step engine, crawler, page measurement and scrubbing. No database and no storage.",
@@ -26,6 +26,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prepare": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },

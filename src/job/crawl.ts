@@ -40,6 +40,10 @@ export interface CrawlJobDeps {
   pictures?: PictureSink;
   /** For a job whose capture is `review`: each screen is measured once. Needs `pictures`. */
   measuring?: Measuring;
+  /** Canceled: no further link is tried, and the job ends as canceled. */
+  signal?: AbortSignal;
+  /** When the job's time began, if that was before this call (opening the browser counts). Default: now. */
+  beganAt?: number;
   /** The clock the deadline counts from. */
   now?: () => number;
 }
@@ -61,7 +65,7 @@ export async function runCrawlJob(job: CrawlJob, deps: CrawlJobDeps): Promise<Fi
   const keyed = { contract: CONTRACT_VERSION, jobId: job.jobId } as const;
   const usage: FinishedEvent['usage'] = { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 };
   const beganAt = now();
-  const deadline = job.maxSeconds !== undefined ? beganAt + job.maxSeconds * 1000 : undefined;
+  const deadline = job.maxSeconds !== undefined ? (deps.beganAt ?? beganAt) + job.maxSeconds * 1000 : undefined;
   const { stopWhenFull } = work;
   const cap = work.maxStates;
   const allowedOrigins = target.allowedOrigins !== undefined ? [...target.allowedOrigins] : undefined;
@@ -73,6 +77,11 @@ export async function runCrawlJob(job: CrawlJob, deps: CrawlJobDeps): Promise<Fi
   /** An event that could not be sent ends the job: the crawler would otherwise carry on and call it evidence. */
   const stop = new AbortController();
   let failure: unknown;
+  const canceled = (): boolean => deps.signal?.aborted === true;
+  const cancel = (): void => stop.abort();
+  deps.signal?.addEventListener('abort', cancel, { once: true });
+  if (canceled()) cancel();
+  const endCanceled = (): Promise<FinishedEvent> => finish('error', { steps: found, cancelled: true, cancelledAt: found, failed: false, failedSteps: [] });
 
   const finish = async (status: FinishedEvent['status'], summary: FinishedEvent['summary'], graph?: TransitionGraph): Promise<FinishedEvent> => {
     const at = now();
@@ -91,6 +100,7 @@ export async function runCrawlJob(job: CrawlJob, deps: CrawlJobDeps): Promise<Fi
     const graphs: TransitionGraph[] = [];
     const reached = new Set<string>();
     for (const url of work.startUrls) {
+      if (canceled()) break;
       // The cap is the crawl's, not each start path's.
       if (stopWhenFull && cap !== undefined && reached.size >= cap) break;
       graphs.push(await crawl(driver, {
@@ -134,11 +144,15 @@ export async function runCrawlJob(job: CrawlJob, deps: CrawlJobDeps): Promise<Fi
       for (const sig of graphs[graphs.length - 1]!.nodes) reached.add(sig);
     }
     if (failure !== undefined) throw failure;
+    if (canceled()) return await endCanceled();
     return await finish('passed', { steps: found }, mergeGraphs(graphs));
   } catch (err) {
     // An event that could not be sent cannot be told of either: the caller sees it.
     if (failure !== undefined) throw failure;
+    if (canceled()) return endCanceled();
     return finish('error', { steps: found, error: 'start_failed', reason: redact(err) });
+  } finally {
+    deps.signal?.removeEventListener('abort', cancel);
   }
 }
 

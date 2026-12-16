@@ -9,8 +9,10 @@ import { DEFAULT_RUNNER_SETTINGS } from '../contract/safety.js';
 import { loadSettings, settingsPathOf } from '../local/settings.js';
 import { hostPortsOf, inContainer, startHostForwarder, type HostAccess } from '../net/host-forwarder.js';
 import { loadSecrets } from '../secrets/store.js';
-import { serve } from '../serve/serve.js';
+import { CUSTOMER_KINDS, serve } from '../serve/serve.js';
+import { startRunner } from '../start/start.js';
 
+// hoike-runner start   on your own computer, next to your app: checks Chrome, agent-browser and the app, then serves
 // hoike-runner serve   long-polls Hoʻike for jobs and runs them (the hosted runner's container and a customer's)
 // hoike-runner mcp     Claude's tools on this machine, over stdio, with files in .hoike/ and no Hoʻike account
 // In a container, an app on the computer around it is opened as http://localhost:<port>: list the ports in HOIKE_HOST_PORTS (default 3000).
@@ -29,10 +31,19 @@ const log = (line: string): void => { process.stderr.write(`${new Date().toISOSt
 
 async function main(argv: string[]): Promise<number> {
   const [command] = argv;
+  if (command === 'start') return runStart(argv.slice(1));
   if (command === 'serve') return runServe();
   if (command === 'mcp') return runMcp(argv.slice(1), VERSION, log);
-  process.stderr.write('usage: hoike-runner serve | mcp [--dir <folder>]\n');
+  process.stderr.write('usage: hoike-runner start --hoike <address> --app <address> | serve | mcp [--dir <folder>]\n');
   return command === undefined || command === '--help' || command === '-h' ? 0 : 2;
+}
+
+async function runStart(argv: string[]): Promise<number> {
+  const abort = new AbortController();
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { abort.abort(); });
+  // Plain lines, no timestamps: a person is reading them as they appear.
+  const say = (line: string): void => { process.stderr.write(`${line}\n`); };
+  return startRunner({ argv, env: process.env, version: VERSION, nodeVersion: process.versions.node, log: say, signal: abort.signal });
 }
 
 async function runServe(): Promise<number> {
@@ -67,7 +78,7 @@ async function runServe(): Promise<number> {
   try {
     await serve({
       client: new RunnerClient({ baseUrl: config.url, key: config.key, behindProxy: config.egressProxy !== undefined, ...(config.egressProxy !== undefined ? { egressProxy: config.egressProxy } : {}) }),
-      config, version: VERSION, platform: `${platform()}-${arch()}`, kinds: config.keyType === 'customer' ? ['journey', 'sweep', 'sign_in_check', 'session'] : ['journey', 'sweep', 'sign_in_check', 'session'],
+      config, version: VERSION, platform: `${platform()}-${arch()}`, kinds: config.keyType === 'customer' ? CUSTOMER_KINDS : ['journey', 'sweep', 'sign_in_check', 'session'],
       execute: makeExecutor({ keyType: config.keyType, version: VERSION, settings, maxSessions: config.concurrency, ...(secrets !== undefined ? { secrets } : {}), ...(hostAccess !== undefined ? { hostAccess } : {}) }), signal: abort.signal, log,
     });
     return 0;

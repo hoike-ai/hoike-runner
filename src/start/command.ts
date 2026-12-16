@@ -1,0 +1,43 @@
+// The block a person copies from Hoʻike into their terminal. No imports: whatever shows it (a server answering a dashboard, a test, a README check) can use this file as it is.
+
+/** The one agent-browser this runner is verified against (the snapshot parser reads its output). */
+export const AGENT_BROWSER_VERSION = '0.27.0';
+export const RUNNER_PACKAGE = 'github:hoike-ai/hoike-runner';
+
+export interface StartCommandInput {
+  /** The runner key (`hoike_rnk_…`). */
+  key: string;
+  /** Where Hoʻike is, such as `https://hoike.example.com`. */
+  hoikeUrl: string;
+  /** Where the person's app is, such as `http://localhost:3000`. */
+  appUrl: string;
+}
+
+function address(value: string, what: string): string {
+  // Checked before it is parsed: the URL parser drops line breaks silently, and in a terminal a line break is Enter.
+  const codes = [...value.trim()].map((c) => c.codePointAt(0)!);
+  if (codes.some((c) => c < 32 || (c >= 127 && c <= 159) || c === 8232 || c === 8233)) throw new Error(`The ${what} has a character in it that can’t go into a command.`);
+  let u: URL;
+  try { u = new URL(value.trim()); } catch { throw new Error(`The ${what} is not a web address.`); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error(`The ${what} must start with http:// or https://.`);
+  if (u.username !== '' || u.password !== '') throw new Error(`The ${what} must not have a user name or password in it.`);
+  return u.pathname === '/' && u.search === '' && u.hash === '' ? u.origin : u.href;
+}
+
+/** One argument for sh, bash or zsh: inside single quotes nothing is special but the single quote itself. */
+const quoted = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * The command block that installs the runner from its public repository and starts it, for macOS and Linux terminals. It holds the key, so it is shown once and only to the
+ * person the key was made for. The key is in the environment, not an argument, so it is not in the process list.
+ */
+export function runnerStartCommand({ key, hoikeUrl, appUrl }: StartCommandInput): string {
+  if (!/^hoike_rnk_[A-Za-z0-9_-]{10,}$/.test(key)) throw new Error('That is not a Hoʻike runner key.');
+  return [
+    `HOIKE_RUNNER_KEY=${quoted(key)} \\`,
+    `npx -y -p agent-browser@${AGENT_BROWSER_VERSION} -p ${RUNNER_PACKAGE} \\`,
+    '  hoike-runner start \\',
+    `  --hoike ${quoted(address(hoikeUrl, 'Hoʻike address'))} \\`,
+    `  --app ${quoted(address(appUrl, 'app address'))}`,
+  ].join('\n');
+}

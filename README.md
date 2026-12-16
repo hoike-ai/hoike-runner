@@ -5,13 +5,30 @@
 It has no database and no storage. It can run:
 
 - **On your laptop, with no account.** Claude (or any MCP client) starts `hoike-runner mcp` and tests your app; journeys and reports are plain files.
+- **Next to your app, for Hoʻike.** `hoike-runner start` is one command: it tests the app running on your computer and reports to Hoʻike. See below.
 - **As a worker.** `hoike-runner serve` asks a Hoʻike server for work over outbound HTTPS and reports results. Neither mode opens a listening port.
 
 License: Apache-2.0 (see `LICENSE`). Third-party notices: `NOTICE`. Security reports: `SECURITY.md`.
 
-## Install
+## Test the app on your computer with Hoʻike
 
-Requires Node 22 or newer and a Chromium or Chrome install.
+You need Node 22 or newer, git, Google Chrome (or Chromium), and your app running. Hoʻike gives you this command with your key and addresses filled in. Paste it into a terminal on macOS or Linux:
+
+```sh
+HOIKE_RUNNER_KEY='hoike_rnk_your_key' \
+npx -y -p agent-browser@0.27.0 -p github:hoike-ai/hoike-runner \
+  hoike-runner start \
+  --hoike 'https://your-hoike-address' \
+  --app 'http://localhost:3000'
+```
+
+That installs the runner from this repository with the agent-browser version it is verified against, and starts it. It uses the Chrome you already have (set `CHROME_PATH` if it is somewhere unusual), says what is missing if anything is, and takes no work until your app answers at `--app`. Leave the window open while you want tests to run; Ctrl+C stops it, and the same command starts it again.
+
+The key is read from `HOIKE_RUNNER_KEY`, or from a file named by `HOIKE_RUNNER_KEY_FILE` if you would rather not have it in your shell history. It is never printed. The connection is outbound only; nothing on your computer is opened to the internet.
+
+## Install from source
+
+For `mcp`, `serve` or development. Requires Node 22 or newer and a Chromium or Chrome install.
 
 ```sh
 pnpm install          # pnpm 12.29.0, minimumReleaseAge 1440 (set in pnpm-workspace.yaml)

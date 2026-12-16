@@ -16,7 +16,7 @@ import type { JobExecutor, JobRun } from './serve.js';
 import { serveSession, sessionEnds } from './session.js';
 
 // The runner's own job execution: check the job again (section 6: refused on both sides), open a fresh guarded browser, sign in, run the runner half, close the browser.
-// Journeys, sweeps and sign-in checks are done here, and a live session in `session.ts`. A crawl is not yet: it ends with a plain error.
+// Journeys, sweeps, crawls and sign-in checks are done here, and a live session in `session.ts`.
 // A customer's runner signs in with the secrets it was started with. Hoʻike's own has none: it uses the values that came with the job's lease, for that job and no other.
 
 export interface ExecutorDeps {
@@ -105,10 +105,6 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       return;
     }
     const job = accepted.job;
-    if (job.kind !== 'journey' && job.kind !== 'sweep' && job.kind !== 'sign_in_check') {
-      await emit(failed(job, 'unsupported_job', `This runner can’t run a ${job.kind} job yet.`));
-      return;
-    }
     const unable = cannotSignIn(job.signIn, deps.keyType, secrets);
     if (unable !== undefined) {
       await emit(failed(job, 'cannot_sign_in', `${unable.charAt(0).toUpperCase()}${unable.slice(1)}.`));
@@ -124,6 +120,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     // A fresh browser and a fresh temporary folder for this job, and nothing of it left behind.
     const dir = mkdtempSync(join(tmpdir(), 'hoike-job-'));
     const limit = new AbortController();
+    const beganAt = Date.now();
     const stopOnRun = (): void => limit.abort();
     run.signal.addEventListener('abort', stopOnRun, { once: true });
     if (run.signal.aborted) stopOnRun();
@@ -138,7 +135,9 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       const { driver, writePolicy, fence } = browser;
       await driver.open(job.target.baseUrl);
       await runJob(job, {
-        driver, emit, runner: { version: deps.version, where: deps.keyType }, signal: limit.signal, writePolicy, refused: (url) => fence.hasRefused(url), takeRefused: () => fence.takeRefused(),
+        driver, emit, runner: { version: deps.version, where: deps.keyType }, writePolicy,
+        // A crawl that runs out of time keeps what it found: it stops by itself, and only a cancel cuts it short.
+        ...(job.kind === 'crawl' ? { signal: run.signal, beganAt } : { signal: limit.signal }), refused: (url) => fence.hasRefused(url), takeRefused: () => fence.takeRefused(),
         // As in Hoʻike's own process: a run that may write runs no test on the way.
         screenChecks: { store: NO_DATA, guard: { canMutate: () => job.safety.writes !== 'none' }, required: true },
         // With nowhere to send them, each step says so: a picture that is not there is never left unsaid.
