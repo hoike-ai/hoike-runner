@@ -18,6 +18,7 @@ import { closeAndKill, type CloseAndKillResult } from './session-kill.js';
 import { BOT_CHECK_SCRIPT, parseBotCheck, type BotCheckResult } from '../../screens/bot-check.js';
 import { viewportScript } from './box-probe.js';
 import { assembleInitScript, builtinInitParts, initSentinelScript, readSentinel, splitInitScriptLines, type AssembledInitScript, type ConsoleLine } from './init-script.js';
+import { directExec, nativeAgentBrowser } from './direct.js';
 import { dialogPolicyScript } from './dialog-shim.js';
 import { parseTarget, selectorExpression } from './target-ref.js';
 import { REDACTED, scrubKeyed, scrubMessage, scrubValue } from './scrub-output.js';
@@ -1063,7 +1064,9 @@ export interface AgentBrowserDriverOptions {
 export const DEFAULT_WATCHDOG = { stallMs: 8_000, graceMs: 5_000 } as const;
 
 export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriverOptions = {}): AgentBrowserDriver {
-  const binary = opts.binary !== undefined ? { binary: opts.binary } : {};
+  // agent-browser's own program rather than the npm script that starts it, and its daemon asked directly once it runs (`direct.ts`).
+  const program = opts.binary ?? nativeAgentBrowser(opts.env ?? process.env) ?? 'agent-browser';
+  const binary = { binary: program, exec: directExec() };
   const env = opts.env !== undefined ? { env: opts.env } : {};
   // Every Hoʻike browser is started with one init script: the request guard when it has one, the dialog shim, and whatever else the caller assembled.
   // agent-browser registers it when the browser starts: its script goes to a private file, named to every command of the session (only the first, which
@@ -1083,7 +1086,7 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
   const killer = (reason: 'cancelled_by_close' | 'native_dialog_unhandled'): Promise<CloseAndKillResult> => {
     control.shutDown(reason);
     // The watchdog has waited 13 s already, so its `close` gets less time than a person's `close_session` does (5 s).
-    return closeAndKill({ session, binary: opts.binary ?? 'agent-browser', env: opts.env ?? process.env, closeTimeoutMs: reason === 'native_dialog_unhandled' ? 2_000 : 5_000 });
+    return closeAndKill({ session, binary: program, env: opts.env ?? process.env, closeTimeoutMs: reason === 'native_dialog_unhandled' ? 2_000 : 5_000 });
   };
   const wdTimes = opts.watchdog === false ? undefined : { ...DEFAULT_WATCHDOG, ...(opts.watchdog ?? {}) };
   let driver: AgentBrowserDriver | undefined;

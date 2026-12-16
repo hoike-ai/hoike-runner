@@ -41,6 +41,8 @@ export interface ServeOptions {
   /** Ends the loop once this many jobs have finished (tests, and `--once`). */
   stopAfterJobs?: number;
   claimWaitMs?: number;
+  /** Where Hoʻike is, to name it when it can't be reached. */
+  hoikeUrl?: string;
   retry?: { attempts: number; baseMs: number };
 }
 
@@ -177,6 +179,8 @@ export async function serve(opts: ServeOptions): Promise<{ jobs: number }> {
     })();
   };
 
+  // Why the last claim failed: said once, and again only when the reason changes.
+  let problem: string | undefined;
   while (!stopping()) {
     const free = opts.config.concurrency - held.size;
     if (free < 1) { await Promise.race([...held.values()].map((h) => h.done)); continue; }
@@ -186,6 +190,7 @@ export async function serve(opts: ServeOptions): Promise<{ jobs: number }> {
         kinds: [...opts.kinds], free: Math.min(free, 100), waitMs: opts.claimWaitMs ?? RUNNER_LIMITS.claimWaitMs,
       }, opts.signal);
       backoff = 1_000;
+      problem = undefined;
       if (answer.status === 'job') start(answer);
       else if (answer.status === 'refused') {
         // Too old, too new or revoked: waiting won't change it.
@@ -195,7 +200,9 @@ export async function serve(opts: ServeOptions): Promise<{ jobs: number }> {
     } catch (err) {
       if (opts.signal.aborted) break;
       if (err instanceof KeyRefused) { fatal = err; break; }
-      log(`claim failed: ${errorName(err)}; trying again in ${String(backoff / 1000)} s`);
+      const why = claimProblem(err, opts.hoikeUrl);
+      if (why !== problem) log(why);
+      problem = why;
       await sleep(backoff, opts.signal);
       backoff = Math.min(backoff * 2, 30_000);
     }
@@ -208,6 +215,14 @@ export async function serve(opts: ServeOptions): Promise<{ jobs: number }> {
   await heartbeats;
   if (fatal !== undefined) throw fatal;
   return { jobs: finishedJobs };
+}
+
+/** In words for whoever is watching the runner. A refused key is not here: that ends the runner. */
+function claimProblem(err: unknown, hoikeUrl = 'Hoʻike'): string {
+  if (err instanceof Unavailable) return `Can’t reach ${hoikeUrl} (${err.detail}). Check your internet connection; I’ll keep trying.`;
+  if (err instanceof RequestRefused && err.code === 'runners_off') return 'Hoʻike isn’t accepting runners right now: they are turned off on the server. I’ll keep trying.';
+  if (err instanceof RequestRefused) return `Hoʻike refused the request for work (${err.code}, ${String(err.status)}). I’ll keep trying.`;
+  return `Asking Hoʻike for work failed (${errorName(err)}). I’ll keep trying.`;
 }
 
 const errorName = (e: unknown): string => (e instanceof Error ? e.name : 'error');

@@ -5,14 +5,37 @@
 It has no database and no storage. It can run:
 
 - **On your laptop, with no account.** Claude (or any MCP client) starts `hoike-runner mcp` and tests your app; journeys and reports are plain files.
-- **Next to your app, for Hoʻike.** `hoike-runner start` is one command: it tests the app running on your computer and reports to Hoʻike. See below.
+- **Next to your app, for Hoʻike.** `hoike-runner setup` is one command: it signs in through your browser, starts the runner in the background to test the app running on your computer, and adds Hoʻike to Claude Code. See below.
 - **As a worker.** `hoike-runner serve` asks a Hoʻike server for work over outbound HTTPS and reports results. Neither mode opens a listening port.
 
 License: Apache-2.0 (see `LICENSE`). Third-party notices: `NOTICE`. Security reports: `SECURITY.md`.
 
-## Test the app on your computer with Hoʻike
+## Set up Hoʻike in your project
 
-You need Node 22 or newer, git, Google Chrome (or Chromium), and your app running. Hoʻike gives you this command with your key and addresses filled in. Paste it into a terminal on macOS or Linux:
+You need Node 22 or newer, git, and Google Chrome (or Chromium); Claude Code too, for the agent part. Hoʻike's Welcome page gives you this command with your product filled in. Run it in a terminal on macOS or Linux, in your project's folder:
+
+```sh
+npx -y -p agent-browser@0.27.0 -p github:hoike-ai/hoike-runner \
+  hoike-runner setup \
+  --hoike 'https://app.hoike.ai' \
+  --product 'your-product'
+```
+
+`setup`:
+
+1. Signs this computer in through your browser: it shows a short code and opens Hoʻike, where you approve it for that product. Nothing secret is pasted or typed.
+2. If your app runs on this computer or your network, keeps the runner key Hoʻike gives it in `~/.config/hoike-runner/keys/` (or under `$XDG_CONFIG_HOME`), readable by you only. It is never printed, and it is never in your project.
+3. Starts the runner in the background, in its own process group, so it keeps going after the terminal closes. `hoike-runner status` shows it, `hoike-runner stop` stops it; its log is in `~/.config/hoike-runner/logs/`.
+4. Adds Hoʻike's MCP server to Claude Code for this folder only (`claude mcp add --transport http --scope local hoike https://app.hoike.ai/mcp`), with no token in it: Claude Code asks you to sign in to Hoʻike the first time it uses it. Without Claude Code, it prints that line for later.
+5. Starts Claude Code in the folder with a first prompt. With `--no-launch` it doesn't; restart Claude Code in this folder, then say: continue Hoʻike setup.
+
+Running it again is safe: it keeps the key it has (unless the key file can be read by others, or Hoʻike no longer takes it; then it signs in again), leaves a running runner alone, and doesn't add the server twice. After a restart of the computer, run it again to start the runner.
+
+To run `hoike-runner stop` or `status` outside that `npx` line, put `npx -y -p github:hoike-ai/hoike-runner` before it.
+
+## Start the runner yourself, with a key
+
+You need Node 22 or newer, git, Google Chrome (or Chromium), and your app running. Hoʻike's Settings, Runners page gives you this command with your key and addresses filled in. Paste it into a terminal on macOS or Linux:
 
 ```sh
 HOIKE_RUNNER_KEY='hoike_rnk_your_key' \
@@ -32,10 +55,10 @@ For `mcp`, `serve` or development. Requires Node 22 or newer and a Chromium or C
 
 ```sh
 pnpm install          # pnpm 12.29.0, minimumReleaseAge 1440 (set in pnpm-workspace.yaml)
-pnpm build
+pnpm bundle           # bin/: the program a customer installs, in a few plain JavaScript files (`pnpm build` writes dist/ for type output)
 npm install -g agent-browser@0.27.0     # the browser layer; the parser is verified against this version
 export CHROME_PATH=/path/to/chromium AGENT_BROWSER_EXECUTABLE_PATH=/path/to/chromium
-node dist/bin/hoike-runner.js --help
+node bin/hoike-runner.mjs --help
 ```
 
 Or use the container image, which bundles Chromium and agent-browser and runs as a non-root user:
@@ -48,7 +71,7 @@ arm64 is built and run. amd64 builds from the same file but has not been verifie
 
 ## `hoike-runner mcp`
 
-Claude starts it and talks to it over standard input and output (add it to your MCP client's configuration as a stdio server running `node dist/bin/hoike-runner.js mcp`). There is no token and no listening address, so a page under test cannot call it.
+Claude starts it and talks to it over standard input and output (add it to your MCP client's configuration as a stdio server running `node bin/hoike-runner.mjs mcp`). There is no token and no listening address, so a page under test cannot call it.
 
 ```sh
 hoike-runner mcp [--dir <folder>]      # default folder: .hoike (or HOIKE_DIR)

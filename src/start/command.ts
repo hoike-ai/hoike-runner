@@ -41,3 +41,25 @@ export function runnerStartCommand({ key, hoikeUrl, appUrl }: StartCommandInput)
     `  --app ${quoted(address(appUrl, 'app address'))}`,
   ].join('\n');
 }
+
+export interface SetupCommandInput {
+  /** Where Hoʻike is, such as `https://hoike.example.com`. */
+  hoikeUrl: string;
+  /** The product's key: the sign-in in the browser approves this product only. */
+  product: string;
+}
+
+/**
+ * The one command Welcome shows: it installs the runner and runs `hoike-runner setup`, which signs the computer in through the browser (no key in the command, so nothing secret
+ * lands in shell history), starts the runner in the background for an app on this computer, adds Hoʻike to Claude Code and starts it. Safe to show more than once, and to run
+ * again. macOS and Linux shells.
+ */
+export function runnerSetupCommand({ hoikeUrl, product }: SetupCommandInput): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(product)) throw new Error('That is not a product key.');
+  return [
+    `npx -y -p agent-browser@${AGENT_BROWSER_VERSION} -p ${RUNNER_PACKAGE} \\`,
+    '  hoike-runner setup \\',
+    `  --hoike ${quoted(address(hoikeUrl, 'Hoʻike address'))} \\`,
+    `  --product ${quoted(product)}`,
+  ].join('\n');
+}

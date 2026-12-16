@@ -9,7 +9,7 @@
     "node": ">=22"
   },
   "files": [
-    "dist",
+    "bin",
     "LICENSE",
     "NOTICE"
   ],
@@ -26,25 +26,26 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "prepare": "tsc -p tsconfig.build.json",
+    "bundle": "node scripts/bundle.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.1",
     "axe-core": "4.14.0",
     "pngjs": "7.0.0",
-    "web-vitals": "6.2.3",
-    "zod": "3.25.76"
+    "web-vitals": "6.2.3"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.1",
     "@types/node": "22.10.2",
     "@types/pngjs": "6.0.5",
+    "esbuild": "0.23.1",
     "tsx": "4.19.2",
     "typescript": "5.7.2",
-    "vitest": "2.1.8"
+    "vitest": "2.1.8",
+    "zod": "3.25.76"
   },
   "bin": {
-    "hoike-runner": "./dist/bin/hoike-runner.js"
+    "hoike-runner": "./bin/hoike-runner.mjs"
   }
 }

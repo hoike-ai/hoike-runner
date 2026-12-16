@@ -185,9 +185,6 @@ importers:
 
   .:
     dependencies:
-      '@modelcontextprotocol/sdk':
-        specifier: 1.32.1
-        version: 1.32.1(zod@3.25.76)
       axe-core:
         specifier: 4.14.0
         version: 4.14.0
@@ -197,16 +194,19 @@ importers:
       web-vitals:
         specifier: 6.2.3
         version: 6.2.3
-      zod:
-        specifier: 3.25.76
-        version: 3.25.76
     devDependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.1
+        version: 1.32.1(zod@3.25.76)
       '@types/node':
         specifier: 22.10.2
         version: 22.10.2
       '@types/pngjs':
         specifier: 6.0.5
         version: 6.0.5
+      esbuild:
+        specifier: 0.23.1
+        version: 0.23.1
       tsx:
         specifier: 4.19.2
         version: 4.19.2
@@ -216,6 +216,9 @@ importers:
       vitest:
         specifier: 2.1.8
         version: 2.1.8(@types/node@22.10.2)
+      zod:
+        specifier: 3.25.76
+        version: 3.25.76
 
 packages:
 

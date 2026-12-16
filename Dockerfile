@@ -11,13 +11,10 @@ WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
-COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 COPY scripts ./scripts
 # Tests and their throwaway certificate (src/serve/test-tls) must not ship: it holds a private key.
-RUN pnpm build \
-    && find dist \( -name '*.test.*' -o -name 'test-tls.*' \) -delete \
-    && node scripts/use-dist.mjs \
+RUN pnpm bundle \
     && pnpm deploy --legacy --prod /out
 
 FROM node:22-bookworm-slim AS runtime
@@ -35,11 +32,11 @@ ENV HOIKE_IN_CONTAINER=1
 
 WORKDIR /app
 COPY --from=builder /out/package.json ./package.json
-COPY --from=builder /out/dist ./dist
+COPY --from=builder /app/bin ./bin
 COPY --from=builder /out/node_modules ./node_modules
 
 # Not root. The base image's `node` user is uid 1000; its home holds Chromium's and agent-browser's per-job state.
 USER node
 WORKDIR /home/node
-ENTRYPOINT ["tini", "--", "node", "/app/dist/bin/hoike-runner.js"]
+ENTRYPOINT ["tini", "--", "node", "/app/bin/hoike-runner.mjs"]
 CMD ["serve"]

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { KeyRefused, Unavailable } from '../serve/client.js';
+import { KeyRefused, RequestRefused, Unavailable } from '../serve/client.js';
 import { startRunner, type StartDeps } from './start.js';
 
 const KEY = 'hoike_rnk_madeUpKey0123456789';
@@ -79,6 +79,22 @@ describe('hoike-runner start', () => {
     });
     await t.run();
     expect(t.said.filter((l) => l.includes('Can’t reach https://hoike.example.com'))).toHaveLength(1);
+  });
+
+  it('runners off: one plain line, said again only when the reason changes', async () => {
+    const off = () => new RequestRefused(404, 'runners_off');
+    const down = () => new Unavailable('TypeError');
+    const answers: Array<(() => Error) | 'none'> = [off, off, off, down, down, 'none', 'none', off, () => new KeyRefused(401)];
+    const t = setup({
+      client: () => ({
+        claim: async () => { const a = answers.shift()!; if (a === 'none') return { status: 'none' }; throw a(); },
+        heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }),
+      }),
+    });
+    expect(await t.run()).toBe(77);
+    const after = t.said.slice(1).map((l) => (/isn’t accepting runners/.test(l) ? 'off' : /Can’t reach/.test(l) ? 'down' : /^Connected/.test(l) ? 'ok' : /refused this runner’s key.*Settings > Runners/.test(l) ? 'key' : l));
+    expect(after).toEqual(['off', 'down', 'ok', 'off', 'key']);
+    expect(t.said.join('\n')).not.toMatch(/claim failed|RequestRefused/);
   });
 
   it('a refused key: says what to do, exit 77', async () => {

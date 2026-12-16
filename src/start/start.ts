@@ -1,7 +1,7 @@
 import { platform, arch } from 'node:os';
 import { loadSettings, settingsPathOf } from '../local/settings.js';
 import { loadSecrets, type SecretStore } from '../secrets/store.js';
-import { KeyRefused, RequestRefused, RunnerClient, Unavailable } from '../serve/client.js';
+import { KeyRefused, RequestRefused, RunnerClient } from '../serve/client.js';
 import { ConfigError } from '../serve/config.js';
 import { makeExecutor } from '../serve/execute.js';
 import { CUSTOMER_KINDS, serve, type ServeOptions } from '../serve/serve.js';
@@ -67,7 +67,7 @@ export async function startRunner(deps: StartDeps): Promise<number> {
   const wait = (): Promise<boolean> => waitForApp(app, { signal: deps.signal, log, ...(deps.check ? { check: deps.check } : {}), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
 
   const inner = deps.client?.(options) ?? new RunnerClient({ baseUrl: config.url, key: config.key, behindProxy: config.egressProxy !== undefined, ...(config.egressProxy !== undefined ? { egressProxy: config.egressProxy } : {}) });
-  let state: 'new' | 'connected' | 'unreachable' = 'new';
+  let connected = false;
   let refusal: string | undefined;
   const client: Client = {
     heartbeat: (jobs) => inner.heartbeat(jobs),
@@ -81,16 +81,13 @@ export async function startRunner(deps: StartDeps): Promise<number> {
       try {
         answer = await inner.claim(req, signal);
       } catch (err) {
-        if (err instanceof Unavailable && state !== 'unreachable' && !deps.signal.aborted) {
-          log(`Can’t reach ${config.url} (${err.detail}). Check your internet connection; I’ll keep trying.`);
-          state = 'unreachable';
-        }
+        connected = false; // `serve` says why; "Connected" is said again when it is.
         throw err;
       }
       if (answer.status === 'refused') refusal = answer.code;
-      else if (state !== 'connected') {
+      else if (!connected) {
         log(`Connected to ${config.url}. Waiting for work; leave this window open. Press Ctrl+C to stop.`);
-        state = 'connected';
+        connected = true;
       }
       return answer;
     },
@@ -101,11 +98,12 @@ export async function startRunner(deps: StartDeps): Promise<number> {
   try {
     await serve({
       client, config, version: deps.version, platform: `${platform()}-${arch()}`, kinds: CUSTOMER_KINDS,
-      execute: makeExecutor({ keyType: 'customer', version: deps.version, env, settings: loaded.settings, secrets, maxSessions: config.concurrency }), signal: deps.signal, log,
+      execute: makeExecutor({ keyType: 'customer', version: deps.version, env, settings: loaded.settings, secrets, maxSessions: config.concurrency }), signal: deps.signal, log, hoikeUrl: config.url,
+      ...(deps.sleep ? { sleep: deps.sleep } : {}),
     });
     return 0;
   } catch (err) {
-    if (err instanceof KeyRefused) { log('Hoʻike refused this runner’s key. It may have been revoked, or copied incompletely. Make a new one in Hoʻike and run the new command.'); return 77; }
+    if (err instanceof KeyRefused) { log('Hoʻike refused this runner’s key: it was revoked, or it is wrong or incomplete. Make a new one in Settings > Runners and run the new command.'); return 77; }
     if (err instanceof RequestRefused && refusal === 'runner_too_old') { log('This runner is too old for Hoʻike now. Copy the command from Hoʻike and run it again to get the current one.'); return 1; }
     log(`The runner stopped: ${err instanceof Error ? err.message : 'error'}`);
     return 1;

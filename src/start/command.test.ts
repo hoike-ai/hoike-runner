@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { runnerStartCommand } from './command.js';
+import { runnerSetupCommand, runnerStartCommand } from './command.js';
 
 const KEY = 'hoike_rnk_madeUpKey0123456789';
 const input = { key: KEY, hoikeUrl: 'https://hoike.example.com', appUrl: 'http://localhost:3000' };
@@ -60,5 +60,34 @@ describe('the copied command block', () => {
       expect(message).toMatch(/runner key/);
       if (key !== '') expect(message).not.toContain(key);
     }
+  });
+});
+
+describe('the setup command block (Welcome)', () => {
+  let dir: string | undefined;
+  afterEach(() => { if (dir !== undefined) rmSync(dir, { recursive: true, force: true }); dir = undefined; });
+
+  function paste(block: string, shell = '/bin/sh'): string[] {
+    dir = mkdtempSync(join(tmpdir(), 'runner-setup-command-'));
+    writeFileSync(join(dir, 'npx'), '#!/bin/sh\nprintf "%s\\0" "$@"\n');
+    chmodSync(join(dir, 'npx'), 0o755);
+    return execFileSync(shell, ['-c', block], { cwd: dir, env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8' }).split('\0').slice(0, -1);
+  }
+
+  it('installs from the public repository and runs setup for the product, with no key in it', () => {
+    const block = runnerSetupCommand({ hoikeUrl: 'https://hoike.example.com/', product: 'shop' });
+    expect(block).not.toContain('hoike_rnk_');
+    for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh'].filter((s) => existsSync(s))) {
+      expect(paste(block, shell)).toEqual(['-y', '-p', 'agent-browser@0.27.0', '-p', 'github:hoike-ai/hoike-runner', 'hoike-runner', 'setup', '--hoike', 'https://hoike.example.com', '--product', 'shop']);
+      rmSync(dir!, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['', "shop'; touch pwned; '", 'shop $(touch pwned)', '-shop', 'a'.repeat(101)])('refuses the product key %j', (product) => {
+    expect(() => runnerSetupCommand({ hoikeUrl: 'https://hoike.example.com', product })).toThrow(/product key/);
+  });
+
+  it('refuses an address that is not one', () => {
+    expect(() => runnerSetupCommand({ hoikeUrl: 'javascript:alert(1)', product: 'shop' })).toThrow();
   });
 });

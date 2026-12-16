@@ -1,17 +1,24 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { platform, arch } from 'node:os';
+import { platform, arch, homedir, hostname } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { RunnerClient, KeyRefused } from '../serve/client.js';
 import { ConfigError, readServeConfig } from '../serve/config.js';
 import { makeExecutor } from '../serve/execute.js';
-import { runMcp } from '../local/run.js';
 import { DEFAULT_RUNNER_SETTINGS } from '../contract/safety.js';
 import { loadSettings, settingsPathOf } from '../local/settings.js';
 import { hostPortsOf, inContainer, startHostForwarder, type HostAccess } from '../net/host-forwarder.js';
 import { loadSecrets } from '../secrets/store.js';
 import { CUSTOMER_KINDS, serve } from '../serve/serve.js';
 import { startRunner } from '../start/start.js';
+import { claudeCode } from '../setup/claude.js';
+import { configDirOf } from '../setup/files.js';
+import { runnerProcesses } from '../setup/process.js';
+import { runSetup, runStatus, runStop } from '../setup/setup.js';
 
+// hoike-runner setup   on your own computer, in your project: signs in through the browser, keeps the key, starts the runner in the background, adds Hoʻike to Claude Code
+// hoike-runner stop | status   the runner setup started
 // hoike-runner start   on your own computer, next to your app: checks Chrome, agent-browser and the app, then serves
 // hoike-runner serve   long-polls Hoʻike for jobs and runs them (the hosted runner's container and a customer's)
 // hoike-runner mcp     Claude's tools on this machine, over stdio, with files in .hoike/ and no Hoʻike account
@@ -19,7 +26,10 @@ import { startRunner } from '../start/start.js';
 // Test passwords are read by name from HOIKE_SECRETS_FILE (a mounted file) or HOIKE_SECRET_<NAME>; only their names are ever said.
 // A key is read from HOIKE_RUNNER_KEY_FILE (a mounted file) or HOIKE_RUNNER_KEY, and is never printed.
 
+// The bundle a customer installs has its version written in (`scripts/bundle.mjs`); from source it is read from package.json.
+declare const HOIKE_RUNNER_VERSION: string | undefined;
 const VERSION = ((): string => {
+  if (typeof HOIKE_RUNNER_VERSION === 'string') return HOIKE_RUNNER_VERSION;
   try {
     return (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version?: string }).version ?? '0.0.0';
   } catch {
@@ -31,11 +41,35 @@ const log = (line: string): void => { process.stderr.write(`${new Date().toISOSt
 
 async function main(argv: string[]): Promise<number> {
   const [command] = argv;
+  if (command === 'setup' || command === 'stop' || command === 'status') return runSetupCommand(command, argv.slice(1));
   if (command === 'start') return runStart(argv.slice(1));
   if (command === 'serve') return runServe();
-  if (command === 'mcp') return runMcp(argv.slice(1), VERSION, log);
-  process.stderr.write('usage: hoike-runner start --hoike <address> --app <address> | serve | mcp [--dir <folder>]\n');
+  // Only this command needs the MCP server's library: it is read when it is used.
+  if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log);
+  process.stderr.write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--no-launch] | stop | status | start --hoike <address> --app <address> | serve | mcp [--dir <folder>]\n');
   return command === undefined || command === '--help' || command === '-h' ? 0 : 2;
+}
+
+async function runSetupCommand(command: 'setup' | 'stop' | 'status', argv: string[]): Promise<number> {
+  const say = (line: string): void => { process.stderr.write(`${line}\n`); };
+  const env = process.env;
+  const home = homedir();
+  const runners = runnerProcesses({ script: fileURLToPath(import.meta.url), env, cwd: configDirOf(env, home) });
+  if (command === 'stop') return runStop({ argv, env, home, say, runners });
+  if (command === 'status') return runStatus({ argv, env, home, say, runners });
+  return runSetup({
+    argv, env, cwd: process.cwd(), home, hostname: hostname(), say, fetch, runners, claude: claudeCode(env, home),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(),
+    openBrowser: (url) => {
+      const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? undefined : 'xdg-open';
+      if (opener === undefined) return;
+      try {
+        const child = spawn(opener, [url], { detached: true, stdio: 'ignore' });
+        child.on('error', () => undefined);
+        child.unref();
+      } catch { /* the address is printed too */ }
+    },
+  });
 }
 
 async function runStart(argv: string[]): Promise<number> {
@@ -77,6 +111,7 @@ async function runServe(): Promise<number> {
   log(`hoike-runner ${VERSION} serving ${config.url} as a ${config.keyType} runner`);
   try {
     await serve({
+      hoikeUrl: config.url,
       client: new RunnerClient({ baseUrl: config.url, key: config.key, behindProxy: config.egressProxy !== undefined, ...(config.egressProxy !== undefined ? { egressProxy: config.egressProxy } : {}) }),
       config, version: VERSION, platform: `${platform()}-${arch()}`, kinds: config.keyType === 'customer' ? CUSTOMER_KINDS : ['journey', 'sweep', 'sign_in_check', 'session'],
       execute: makeExecutor({ keyType: config.keyType, version: VERSION, settings, maxSessions: config.concurrency, ...(secrets !== undefined ? { secrets } : {}), ...(hostAccess !== undefined ? { hostAccess } : {}) }), signal: abort.signal, log,
