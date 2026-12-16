@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { runnerSetupCommand, runnerStartCommand } from './command.js';
+import { RUNNER_PACKAGE, runnerSetupCommand, runnerStartCommand } from './command.js';
 
 const KEY = 'hoike_rnk_madeUpKey0123456789';
 const input = { key: KEY, hoikeUrl: 'https://hoike.example.com', appUrl: 'http://localhost:3000' };
@@ -25,7 +25,7 @@ describe('the copied command block', () => {
   it('installs from the public repository with agent-browser pinned, and starts', () => {
     expect(paste(runnerStartCommand(input))).toEqual({
       key: KEY,
-      args: ['-y', '-p', 'agent-browser@0.27.0', '-p', 'github:hoike-ai/hoike-runner', 'hoike-runner', 'start', '--hoike', 'https://hoike.example.com', '--app', 'http://localhost:3000'],
+      args: ['-y', '-p', 'agent-browser@0.27.0', '-p', RUNNER_PACKAGE, 'hoike-runner', 'start', '--hoike', 'https://hoike.example.com', '--app', 'http://localhost:3000'],
     });
   });
 
@@ -78,7 +78,7 @@ describe('the setup command block (Welcome)', () => {
     const block = runnerSetupCommand({ hoikeUrl: 'https://hoike.example.com/', product: 'shop' });
     expect(block).not.toContain('hoike_rnk_');
     for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh'].filter((s) => existsSync(s))) {
-      expect(paste(block, shell)).toEqual(['-y', '-p', 'agent-browser@0.27.0', '-p', 'github:hoike-ai/hoike-runner', 'hoike-runner', 'setup', '--hoike', 'https://hoike.example.com', '--product', 'shop']);
+      expect(paste(block, shell)).toEqual(['-y', '-p', 'agent-browser@0.27.0', '-p', RUNNER_PACKAGE, 'hoike-runner', 'setup', '--hoike', 'https://hoike.example.com', '--product', 'shop']);
       rmSync(dir!, { recursive: true, force: true });
     }
   });
@@ -89,5 +89,11 @@ describe('the setup command block (Welcome)', () => {
 
   it('refuses an address that is not one', () => {
     expect(() => runnerSetupCommand({ hoikeUrl: 'javascript:alert(1)', product: 'shop' })).toThrow();
+  });
+});
+
+describe('the runner package', () => {
+  it('is pinned to one full commit of the public repository, as a tarball (npm 10 npx cannot install git specs)', () => {
+    expect(RUNNER_PACKAGE).toMatch(/^https:\/\/codeload\.github\.com\/hoike-ai\/hoike-runner\/tar\.gz\/[0-9a-f]{40}$/);
   });
 });

@@ -15,7 +15,7 @@ License: Apache-2.0 (see `LICENSE`). Third-party notices: `NOTICE`. Security rep
 You need Node 22 or newer, git, and Google Chrome (or Chromium); Claude Code too, for the agent part. Hoʻike's Welcome page gives you this command with your product filled in. Run it in a terminal on macOS or Linux, in your project's folder:
 
 ```sh
-npx -y -p agent-browser@0.27.0 -p github:hoike-ai/hoike-runner \
+npx -y -p agent-browser@0.27.0 -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main \
   hoike-runner setup \
   --hoike 'https://app.hoike.ai' \
   --product 'your-product'
@@ -31,7 +31,7 @@ npx -y -p agent-browser@0.27.0 -p github:hoike-ai/hoike-runner \
 
 Running it again is safe: it keeps the key it has (unless the key file can be read by others, or Hoʻike no longer takes it; then it signs in again), leaves a running runner alone, and doesn't add the server twice. After a restart of the computer, run it again to start the runner.
 
-To run `hoike-runner stop` or `status` outside that `npx` line, put `npx -y -p github:hoike-ai/hoike-runner` before it.
+To run `hoike-runner stop` or `status` outside that `npx` line, put `npx -y -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main` before it.
 
 ## Start the runner yourself, with a key
 
@@ -39,7 +39,7 @@ You need Node 22 or newer, git, Google Chrome (or Chromium), and your app runnin
 
 ```sh
 HOIKE_RUNNER_KEY='hoike_rnk_your_key' \
-npx -y -p agent-browser@0.27.0 -p github:hoike-ai/hoike-runner \
+npx -y -p agent-browser@0.27.0 -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main \
   hoike-runner start \
   --hoike 'https://your-hoike-address' \
   --app 'http://localhost:3000'
