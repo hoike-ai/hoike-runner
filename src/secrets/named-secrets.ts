@@ -1,4 +1,5 @@
 import { originOf } from '../contract/parts.js';
+import { TEXT_REFUSED } from '../contract/safety.js';
 import { redactSecrets } from '../session/redact.js';
 import { secretNameIn } from '../control/step-schema.js';
 import type { BrowserDriver } from '../core/driver.js';
@@ -26,6 +27,9 @@ export interface NamedSecretsOptions {
   typing?: () => boolean;
 }
 
+/** A ref as a step writes it (`@e1`) and as a page read gives it (`e1` or `@e1`). */
+const sameRef = (a: string, b: string): boolean => a.replace(/^@/, '') === b.replace(/^@/, '');
+
 export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins, siteless, typing }: NamedSecretsOptions): BrowserDriver {
   const values = secrets.values();
   const clean = <T>(v: T): T => redactSecrets(v, values);
@@ -50,15 +54,34 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
     const secret = secrets.get(name);
     if (secret === undefined) throw new Error(`this runner has no secret named ${name}: add it to the secrets file (HOIKE_SECRETS_FILE) or set HOIKE_SECRET_${name.toUpperCase()}`);
     if (programRan) throw new Error(`the secret ${name} was not typed: a script or a raw command ran in this browser, and could be listening. Close it, open it again, and type the secret first`);
-    const origin = originOf((await inner.snapshot({ maxAgeMs: 2000 })).url) ?? 'this page';
+    // Read afresh, never a recent read: a page may have moved since. The browser checks once more in the same command as the typing (`typePrivately`'s guard).
+    const snap = await inner.snapshot();
+    const origin = originOf(snap.url) ?? 'this page';
     const its = secret.origins ?? [...siteless(), ...(secret.sites ?? [])];
     if (!its.includes(origin) || !allowedOrigins().includes(origin)) {
       throw new Error(`the secret ${name} is not typed on ${origin}${secret.origins !== undefined ? `: it is only for ${secret.origins.join(', ')}` : `. If that site is yours to sign in on, allow it on this computer: hoike-runner secrets set ${name} --site ${origin}`}`);
     }
+    // A field inside a frame is in the frame's document, whose origin the page's address does not tell.
+    const ref = event.target?.ref;
+    const field = ref !== undefined ? snap.elements.find((e) => sameRef(e.ref, ref)) : undefined;
+    const inFrame = field?.region?.some((r) => r.role === 'iframe') === true;
+    if (inFrame && inner.typePrivately === undefined) throw new Error(`the secret ${name} was not typed: the field is inside a frame, and this browser cannot check which site the frame is on`);
     typed = true;
     const real = { ...event, payload: secret.value };
-    await (inner.typePrivately !== undefined ? inner.typePrivately(real) : inner.dispatch(real));
+    const origins = its.filter((o) => allowedOrigins().includes(o));
+    await (inner.typePrivately !== undefined ? inner.typePrivately(real, { origins, inFrame }) : inner.dispatch(real));
   };
+  /** Whether text holds a saved value in any form the page could show back (the same forms redaction takes out). */
+  const holdsValue = (text: string): boolean => clean(text) !== text;
+  const refusesText = async (text: string, into?: string): Promise<boolean> => {
+    if (holdsValue(text)) return true;
+    if (into === undefined || text === '') return false;
+    // A `type` adds to what the field holds: text that completes a value there is refused too. The field is read as it is, inside the wall.
+    const held = (await inner.snapshot()).elements.find((e) => sameRef(e.ref, into))?.value ?? '';
+    return held !== '' && clean(held + text) !== clean(held) + text;
+  };
+  /** The text of an event as it would reach the browser: its payload, and a raw command's words. */
+  const textsOf = (payload: unknown): string[] => (typeof payload === 'string' ? [payload] : Array.isArray(payload) ? payload.filter((p): p is string => typeof p === 'string') : []);
   /** A script or a raw read must not meet a value that stands in the page. */
   const notInView = async (): Promise<void> => {
     if (!typed) return;
@@ -79,18 +102,22 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
   return {
     ...(wrapped as Partial<BrowserDriver>),
     typesNamedSecrets: true,
-    savedSecretNamed: (text: string) => (text === '' ? undefined : Object.entries(values).find(([, v]) => v === text)?.[0]),
-    open: (url) => guarded(() => inner.open(url)),
+    refusesText: (text: string, into?: string) => refusesText(text, into),
+    open: (url) => guarded(async () => { if (holdsValue(url)) throw new Error(TEXT_REFUSED); return inner.open(url); }),
     applyAuth: (state) => guarded(() => inner.applyAuth(state)),
     snapshot: (o) => guarded(() => inner.snapshot(o)),
     close: () => inner.close(),
+    // Text written in a step that holds a saved value never reaches the browser, so the page can never show it back as `[redacted]`. The step asks first (`refusesText`); this is the backstop.
     dispatch: (event) => guarded(async () => {
       const name = secretNameIn(event);
-      await (name === undefined ? inner.dispatch(event) : type(event, name));
+      if (name !== undefined) return type(event, name);
+      for (const t of textsOf(event.payload)) if (await refusesText(t, event.kind === 'type' ? event.target?.ref : undefined)) throw new Error(TEXT_REFUSED);
+      await inner.dispatch(event);
     }),
-    ...(inner.evalScript !== undefined ? { evalScript: (js: string) => guarded(async () => { await notInView(); programRan = true; return inner.evalScript!(js); }) } : {}),
+    ...(inner.evalScript !== undefined ? { evalScript: (js: string) => guarded(async () => { if (holdsValue(js)) throw new Error(TEXT_REFUSED); await notInView(); programRan = true; return inner.evalScript!(js); }) } : {}),
     ...(inner.raw !== undefined ? {
       raw: (argv: string[]) => guarded(async () => {
+        if (argv.some(holdsValue)) throw new Error(TEXT_REFUSED);
         const nature = rawNature(argv);
         if (nature !== 'hand') await notInView();
         if (nature === 'program') programRan = true;

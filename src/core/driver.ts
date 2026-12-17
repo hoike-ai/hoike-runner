@@ -272,15 +272,17 @@ export interface BrowserDriver {
   /** A fill or type whose payload is `{{secret.name}}` types that secret (`src/secrets/named-secrets.ts`). Absent: such a step is refused. Every driver wrapper must forward it. */
   typesNamedSecrets?: true;
   /**
-   * Optional capability: the name of this runner's saved secret whose value is exactly `text`, or undefined. Asked on this computer only, so a literal typed into a password
-   * field is never one of them; the answer is a name, never a value. Every driver wrapper must forward it.
+   * Optional capability: true when `text` written in a step may not go into the browser because it holds, in any form, the value of one of this runner's saved secrets; with `into`
+   * (a field's ref, for a `type` that adds to it), also when it would make one together with what that field holds now. Yes or no only, never which secret: the step refuses
+   * with `TEXT_REFUSED`. Every driver wrapper must forward it.
    */
-  savedSecretNamed?(text: string): string | undefined;
+  refusesText?(text: string, into?: string): Promise<boolean>;
   /**
    * Optional capability: `dispatch` for a fill or type whose payload is a secret's value. It is kept out of the command log and out of the process list. Only the named-secrets wall calls
-   * it, on the browser itself, so a wrapper does NOT forward it.
+   * it, on the browser itself, so a wrapper does NOT forward it. With `guard`, the browser checks again, in the same command as the typing, that the page (and with `inFrame`
+   * every frame on it) is on one of `origins`, and types nothing otherwise.
    */
-  typePrivately?(event: EngineEvent): Promise<void>;
+  typePrivately?(event: EngineEvent, guard?: { origins: readonly string[]; inFrame: boolean }): Promise<void>;
   /**
    * Optional capability (PW1): the browser's cookies and local storage written to `path` (a whole path), in Playwright's `storageState` shape, and read back into this browser.
    * Only session reuse calls them, on the browser itself, so a wrapper does NOT forward them: no step can reach them.

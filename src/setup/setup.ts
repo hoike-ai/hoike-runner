@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { KeyRefused, RunnerClient } from '../serve/client.js';
-import type { ClaudeCode } from './claude.js';
+import { join } from 'node:path';
+import { mcpAddByHandLine, mcpEntryJson, type ClaudeCode } from './claude.js';
 import { deviceSignIn, plain, SetupProblem, type DeviceDeps, type SignedIn } from './device.js';
-import { agentProductOf, allProducts, configDirOf, placeOf, readKeyFile, readProduct, setAgentProduct, writeKeyFile, writeProduct, type Place } from './files.js';
+import { agentProductOf, allProducts, configDirOf, ownFolder, placeOf, readKeyFile, readProduct, setAgentProduct, writeKeyFile, writePrivateFile, writeProduct, type Place } from './files.js';
 import type { Runners } from './process.js';
 
 // hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch]
@@ -219,6 +220,16 @@ async function setup(deps: SetupDeps): Promise<number> {
   const added = needAgent ? deps.claude.addMcp(bin, mcpUrl, deps.cwd, token) : { ok: true as const, already: true };
   if (!added.ok) {
     say(`Claude Code didn’t add Hoʻike: ${plain(added.said)}`);
+    if (token !== undefined) {
+      // The access is not shown and not passed as an argument: it goes to a file only this user can read, which Claude Code reads on its standard input.
+      const file = join(dir, `claude-code-${/^[A-Za-z0-9_-]{1,100}$/.test(productKey ?? '') ? productKey! : 'hoike'}.json`);
+      ownFolder(dir);
+      writePrivateFile(file, mcpEntryJson(mcpUrl, token));
+      say('To add it yourself, run this in this folder, from a terminal outside Claude Code, then delete the file (it holds Hoʻike’s access for this folder):');
+      say(`  ${mcpAddByHandLine(file)}`);
+      say('Or run this setup again from a terminal outside Claude Code. If it says the same, tell Hoʻike’s support what it said.');
+      return 1;
+    }
     say('Run this setup again. If it says the same, tell Hoʻike’s support what it said.');
     return 1;
   }

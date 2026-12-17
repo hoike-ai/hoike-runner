@@ -19,6 +19,7 @@ import { minimalLocator, refind, refindDateField } from './locate.js';
 import { sameSegments, segmentsText } from './date-value.js';
 import { checkRaw, isStringArray } from './raw.js';
 import { rawTypingCheck, secretFieldReason, typedTypingCheck, type TypingCheck } from './secret-field.js';
+import { TEXT_REFUSED } from '../contract/safety.js';
 import { scrubResult } from './scrub-result.js';
 import { isOffEnvironment, offEnvironmentMessage, sendBack } from './environment.js';
 import { selectorTarget } from '../medium/browser/target-ref.js';
@@ -439,17 +440,23 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
     // The sensitive-field guard (never overridable) reads the field from the step's words first, then from what the page says it is. A raw command,
     // a single key and keyboard typing never reach a password, token or code field; a raw command that cannot name its field first is checked on the focused field after.
     // A named secret goes in by its name: its value is in no step, log or result. A fill or type step may put text written in the journey into a password, token or code field (a wrong password, to test a lockout): that text is in the journey
-    // already. Only a text that is one of this runner's saved secrets is refused, asked on this computer, so that a value is only ever typed by its name.
+    // already. Text that holds one of this runner's saved values, in any field and any command, is refused before it reaches the browser (asked on this computer), with one
+    // refusal that names nothing (`TEXT_REFUSED`): so a value is only ever typed by its name, and neither the refusal nor the page read back tells a guesser which guess was right.
     let secretWhy: string | undefined;
-    if (typesSecret) {
+    let textRefused = false;
+    if (!typesSecret && driver.refusesText !== undefined) {
+      const into = kind === 'type' ? r.event.target?.ref : undefined;
+      for (const t of typeof r.event.payload === 'string' ? [r.event.payload] : Array.isArray(r.event.payload) ? r.event.payload.filter((p): p is string => typeof p === 'string') : []) {
+        if (await driver.refusesText(t, into)) textRefused = true;
+      }
+    }
+    if (textRefused) {
+      secretWhy = TEXT_REFUSED;
+    } else if (typesSecret) {
       /* typed by name */
     } else if (kind === 'fill' || kind === 'type') {
       const field = isSensitiveName(targetLabel) ? `"${targetLabel}"` : await secretFieldReason(driver, r.event.target?.ref);
-      if (field !== undefined) {
-        literalInSecretField = true;
-        const saved = typeof r.event.payload === 'string' ? driver.savedSecretNamed?.(r.event.payload) : undefined;
-        if (saved !== undefined) secretWhy = `that text is one of your saved secrets; use {{secret.${saved}}}`;
-      }
+      if (field !== undefined) literalInSecretField = true;
     } else {
       const typing: TypingCheck | undefined = kind === 'raw' ? undefined : typedTypingCheck(kind, r.event.target?.ref, r.event.payload);
       if (typing?.when === 'before') {
@@ -461,8 +468,8 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
     if (secretWhy !== undefined) {
       blocked = true;
       sensitive = true;
-      ledger.checks.push(literalInSecretField
-        ? { ...guardFail('guard:sensitive-field', 'Never types a saved secret by its value', 'text that is not one of this runner\'s saved secrets', `sensitive_field: ${secretWhy}, so nothing was typed`), ...elementOf(acting.acted) }
+      ledger.checks.push(textRefused
+        ? guardFail('guard:sensitive-field', 'Types only text that may be typed here', 'text that may be typed here', TEXT_REFUSED)
         : { ...guardFail('guard:sensitive-field', targetLabel !== '' && isSensitiveName(targetLabel) ? `Never types into the sensitive field "${targetLabel}"` : 'Never types into a sensitive field', 'a field that is not a password, token or code', `sensitive_field: ${secretWhy}, so nothing was typed`), ...elementOf(acting.acted) });
     } else if (kind === 'select' && acting.acted?.options !== undefined && acting.acted.options.length > 0) {
       const labels = acting.acted.options.map((o) => o.label.trim());

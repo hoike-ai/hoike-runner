@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { hasUnknownTemplateToken, journeyStepSchema } from '../control/step-schema.js';
 import { FixtureDriver, type FixtureSpec } from '../core/driver.js';
 import type { EngineEvent } from '../core/types.js';
+import { TEXT_REFUSED } from '../contract/safety.js';
 import { redactSecrets } from '../session/redact.js';
 import { engine, stepCtx } from '../steps/test-kit.js';
 import { withNamedSecrets } from './named-secrets.js';
@@ -93,7 +94,8 @@ describe('the wall around the browser', () => {
   it('a password field takes text written in the step but never a saved value, and a browser without named secrets takes no name', async () => {
     const { driver, inner, sent } = wrapped();
     const saved = await engine().execute({ ...fill, event: { kind: 'fill', payload: PASSWORD } }, stepCtx(driver));
-    expect(saved).toMatchObject({ status: 'fail', reason: expect.stringContaining('sensitive_field: that text is one of your saved secrets; use {{secret.owner_password}}') });
+    expect(saved).toMatchObject({ status: 'fail', reason: expect.stringContaining(TEXT_REFUSED) });
+    expect(JSON.stringify(saved)).not.toContain('owner_password');
     expect(await engine().execute(fill, stepCtx(inner))).toMatchObject({ status: 'fail', reason: expect.stringContaining('no named secrets are available here') });
     expect(sent).toEqual([]);
     expect(await engine().execute({ ...fill, event: { kind: 'fill', payload: 'hunter2' } }, stepCtx(driver))).toMatchObject({ status: 'pass' });

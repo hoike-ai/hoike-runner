@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { FixtureSpec, FixtureState, FixtureTransition } from '../core/driver.js';
+import { TEXT_REFUSED } from '../contract/safety.js';
 import { journeyStepSchema } from '../control/step-schema.js';
 import type { JourneyStep } from '../control/types.js';
 import { narrowTargets } from '../screens/step-resolver.js';
@@ -369,9 +370,10 @@ describe('sensitive fields', () => {
     const outcome = await engine().execute({ event: { kind: 'fill', payload: saved }, targetName: 'Password' }, stepCtx(walled));
     expect(d.dispatched).toEqual([]);
     expect(outcome.status).toBe('fail');
-    expect(outcome.reason).toContain('that text is one of your saved secrets; use {{secret.lockout_password}}');
+    expect(outcome.reason).toContain(TEXT_REFUSED);
     expect(idsOf(outcome)).toEqual(['guard:sensitive-field:fail']);
     expect(JSON.stringify(outcome)).not.toContain('hunter2-saved');
+    expect(JSON.stringify(outcome)).not.toContain('lockout_password');
     // Any other text still goes in.
     const other = await engine().execute({ event: { kind: 'fill', payload: 'hunter3-wrong' }, targetName: 'Password' }, stepCtx(walled));
     expect(other.status, other.reason).toBe('pass');

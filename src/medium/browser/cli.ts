@@ -152,6 +152,30 @@ const SCRIPT_VERBS: ReadonlySet<string> = new Set(['eval', 'wait']);
 /** The one script the driver itself evaluates (viewport size); allowed even without `allowEval`. */
 export const VIEWPORT_PROBE = '[innerWidth, innerHeight]';
 
+const PROBE_HEAD = '((allowed, inFrame) => { const ok = (w) => { let o; try { o = w.location.origin; } catch (e) { o = undefined; } for (let i = 0; i < allowed.length; i++) if (o === allowed[i]) return; throw new Error("hoike: not an allowed origin"); }; let w = window; ok(w); while (w.parent !== w) { w = w.parent; ok(w); } if (inFrame) { const walk = (f) => { ok(f); for (let i = 0; i < f.frames.length; i++) walk(f.frames[i]); }; walk(w); } return true; })(';
+
+/**
+ * The script the driver runs just before it types a secret, in the same batch (`typePrivately`): it throws unless the document it runs in and every one above it are on one of
+ * `origins`, and with `inFrame` every frame on the page too. A frame of another origin cannot be read, so it throws. Allowed without `allowEval`: it is made here, and
+ * `isOriginProbe` lets through only this script with a list of plain origins in it.
+ */
+export function originProbe(origins: readonly string[], inFrame: boolean): string {
+  return `${PROBE_HEAD}${JSON.stringify(origins)}, ${inFrame ? 'true' : 'false'})`;
+}
+
+const PLAIN_ORIGIN = /^https?:\/\/[A-Za-z0-9.:[\]-]+$/;
+export function isOriginProbe(script: string): boolean {
+  if (!script.startsWith(PROBE_HEAD)) return false;
+  const m = /^(\[.*\]), (true|false)\)$/.exec(script.slice(PROBE_HEAD.length));
+  if (m === null) return false;
+  try {
+    const list = JSON.parse(m[1]!) as unknown;
+    return Array.isArray(list) && list.every((o) => typeof o === 'string' && PLAIN_ORIGIN.test(o)) && originProbe(list as string[], m[2] === 'true') === script;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Flags refused anywhere in an argument list, in `--flag` and `--flag=value` forms. agent-browser reads global flags
  * from any position, so a typed payload such as `--session-name x` would otherwise change how the CLI runs.
@@ -220,7 +244,7 @@ export function assertAllowedArgs(args: readonly string[], opts: { allowEval: bo
     if (a.startsWith('-') && DENIED_FLAGS.includes(flag)) throw new AgentBrowserRefusedError(`the '${flag}' flag is not allowed`);
   }
   if (verb === 'state' && !(args.length === 3 && (args[1] === 'save' || args[1] === 'load') && args[2]!.startsWith('/'))) throw new AgentBrowserRefusedError('only state save and state load of a whole path are allowed');
-  if (SCRIPT_VERBS.has(verb) && !opts.allowEval && !(verb === 'eval' && args.length === 2 && args[1] === VIEWPORT_PROBE)) {
+  if (SCRIPT_VERBS.has(verb) && !opts.allowEval && !(verb === 'eval' && args.length === 2 && (args[1] === VIEWPORT_PROBE || isOriginProbe(args[1]!)))) {
     throw new AgentBrowserRefusedError(`'${verb}' runs page script and is only allowed from adapter code`);
   }
 }

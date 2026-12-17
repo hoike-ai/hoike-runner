@@ -13,7 +13,7 @@ import { CUSTOM_DEVICE_LIMITS, NAMED_DEVICES } from '../../control/devices.js';
 import type { EngineEvent } from '../../core/types.js';
 import type { InitScriptEvent } from './init-script-part.js';
 import type { BrowserAuthState } from '../../core/auth.js';
-import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, NativeDialogUnhandledError, SessionControl, VIEWPORT_PROBE, WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
+import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, NativeDialogUnhandledError, SessionControl, VIEWPORT_PROBE, originProbe,WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
 import { closeAndKill, type CloseAndKillResult } from './session-kill.js';
 import { BOT_CHECK_SCRIPT, parseBotCheck, type BotCheckResult } from '../../screens/bot-check.js';
 import { viewportScript } from './box-probe.js';
@@ -266,11 +266,18 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   /** A command's arguments are in the machine's process list for anyone to read. A batch takes its commands on standard input, so a secret goes that way, and not into the log. */
-  async typePrivately(event: EngineEvent): Promise<void> {
+  /** With `guard`, the origin check (`originProbe`) runs first in the same batch, which stops at a failure: the page cannot move between the check and the typing by more than that. */
+  async typePrivately(event: EngineEvent, guard?: { origins: readonly string[]; inFrame: boolean }): Promise<void> {
     this.pageMayHaveChanged();
     try {
       const argv = eventToArgv(event);
       if (this.unlogged.batch === undefined) throw new Error('this browser cannot type a secret');
+      if (guard !== undefined) {
+        const [check, answer] = await this.unlogged.batch([['eval', originProbe(guard.origins, guard.inFrame)], argv], { bail: true });
+        if (check?.ok !== true) throw new Error(`the secret was not typed: the page moved to a site it is not for${guard.inFrame ? ', or the field is in a frame on another site' : ''}`);
+        if (answer?.ok !== true) throw new AgentBrowserError(answer?.ok === false ? answer.error : 'no answer');
+        return;
+      }
       const [answer] = await this.unlogged.batch([argv]);
       if (answer?.ok !== true) throw new AgentBrowserError(answer?.error ?? 'no answer');
     } finally {

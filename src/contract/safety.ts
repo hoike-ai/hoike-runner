@@ -176,6 +176,12 @@ export function secretForms(value: string): string[] {
   return [...new Set([value, uri, uri.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()), new URLSearchParams({ v: value }).toString().slice(2), JSON.stringify(value).slice(1, -1), html, html.replace(/'/g, '&#39;'), Buffer.from(value).toString('base64')])];
 }
 
+/**
+ * The one refusal of text written in a step that holds a saved secret's value. It names no secret and says nothing of why, and every such refusal (a password field or any
+ * other, a fill, a type, a raw command, a script) reads the same, so a refusal tells a guesser no more than "refused".
+ */
+export const TEXT_REFUSED = "sensitive_field: this text can't be typed here; use {{secret.<name>}} for passwords";
+
 /** The NAMES of the secrets whose values appear anywhere in `value` (an event about to be sent, a file about to be written), in any of `secretForms`. */
 export function secretsFoundIn(value: unknown, secrets: Readonly<Record<string, string>>): string[] {
   const texts: string[] = [];

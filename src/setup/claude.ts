@@ -8,11 +8,21 @@ import { delimiter, dirname, join } from 'node:path';
 // started here with the first prompt.
 //
 // The token reaches Claude Code on its standard input (`claude mcp add-json hoike -`), so it is never in a process list or printed. Claude Code refuses standard input when
-// it is itself the caller (setup run from inside a Claude Code session); then the header goes as an argument, for the second or so the command runs.
+// it is itself the caller (setup run from inside a Claude Code session); then, and only then, the header goes as an argument, for the second or so the command runs. Any other
+// failure stops setup, which writes the entry to a file only this user can read and says how to add it by hand.
 
 export const MCP_NAME = 'hoike';
 
-export const mcpAddLine = (mcpUrl: string): string => `claude mcp add --transport http --scope local ${MCP_NAME} ${mcpUrl}`;
+/** What Claude Code 2.1 says when it refuses `add-json -` because it is itself the caller: "Reading the JSON from stdin is refused inside a Claude Code session, …". */
+const INSIDE_A_SESSION = /stdin is refused inside a Claude Code session/i;
+
+/** The line a person runs, in the folder, from a terminal outside Claude Code, to add Hoʻike with the access kept in `file`. */
+export const mcpAddByHandLine = (file: string): string => `claude mcp add-json ${MCP_NAME} - --scope local < '${file.replace(/'/g, "'\\''")}'`;
+
+/** What `add-json` reads: the address, and the token as an Authorization header. */
+export const mcpEntryJson = (url: string, token: string): string => JSON.stringify({ type: 'http', url, headers: { Authorization: `Bearer ${token}` } });
+
+export const mcpAddLine =(mcpUrl: string): string => `claude mcp add --transport http --scope local ${MCP_NAME} ${mcpUrl}`;
 
 export interface ClaudeCode {
   /** Where `claude` is, or undefined when it isn't installed. */
@@ -104,9 +114,10 @@ export function claudeCode(env: NodeJS.ProcessEnv, home: string): ClaudeCode & C
     };
   };
   const addWithToken = (bin: string, url: string, cwd: string, token: string): { status: number | null; out: string } => {
-    const json = JSON.stringify({ type: 'http', url, headers: { Authorization: `Bearer ${token}` } });
+    const json = mcpEntryJson(url, token);
     const piped = run(bin, ['mcp', 'add-json', MCP_NAME, '-', '--scope', 'local'], cwd, json);
-    if (piped.status === 0 || /already exists/i.test(piped.out)) return piped;
+    // Only Claude Code's own refusal of standard input inside a session sends the header as an argument. Any other failure stops here: setup says how to add it by hand.
+    if (!INSIDE_A_SESSION.test(piped.out)) return piped;
     return run(bin, ['mcp', 'add', '--transport', 'http', '--scope', 'local', MCP_NAME, url, '--header', `Authorization: Bearer ${token}`], cwd);
   };
   return {

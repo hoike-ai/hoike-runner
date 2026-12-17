@@ -74,6 +74,14 @@ describe('adding Hoʻike to Claude Code', () => {
     expect(entry()).toContain(`--header Authorization: Bearer ${TOKEN}`);
   });
 
+  it('when Claude Code refuses standard input for any other reason, never puts the token in an argument', () => {
+    writeFileSync(bin, FAKE.replace('if [ -n "$FAKE_REFUSE_STDIN" ]', 'if [ -n "$FAKE_OTHER_ERROR" ]; then echo "error: unknown option" >&2; exit 1; fi\n  if [ -n "$FAKE_REFUSE_STDIN" ]'));
+    const out = claudeCode({ PATH: '/usr/bin:/bin', FAKE_OTHER_ERROR: '1' }, dir).addMcp(bin, URL_, dir, TOKEN);
+    expect(out).toEqual({ ok: false, said: 'error: unknown option' });
+    expect(args()).not.toContain(TOKEN);
+    expect(args()).not.toContain('--header');
+  });
+
   it('hides a token in whatever Claude Code says back', () => {
     writeFileSync(bin, `#!/bin/sh\necho "failed for $*" >&2\nexit 1\n`);
     const out = claudeCode({ PATH: '/usr/bin:/bin' }, dir).addMcp(bin, URL_, dir, TOKEN);

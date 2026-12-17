@@ -309,6 +309,22 @@ describe('hoike-runner setup', () => {
     expect(readFileSync(placeFor().keyFile, 'utf8').trim()).toBe(KEY);
   });
 
+  it('when Claude Code does not take the token, stops, and says how to add it by hand from a file only this user can read, never showing the token', async () => {
+    const h = hoike();
+    const c = fakeClaude();
+    c.claude.addMcp = () => ({ ok: false, said: 'error: unknown option' });
+    const { d, said } = deps({ fetch: h.fetchFn, runners: fakeRunners().runners, claude: c.claude, argv: ['--hoike', HOIKE, '--product', 'shop', '--agent-only'] });
+    expect(await runSetup(d)).toBe(1);
+    const text = said.join('\n');
+    expect(text).not.toContain(h.tokens[0]!);
+    const file = join(home, 'config', 'hoike-runner', 'claude-code-shop.json');
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ type: 'http', url: `${HOIKE}/mcp`, headers: { Authorization: `Bearer ${h.tokens[0]!}` } });
+    expect(text).toContain(`claude mcp add-json hoike - --scope local < '${file}'`);
+    expect(text).toContain('outside Claude Code');
+    expect(c.launched).toEqual([]);
+  });
+
   it('when Hoʻike makes no token (too many), says why and adds Hoʻike without one', async () => {
     const c = fakeClaude();
     const { d, said } = deps({ fetch: hoike({ refuseAgent: 'The person who approved this has 10 active access tokens.' }).fetchFn, runners: fakeRunners().runners, claude: c.claude });
