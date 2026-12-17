@@ -1,6 +1,7 @@
 import { platform, arch } from 'node:os';
 import { loadSettings, settingsPathOf } from '../local/settings.js';
-import { warnMissingSecrets } from '../secrets/command.js';
+import { dropRetiredSessions, warnMissingSecrets } from '../secrets/command.js';
+import { savedSessionsOf, type SavedSessions } from '../secrets/saved-sessions.js';
 import { loadSecrets, type SecretStore } from '../secrets/store.js';
 import { KeyRefused, RequestRefused, RunnerClient } from '../serve/client.js';
 import { ConfigError } from '../serve/config.js';
@@ -26,6 +27,8 @@ export interface StartDeps {
   check?: (app: URL) => Promise<AppCheck>;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   client?: (options: StartOptions) => Client;
+  /** Where signed-in sessions are kept (PW1). Default: beside the secrets, from `env`. */
+  savedSessions?: SavedSessions;
 }
 
 /** Runs until stopped. Resolves to the exit code: 0 stopped, 77 the key was refused, 78 something to fix first, 1 anything else. */
@@ -96,11 +99,13 @@ export async function startRunner(deps: StartDeps): Promise<number> {
 
   log(`Hoʻike runner ${deps.version}. Testing ${app.origin} in ${chrome.path}.`);
   if (secrets.names().length > 0) log(`secrets by name: ${secrets.names().join(', ')}`);
-  await warnMissingSecrets({ ...(inner.signInNames !== undefined ? { signInNames: () => inner.signInNames!() } : {}) }, secrets, log);
+  // It signs in once per role and site, and keeps the session beside its secrets (PW1).
+  const savedSessions = deps.savedSessions ?? savedSessionsOf(env);
+  dropRetiredSessions(savedSessions, await warnMissingSecrets({ ...(inner.signInNames !== undefined ? { signInNames: () => inner.signInNames!() } : {}) }, secrets, log), log);
   try {
     await serve({
       client, config, version: deps.version, platform: `${platform()}-${arch()}`, kinds: CUSTOMER_KINDS,
-      execute: makeExecutor({ keyType: 'customer', version: deps.version, env, settings: loaded.settings, secrets, maxSessions: config.concurrency }), signal: deps.signal, log, hoikeUrl: config.url,
+      execute: makeExecutor({ keyType: 'customer', version: deps.version, env, settings: loaded.settings, secrets, maxSessions: config.concurrency, ...(savedSessions !== undefined ? { savedSessions } : {}) }), signal: deps.signal, log, hoikeUrl: config.url,
       ...(deps.sleep ? { sleep: deps.sleep } : {}),
     });
     return 0;

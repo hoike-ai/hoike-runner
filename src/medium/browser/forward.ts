@@ -8,6 +8,7 @@ import type { BrowserDriver } from '../../core/driver.js';
 export function forwardOptional(inner: BrowserDriver): Partial<BrowserDriver> {
   const out: Partial<BrowserDriver> = {};
   if (inner.typesNamedSecrets) out.typesNamedSecrets = true;
+  if (inner.savedSecretNamed) out.savedSecretNamed = (t) => inner.savedSecretNamed!(t);
   if (inner.screenshot) out.screenshot = () => inner.screenshot!();
   if (inner.hrefOf) out.hrefOf = (ref) => inner.hrefOf!(ref);
   if (inner.elementBoxes) out.elementBoxes = () => inner.elementBoxes!();

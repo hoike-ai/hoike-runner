@@ -127,49 +127,39 @@ describe('what a job may ask for', () => {
   });
 });
 
-describe('unattended writes: an open job from Hoʻike', () => {
-  const site = (origin: string, over: Raw = {}): Raw => ({ origin, marking: 'test', unattendedWrites: true, ...over });
+describe('an open job from Hoʻike: it changes data, with no setting needed', () => {
+  const site = (origin: string, over: Raw = {}): Raw => ({ origin, marking: 'test', ...over });
   const settings = (...sites: Raw[]): RunnerSettings => runnerSettingsSchema.parse({ sites, allowOpenWrites: false, productionHosts: [] });
   const open = (change: (j: Raw) => void = () => undefined): Raw => job((j) => { change(j); j.safety.writes = 'open'; });
   const asked = async (raw: Raw, ctx: Partial<AcceptContext>): Promise<{ ok: boolean; code?: string; message?: string }> => acceptJob(raw, { keyType: 'customer', lookup, ...ctx });
 
-  it('is taken by a customer\'s runner when every origin is a test site with the permission', async () => {
-    expect(await asked(open(), { settings: settings(site(SITE)) })).toMatchObject({ ok: true, job: { safety: { writes: 'open' } } });
+  it('is taken by a customer\'s runner with no settings at all, or with sites marked test', async () => {
+    expect(await asked(open(), { settings: DEFAULT_RUNNER_SETTINGS })).toMatchObject({ ok: true, job: { safety: { writes: 'open' } } });
+    expect(await asked(open(), {})).toMatchObject({ ok: true });
+    expect(await asked(open(), { settings: settings(site(SITE)) })).toMatchObject({ ok: true });
   });
 
-  it('is refused with a hosted key, whatever the settings', async () => {
-    expect(await asked(open(), { keyType: 'hosted', settings: settings(site(SITE)) })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+  it('is refused with a hosted key, whatever the settings, and the answer says to use your own runner', async () => {
+    const r = await asked(open(), { keyType: 'hosted', settings: settings(site(SITE)) });
+    expect(r).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining('Use your own runner') });
+    expect(r.message).toContain('domain is verified');
     expect(await asked(open(), { keyType: 'hosted', sitesCheckedByRunner: true })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
   });
 
-  it('is refused without the permission, and allowOpenWrites alone is not it; the answer names the setting and the site', async () => {
-    const without = { ...settings(site(SITE, { unattendedWrites: undefined })), allowOpenWrites: true };
-    const r = await asked(open(), { settings: without });
-    expect(r).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining('unattendedWrites') });
-    expect(r.message).toContain(SITE);
-    expect(await asked(open(), { settings: settings(site(SITE, { unattendedWrites: false })) })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+  it('a settings file that still has unattendedWrites loads, and the key changes nothing', async () => {
+    for (const v of [true, false]) {
+      const old = runnerSettingsSchema.parse({ sites: [{ origin: SITE, marking: 'test', unattendedWrites: v }], allowOpenWrites: false, productionHosts: [] });
+      expect(await asked(open(), { settings: old })).toMatchObject({ ok: true });
+    }
   });
 
-  it('loads a settings file from before the permission, and reads it as no', async () => {
-    const old = runnerSettingsSchema.parse({ sites: [{ origin: SITE, marking: 'test' }], allowOpenWrites: true, productionHosts: [] });
-    expect(await asked(open(), { settings: old })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
-  });
-
-  it('is refused when the runner has no settings, or the caller forgot to pass them', async () => {
-    expect(await asked(open(), { settings: DEFAULT_RUNNER_SETTINGS })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
-    expect(await asked(open(), {})).toMatchObject({ ok: false, code: 'writes_not_allowed' });
-  });
-
-  it('is refused when any origin is not marked as a test site: a second app, a sign-in provider, a recipe\'s page', async () => {
+  it('takes a job whose other origins are not marked: a second app, a sign-in provider, a recipe\'s page', async () => {
     const other = 'https://admin.books.test';
     const second = open((j) => { j.target.baseUrls.admin = other; j.target.allowedOrigins.push(other); j.safety.rules = readOnlyRules([SITE, other]); });
-    expect(await asked(second, { settings: settings(site(SITE)) })).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining(other) });
-    expect(await asked(second, { settings: settings(site(SITE), site(other, { unattendedWrites: undefined })) })).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining(other) });
-    expect(await asked(second, { settings: settings(site(SITE), site(other)) })).toMatchObject({ ok: true });
-    const provider = open((j) => { j.safety.rules.identityOrigins = ['https://id.test']; });
-    expect(await asked(provider, { settings: settings(site(SITE)) })).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining('https://id.test') });
-    const recipes = open((j) => { j.signIn = recipe({ origins: ['https://login.test'] }); j.work.role = 'owner'; });
-    expect(await asked(recipes, { settings: settings(site(SITE)) })).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining('https://login.test') });
+    expect(await asked(second, { settings: settings(site(SITE)) })).toMatchObject({ ok: true });
+    expect(await asked(open((j) => { j.safety.rules.identityOrigins = ['https://id.test']; }), { settings: settings(site(SITE)) })).toMatchObject({ ok: true });
+    expect(await asked(open((j) => { j.signIn = recipe({ origins: ['https://login.test'] }); j.work.role = 'owner'; }), { settings: settings(site(SITE)) })).toMatchObject({ ok: true });
+    expect(await asked(second, { settings: settings(site(SITE), { origin: other, marking: 'live' }) })).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining(other) });
   });
 
   it.each([
@@ -313,7 +303,9 @@ describe('using a runner directly', () => {
   it('allows open writes only for a customer, used directly, on a marked test site, with permission', () => {
     const at = { from: 'direct', keyType: 'customer', origins: [SITE], settings: marked } as const;
     expect(writeModeVerdict('open', at)).toEqual({ ok: true });
-    for (const change of [{ from: 'job' }, { keyType: 'hosted' }, { origins: [] }, { origins: ['http://localhost:3000'] }, { origins: [SITE, 'https://live.test'] }, { settings: { ...marked, allowOpenWrites: false } }] as const) {
+    // A job from Hoʻike needs no marking and no setting; only a live host refuses it.
+    expect(writeModeVerdict('open', { ...at, from: 'job', origins: ['http://localhost:3000'], settings: { ...marked, allowOpenWrites: false } })).toEqual({ ok: true });
+    for (const change of [{ keyType: 'hosted' }, { origins: [] }, { origins: ['http://localhost:3000'] }, { origins: [SITE, 'https://live.test'] }, { settings: { ...marked, allowOpenWrites: false } }] as const) {
       expect(writeModeVerdict('open', { ...at, ...change }).ok, JSON.stringify(change)).toBe(false);
     }
     expect(writeModeVerdict('none', { ...at, origins: ['https://live.test'] })).toEqual({ ok: true });

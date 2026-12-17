@@ -3,13 +3,17 @@ import { dirname, join } from 'node:path';
 import { originOf } from '../contract/parts.js';
 import type { SignInNeed } from '../contract/transport.js';
 import { ownFolder, writePrivateFile } from '../setup/files.js';
-import { ENV_PREFIX, SECRET_NAME, SecretsError, loadSecrets, parseSecretsFile, secretStoreOf, secretsFileOf, type NamedSecret, type SecretStore } from './store.js';
+import { savedSessionsOf, type SavedSessions } from './saved-sessions.js';
+import { STORE_NAMES, SecureStoreError, secureStoreFor, storeOf, type SecureStore, type StoreKind } from './secure-store.js';
+import { ENV_PREFIX, SECRET_NAME, SecretsError, isStored, loadSecrets, parseSecretsFile, secretStoreOf, secretsFileOf, type FileEntry, type NamedSecret, type SecretStore } from './store.js';
 
 export { secretsFileOf } from './store.js';
 
 // `hoike-runner secrets set <name>` and `hoike-runner secrets list`. The person types a test password at a prompt that does not show it, and the runner keeps it in its
 // secrets file, mode 600. Only names are ever said: by this command, by `list`, and by the runner when it starts. Never an agent: it takes no value from a pipe or the command line,
 // so a value never sits in a transcript, in shell history or in a process list.
+// Where the computer has a secure store (the macOS Keychain, the Windows Credential Manager, the Secret Service), the value goes there and the file says only where (PW1).
+// `secrets unset <name>` deletes one, and `secrets clear-sessions` deletes the signed-in sessions the runner keeps; setting or unsetting a value deletes the sessions that used it.
 
 export interface SecretsCommandDeps {
   env: NodeJS.ProcessEnv;
@@ -18,11 +22,15 @@ export interface SecretsCommandDeps {
   interactive: boolean;
   /** Asks at the terminal without echoing what is typed. Undefined: the person stopped (Ctrl+C or Ctrl+D). */
   ask: (prompt: string) => Promise<string | undefined>;
+  /** Asks at the terminal, showing what is typed: the yes or no before a site is allowed. Undefined: the person stopped. */
+  confirm: (prompt: string) => Promise<string | undefined>;
   /** What the product's roles need, from Hoʻike, when a key for it is here. Absent or failing: `list` says names only. */
   needs?: () => Promise<readonly SignInNeed[]>;
+  /** Which system's secure store to use. Default: this one. A seam for tests. */
+  platform?: NodeJS.Platform;
 }
 
-const USAGE = 'usage: hoike-runner secrets set <name> [--site <origin>]... | secrets list';
+const USAGE = 'usage: hoike-runner secrets set <name> [--site <origin>]... | secrets unset <name> | secrets list | secrets clear-sessions';
 const setHint = (name: string): string => `Run hoike-runner secrets set ${name} and type the value at the prompt.`;
 
 /** 0 done, 2 asked wrongly, 78 something to fix first (the file), 1 the value was refused. */
@@ -30,6 +38,8 @@ export async function runSecretsCommand(argv: readonly string[], deps: SecretsCo
   const [sub, ...rest] = argv;
   if (sub === 'set') return set(rest, deps);
   if (sub === 'list' && rest.length === 0) return list(deps);
+  if (sub === 'unset' && rest.length === 1) return unset(rest[0]!, deps);
+  if (sub === 'clear-sessions' && rest.length === 0) return clearSessions(deps);
   deps.say(USAGE);
   return sub === undefined || sub === '--help' || sub === '-h' ? 0 : 2;
 }
@@ -64,18 +74,26 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
   const where = secretsFileOf(deps.env);
   if (where === undefined) { say('There is nowhere to keep it: set HOME, or HOIKE_SECRETS_FILE to the file to use.'); return 78; }
   // Read before asking, so a file that can't be used costs nobody their typing.
-  let had: string | NamedSecret | undefined;
+  let had: FileEntry | undefined;
   try {
     if (!where.ownFolder) checkFolder(dirname(where.path));
     had = readFileOf(where.path)[name];
   } catch (err) { say(err instanceof SecretsError ? err.message : 'The secrets file could not be read.'); return 78; }
-  // Allowing a site for a value that is there asks nothing more: the person at this terminal says where it may be typed.
+  // Every site not allowed yet is confirmed by the person, one by one: a line with --site may have been copied from somewhere that chose the site. One no saves nothing.
+  const allowed = typeof had === 'object' ? had.origins ?? had.sites ?? [] : [];
+  for (const site of sites.filter((s) => !allowed.includes(s))) {
+    const answer = await deps.confirm(`Type the password for ${name} on ${site}? [y/N] `);
+    if (!/^y(es)?$/i.test(answer?.trim() ?? '')) { say('Nothing was saved.'); return 1; }
+  }
+  // A value that is there is not asked for again.
   if (had !== undefined && sites.length > 0) {
     try { allowSites(where, name, sites); } catch (err) {
       say(err instanceof SecretsError ? `${err.message} Nothing was saved.` : 'The secrets file could not be written. Nothing was saved.');
       return err instanceof SecretsError ? 1 : 78;
     }
     const limited = typeof had === 'object' && had.origins !== undefined;
+    // Where a password may be typed changed: a session signed in under the old sites is not kept.
+    savedSessionsOf(deps.env)?.dropNaming([name]);
     say(`${name} may now be typed on ${sites.join(', ')}${limited ? '' : ' too, besides your app’s own sites'}. Restart the runner to use it.`);
     return 0;
   }
@@ -84,14 +102,61 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
   const again = await deps.ask('Type it again: ');
   if (again === undefined) { say('Nothing was saved.'); return 1; }
   if (again !== value) { say('The two values didn’t match. Nothing was saved; run it again.'); return 1; }
+  const secure = secureStoreFor(deps.env, deps.platform);
+  let held: StoreKind | 'file';
+  let fellBack = '';
   try {
-    setSecret(where, name, value);
+    try {
+      held = setSecret(where, name, value, secure).held;
+    } catch (err) {
+      if (!(err instanceof SecureStoreError)) throw err;
+      // The store said no (locked, refused): the file, as on a computer with none, and the person is told.
+      fellBack = `${err.message} `;
+      held = setSecret(where, name, value).held;
+    }
     if (sites.length > 0) allowSites(where, name, sites);
   } catch (err) {
     say(err instanceof SecretsError ? `${err.message} Nothing was saved.` : 'The secrets file could not be written. Nothing was saved.');
     return err instanceof SecretsError ? 1 : 78;
   }
-  say(`Saved ${name} in ${where.path}${sites.length > 0 ? `, to be typed on ${sites.join(', ')} too, besides your app’s own sites` : ''}. The runner reads it when it starts: restart it to use the new value.`);
+  // Kept in a store before and not now: the old copy goes.
+  if (isStored(had) && had.store !== held) { try { storeOf(had.store, deps.env)?.delete(name); } catch { /* it stays there, unused */ } }
+  // A new value: the sessions signed in with the old one are not trusted again.
+  savedSessionsOf(deps.env)?.dropNaming([name]);
+  const at = held === 'file' ? where.path : `${STORE_NAMES[held]} (its sites in ${where.path})`;
+  say(`${fellBack}Saved ${name} in ${at}${sites.length > 0 ? `, to be typed on ${sites.join(', ')} too, besides your app’s own sites` : ''}. The runner reads it when it starts: restart it to use the new value.`);
+  return 0;
+}
+
+async function unset(name: string, deps: SecretsCommandDeps): Promise<number> {
+  const { say, env } = deps;
+  if (!SECRET_NAME.test(name)) { say(`"${name.slice(0, 60)}" is not a secret name.`); return 2; }
+  const where = secretsFileOf(env);
+  let had: FileEntry | undefined;
+  try { had = where !== undefined ? readFileOf(where.path)[name] : undefined; } catch (err) { say(err instanceof SecretsError ? err.message : 'The secrets file could not be read.'); return 78; }
+  const sessions = savedSessionsOf(env)?.dropNaming([name]) ?? 0;
+  const gone = sessions > 0 ? ` and ${String(sessions)} saved sign-in${sessions === 1 ? '' : 's'} that used it` : '';
+  if (had === undefined || where === undefined) {
+    const inEnv = (env[`${ENV_PREFIX}${name.toUpperCase()}`] ?? '') !== '';
+    say(inEnv ? `${name} comes from ${ENV_PREFIX}${name.toUpperCase()} in the environment: take it out there.${gone !== '' ? ` Deleted${gone}.` : ''}` : `There is no secret named ${name}.${gone !== '' ? ` Deleted${gone}.` : ''}`);
+    return inEnv ? 0 : 1;
+  }
+  try {
+    if (isStored(had)) storeOf(had.store, env)?.delete(name);
+    const all = readFileOf(where.path);
+    delete all[name];
+    writeAll(where, all);
+  } catch (err) {
+    say(err instanceof SecretsError || err instanceof SecureStoreError ? err.message : 'The secrets file could not be written.');
+    return 78;
+  }
+  say(`Deleted ${name}${isStored(had) ? ` from ${STORE_NAMES[had.store]}` : ''}${gone}. Restart the runner to stop using it.`);
+  return 0;
+}
+
+async function clearSessions(deps: SecretsCommandDeps): Promise<number> {
+  const n = savedSessionsOf(deps.env)?.clear() ?? 0;
+  deps.say(n === 0 ? 'There were no saved sign-ins.' : `Deleted ${String(n)} saved sign-in${n === 1 ? '' : 's'}. Each role signs in again on its next job.`);
   return 0;
 }
 
@@ -104,7 +169,7 @@ function checkFolder(folder: string): void {
 }
 
 /** The file's secrets; none when it is not there yet. Throws `SecretsError`. */
-function readFileOf(path: string): Record<string, string | NamedSecret> {
+function readFileOf(path: string): Record<string, FileEntry> {
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
@@ -116,15 +181,23 @@ function readFileOf(path: string): Record<string, string | NamedSecret> {
 }
 
 /**
- * Puts `value` in the file under `name`, keeping the sites it was limited to, and every other secret. The value is judged as the runner will judge it when it starts. Written whole
- * to a new file of mode 600 and moved into place. Throws `SecretsError` (no value in it) for a value or a file that can't be used.
+ * Puts `value` under `name`, keeping the sites it was limited to, and every other secret. The value is judged as the runner will judge it when it starts. With `secure`, the
+ * value goes to that store and the file says only where; else into the file. The file is written whole to a new file of mode 600 and moved into place. Throws `SecretsError`
+ * (no value in it) for a value or a file that can't be used, and `SecureStoreError` when the store refused it (the file is then unchanged).
  */
-export function setSecret(where: { path: string; ownFolder: boolean }, name: string, value: string): { name: string; path: string } {
+export function setSecret(where: { path: string; ownFolder: boolean }, name: string, value: string, secure?: SecureStore): { name: string; path: string; held: StoreKind | 'file' } {
+  secretStoreOf({ [name]: value });
   const all = readFileOf(where.path);
   const was = all[name];
-  all[name] = typeof was === 'object' && (was.origins !== undefined || was.sites !== undefined) ? { value, ...(was.origins !== undefined ? { origins: was.origins } : {}), ...(was.sites !== undefined ? { sites: was.sites } : {}) } : value;
+  const sites = typeof was === 'object' ? { ...(was.origins !== undefined ? { origins: was.origins } : {}), ...(was.sites !== undefined ? { sites: was.sites } : {}) } : {};
+  if (secure !== undefined) {
+    secure.set(name, value);
+    all[name] = { store: secure.kind, ...sites };
+  } else {
+    all[name] = Object.keys(sites).length > 0 ? { value, ...sites } : value;
+  }
   writeAll(where, all);
-  return { name, path: where.path };
+  return { name, path: where.path, held: secure?.kind ?? 'file' };
 }
 
 /**
@@ -135,14 +208,15 @@ export function allowSites(where: { path: string; ownFolder: boolean }, name: st
   const all = readFileOf(where.path);
   const was = all[name];
   if (was === undefined) throw new SecretsError(`There is no secret named ${name} in ${where.path}.`);
-  const s: NamedSecret = typeof was === 'string' ? { value: was } : was;
+  const s: Exclude<FileEntry, string> = typeof was === 'string' ? { value: was } : was;
   const add = (to: readonly string[] | undefined): string[] => [...new Set([...(to ?? []), ...sites])];
-  all[name] = s.origins !== undefined ? { value: s.value, origins: add(s.origins) } : { value: s.value, sites: add(s.sites) };
+  const held = isStored(s) ? { store: s.store } : { value: s.value };
+  all[name] = s.origins !== undefined ? { ...held, origins: add(s.origins) } : { ...held, sites: add(s.sites) };
   writeAll(where, all);
 }
 
-function writeAll(where: { path: string; ownFolder: boolean }, all: Record<string, string | NamedSecret>): void {
-  secretStoreOf(all);
+function writeAll(where: { path: string; ownFolder: boolean }, all: Record<string, FileEntry>): void {
+  secretStoreOf(Object.fromEntries(Object.entries(all).filter((e): e is [string, string | NamedSecret] => !isStored(e[1]))));
   if (where.ownFolder) ownFolder(join(where.path, '..'));
   writePrivateFile(where.path, `${JSON.stringify(all, null, 2)}\n`);
 }
@@ -158,14 +232,22 @@ async function list(deps: SecretsCommandDeps): Promise<number> {
     return 0;
   }
   const fromEnv = new Set(Object.keys(env).filter((k) => k.startsWith(ENV_PREFIX) && (env[k] ?? '') !== '').map((k) => k.slice(ENV_PREFIX.length).toLowerCase()));
+  let file: Record<string, FileEntry> = {};
+  const where = secretsFileOf(env);
+  try { if (where !== undefined) file = readFileOf(where.path); } catch { /* loadSecrets read it a moment ago */ }
+  const holder = (n: string): string => { const e = file[n]; return fromEnv.has(n) ? '(environment)' : isStored(e) ? `(${HOLDERS[e.store]})` : '(file)'; };
   const width = Math.max(0, ...names.map((n) => n.length));
+  const hw = Math.max(0, ...names.map((n) => holder(n).length));
   for (const n of names) {
     const who = whoNeeds(needs, n);
-    say(`${n.padEnd(width)}${fromEnv.has(n) ? '  (environment)' : '               '}  ${sitesOf(store.get(n)!)}${who !== '' ? `  needed by ${who}` : ''}`.trimEnd());
+    say(`${n.padEnd(width)}  ${holder(n).padEnd(hw)}  ${sitesOf(store.get(n)!)}${who !== '' ? `  needed by ${who}` : ''}`.trimEnd());
   }
   for (const line of missingSecrets(needs, store)) say(line);
   return 0;
 }
+
+/** Which one holds a value, in `list`. */
+const HOLDERS: Record<StoreKind, string> = { keychain: 'Keychain', 'credential-manager': 'Credential Manager', 'secret-service': 'Secret Service' };
 
 /** Where a secret is typed, in words. */
 const sitesOf = (s: NamedSecret): string =>
@@ -181,18 +263,41 @@ export function missingSecrets(needs: readonly SignInNeed[], store: Pick<SecretS
   return missing.map((n) => `Missing: ${n}, needed by ${whoNeeds(needs, n)}. ${setHint(n)}`);
 }
 
-/** At start: asks Hoʻike what the roles need and says each name this runner lacks. Says nothing when Hoʻike can't answer: the runner starts all the same. */
-export async function warnMissingSecrets(client: { signInNames?: () => Promise<readonly SignInNeed[]> }, store: Pick<SecretStore, 'names'>, log: (line: string) => void): Promise<void> {
-  if (client.signInNames === undefined) return;
+/**
+ * At start: asks Hoʻike what the roles need and says each name this runner lacks. Says nothing when Hoʻike can't answer: the runner starts all the same. Answers what Hoʻike said,
+ * or undefined.
+ */
+export async function warnMissingSecrets(client: { signInNames?: () => Promise<readonly SignInNeed[]> }, store: Pick<SecretStore, 'names'>, log: (line: string) => void): Promise<readonly SignInNeed[] | undefined> {
+  if (client.signInNames === undefined) return undefined;
   let needs: readonly SignInNeed[];
-  try { needs = await client.signInNames(); } catch { return; }
+  try { needs = await client.signInNames(); } catch { return undefined; }
   for (const line of missingSecrets(needs, store)) log(line);
+  return needs;
+}
+
+/**
+ * The saved sessions of roles Hoʻike no longer lists for this runner (retired, or no longer signing in) are deleted (PW1). Hoʻike names roles by key, and a job names its product
+ * by id, so the match is on the role's key: a role of the same key in another product keeps its session.
+ */
+export function dropRetiredSessions(sessions: SavedSessions | undefined, needs: readonly SignInNeed[] | undefined, log: (line: string) => void): void {
+  if (sessions === undefined || needs === undefined) return;
+  const n = sessions.keepRoles(new Set(needs.map((r) => r.role)));
+  if (n > 0) log(`Deleted ${String(n)} saved sign-in${n === 1 ? '' : 's'} of roles that no longer sign in here.`);
 }
 
 /**
  * Reads a line at the terminal without showing it. Ctrl+C or Ctrl+D: undefined. Backspace takes back a character. The prompt goes to stderr, so nothing of this is in stdout.
  */
 export function askHidden(prompt: string, input: NodeJS.ReadStream = process.stdin, output: NodeJS.WriteStream = process.stderr): Promise<string | undefined> {
+  return askLine(prompt, false, input, output);
+}
+
+/** The same, showing what is typed: for an answer that is no secret. */
+export function askShown(prompt: string, input: NodeJS.ReadStream = process.stdin, output: NodeJS.WriteStream = process.stderr): Promise<string | undefined> {
+  return askLine(prompt, true, input, output);
+}
+
+function askLine(prompt: string, echo: boolean, input: NodeJS.ReadStream, output: NodeJS.WriteStream): Promise<string | undefined> {
   return new Promise((resolve) => {
     output.write(prompt);
     let typed = '';
@@ -211,8 +316,15 @@ export function askHidden(prompt: string, input: NodeJS.ReadStream = process.std
       for (const ch of chunk) {
         if (ch === '\r' || ch === '\n') { done(typed); return; }
         if (ch === '\u0003' || ch === '\u0004') { done(undefined); return; }
-        if (ch === '\u007f' || ch === '\b') { typed = typed.slice(0, -1); continue; }
-        if (ch >= ' ') typed += ch;
+        if (ch === '\u007f' || ch === '\b') {
+          if (echo && typed !== '') output.write('\b \b');
+          typed = typed.slice(0, -1);
+          continue;
+        }
+        if (ch >= ' ') {
+          typed += ch;
+          if (echo) output.write(ch);
+        }
       }
     };
     input.on('data', onData);

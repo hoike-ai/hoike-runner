@@ -1,0 +1,294 @@
+import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { STORE_NAMES, storeOf } from '../secrets/secure-store.js';
+import { isStored, parseSecretsFile, type StoredSecret } from '../secrets/store.js';
+import { runnerSetupCommand } from '../start/command.js';
+import { configuredToken, type ClaudeRemoval } from './claude.js';
+import { plain } from './device.js';
+import { configDirOf, readProduct, type Place, type ProductRecord } from './files.js';
+import type { Runners } from './process.js';
+import type { ServiceManager } from './service.js';
+import { DEFAULT_HOIKE } from './setup.js';
+
+// hoike-runner uninstall [--everything] [--keep-secrets] [--yes]
+// Takes off this computer what setup put on it, and says each thing it removed. Hoʻike keeps the product, environments, journeys and results.
+// --everything also removes Claude Code's Hoʻike entry for this folder (and revokes its token) and ./.hoike/, to start again from nothing.
+
+export interface UninstallDeps {
+  argv: readonly string[];
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+  home: string;
+  say: (line: string) => void;
+  /** Whether a person is at the terminal to answer. */
+  interactive: boolean;
+  confirm: (prompt: string) => Promise<string | undefined>;
+  fetch: typeof fetch;
+  /** Absent where there is no kind of service to register (Windows). */
+  services: ServiceManager | undefined;
+  /** The runners started without a service. */
+  detached: Runners;
+  claude: ClaudeRemoval;
+}
+
+const USAGE = 'Usage: hoike-runner uninstall [--everything] [--keep-secrets] [--yes]';
+const LOOPBACK = /^(localhost|.*\.localhost|127(\.\d{1,3}){3}|\[::1\])$/;
+
+/** Hoʻike's address, if a key or token may be sent to it: https, or http on this computer. */
+function safeOrigin(address: string): string | undefined {
+  try {
+    const u = new URL(address);
+    return u.protocol === 'https:' || (u.protocol === 'http:' && LOOPBACK.test(u.hostname)) ? u.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 'gone': Hoʻike had nothing active by it. 'unreached': it may still be active. */
+async function revoke(fetchFn: typeof fetch, origin: string, credential: string): Promise<'revoked' | 'gone' | 'unreached'> {
+  try {
+    const res = await fetchFn(new URL('/device/revoke', origin), {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000), headers: { authorization: `Bearer ${credential}`, accept: 'application/json' },
+    });
+    const revoked = res.status === 200 ? ((await res.json()) as { revoked?: unknown }).revoked : undefined;
+    return revoked === true ? 'revoked' : revoked === false ? 'gone' : 'unreached';
+  } catch {
+    return 'unreached';
+  }
+}
+
+const names = (dir: string): string[] => {
+  try { return readdirSync(dir).sort(); } catch { return []; }
+};
+const there = (path: string): boolean => {
+  try { lstatSync(path); return true; } catch { return false; }
+};
+
+/** One thing to take away. `what` is for the list shown first; `run` does it and says what happened, false when it could not. */
+interface Step { what: string; run: () => Promise<boolean> | boolean }
+
+/** Resolves to the exit code: 0 done, 1 refused or something was left behind, 2 not understood. */
+export async function runUninstall(deps: UninstallDeps): Promise<number> {
+  const { say } = deps;
+  const flags = new Set(deps.argv);
+  if (deps.argv.some((a) => a !== '--everything' && a !== '--keep-secrets' && a !== '--yes')) { say(USAGE); return 2; }
+  const everything = flags.has('--everything');
+  const keepSecrets = flags.has('--keep-secrets');
+  const dir = configDirOf(deps.env, deps.home);
+  const records = new Map<string, ProductRecord>();
+  for (const n of names(join(dir, 'products')).filter((f) => f.endsWith('.json'))) {
+    const record = readProduct(join(dir, 'products', n));
+    if (record !== undefined) records.set(n.slice(0, -'.json'.length), record);
+  }
+
+  const steps: Step[] = [...runnerSteps(deps, dir, records), ...keySteps(deps, dir, records)];
+  if (!keepSecrets) steps.push(...secretSteps(deps, dir));
+  steps.push(...fileSteps(deps, dir));
+  if (everything) steps.push(...claudeSteps(deps), ...localSteps(deps));
+
+  if (steps.length === 0) {
+    say('Nothing to remove.');
+    if (keepSecrets && there(join(dir, 'secrets.json'))) say(`Kept the secrets file (--keep-secrets): ${join(dir, 'secrets.json')}`);
+    return 0;
+  }
+
+  if (!flags.has('--yes')) {
+    say('This will remove:');
+    for (const s of steps) say(`  ${s.what}`);
+    if (keepSecrets) say('It keeps the secrets file and the passwords in the secure store (--keep-secrets).');
+    if (!deps.interactive) { say('Nothing was removed: there is no terminal to ask at. Run it with --yes to remove these.'); return 1; }
+    const answer = (await deps.confirm('Remove all of this? [y/N] '))?.trim().toLowerCase();
+    if (answer !== 'y' && answer !== 'yes') { say('Nothing was removed.'); return 1; }
+  }
+
+  let ok = true;
+  for (const s of steps) ok = (await s.run()) && ok;
+  // Only what setup and the runner put there was taken: anything else keeps the folder.
+  const keys = join(dir, 'keys');
+  if (there(keys) && names(keys).length === 0) rmdirSync(keys);
+  const left = names(dir);
+  if (there(dir) && left.length === 0) rmdirSync(dir);
+  else if (left.length > 0) say(`Left in ${dir}: ${left.join(', ')}`);
+
+  if (keepSecrets) say('Kept the secrets file and the passwords in the secure store (--keep-secrets).');
+  if (!everything) say('Claude Code was left as it is.');
+  say('');
+  say(everything ? 'To set up again:' : 'To set up the runner on another computer, run this there, in your project’s folder:');
+  say(setupCommand([...records.values()], !everything));
+  if (everything) say('Your product, journeys and results are still in Hoʻike. The dashboard has no way to delete a product yet.');
+  return ok ? 0 : 1;
+}
+
+/** The command for the product this computer was set up for; without a single one, setup asks which at the sign-in. */
+function setupCommand(records: ProductRecord[], runnerOnly: boolean): string {
+  const hoike = records.map((r) => safeOrigin(r.hoike)).find((o) => o !== undefined) ?? DEFAULT_HOIKE;
+  const products = [...new Set(records.map((r) => r.product))];
+  const one = products.length === 1 && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(products[0]!) ? products[0] : undefined;
+  let command = runnerSetupCommand({ hoikeUrl: hoike, product: one ?? 'none' });
+  if (one === undefined) command = command.split('\n').slice(0, -1).join('\n').replace(/ \\$/, '');
+  return runnerOnly ? `${command} \\\n  --runner-only` : command;
+}
+
+/** Every service there is a file for, and every runner with a pidfile, stopped. */
+function runnerSteps(deps: UninstallDeps, dir: string, records: Map<string, ProductRecord>): Step[] {
+  const { say, services, detached } = deps;
+  const placeNamed = (name: string): Place => ({
+    name, keyFile: join(dir, 'keys', `${name}.key`), productFile: join(dir, 'products', `${name}.json`), pidFile: join(dir, 'run', `${name}.pid`), logFile: join(dir, 'logs', `${name}.log`),
+  });
+  const installed: Step[] = (services?.installed() ?? []).map(({ id, file }) => ({
+    what: `the runner service ${file}`,
+    run: async () => {
+      // Without the service manager (an SSH login, say) the file goes, but what it already started can't be reached.
+      const reached = services!.available();
+      await services!.uninstall(id);
+      const still = services!.pid(id);
+      if (!reached || still !== undefined) {
+        say(`Removed the service file ${file}, but the service manager couldn’t be asked to stop it: the runner may run until you log out or restart.`);
+        return false;
+      }
+      say(`Stopped and removed the runner service ${file}`);
+      return true;
+    },
+  }));
+  const background: Step[] = [...new Set([...records.keys(), ...names(join(dir, 'run')).filter((n) => n.endsWith('.pid')).map((n) => n.slice(0, -'.pid'.length))])]
+    .flatMap((name) => {
+      const pid = detached.running(placeNamed(name));
+      return pid === undefined ? [] : [{
+        what: `the runner running in the background (process ${String(pid)})`,
+        run: async () => {
+          if (await detached.stop(placeNamed(name))) say(`Stopped the runner running in the background (process ${String(pid)})`);
+          return true;
+        },
+      }];
+    });
+  return [...installed, ...background];
+}
+
+/** Each runner key: revoked in Hoʻike when it can be reached, and deleted here either way. */
+function keySteps(deps: UninstallDeps, dir: string, records: Map<string, ProductRecord>): Step[] {
+  const { say } = deps;
+  return names(join(dir, 'keys')).map((n) => {
+    const file = join(dir, 'keys', n);
+    const record = records.get(n.replace(/\.key$/, ''));
+    const of = record !== undefined ? plain(record.productName) : n.replace(/\.key$/, '');
+    return {
+      what: `the runner key for ${of} (revoked in Hoʻike, then deleted here)`,
+      run: async () => {
+        let key: string | undefined;
+        try {
+          const text = lstatSync(file).isFile() ? readFileSync(file, 'utf8').trim() : '';
+          key = /^hoike_rnk_[A-Za-z0-9_-]{10,}$/.test(text) ? text : undefined;
+        } catch { /* deleted below all the same */ }
+        const origin = record !== undefined ? safeOrigin(record.hoike) : undefined;
+        const got = key !== undefined && origin !== undefined ? await revoke(deps.fetch, origin, key) : undefined;
+        rmSync(file, { recursive: true, force: true });
+        if (got === 'revoked') say(`Revoked and deleted the runner key for ${of}`);
+        else if (got === 'gone') say(`Deleted the runner key for ${of} (Hoʻike had already revoked it, or no longer knows it)`);
+        else {
+          say(`Deleted the runner key for ${of} from this computer, but it is still active: Hoʻike ${got === 'unreached' ? 'couldn’t be reached to revoke it' : 'wasn’t asked to revoke it'}. Revoke it in ${origin ?? 'Hoʻike'}, Settings → Runners.`);
+        }
+        return true;
+      },
+    };
+  });
+}
+
+/** The secrets file in the config folder, and the values it says the computer's secure store holds. */
+function secretSteps(deps: UninstallDeps, dir: string): Step[] {
+  const { say } = deps;
+  const file = join(dir, 'secrets.json');
+  const named = deps.env['HOIKE_SECRETS_FILE']?.trim();
+  const note: Step[] = named !== undefined && named !== '' && resolve(deps.cwd, named) !== file && existsSync(resolve(deps.cwd, named))
+    ? [{ what: `nothing of ${named}: HOIKE_SECRETS_FILE names it, so it is yours to delete`, run: () => { say(`Left ${named} (HOIKE_SECRETS_FILE names it)`); return true; } }]
+    : [];
+  if (!there(file)) return note;
+  let stored: Array<[string, StoredSecret]> = [];
+  let readable = true;
+  try {
+    stored = Object.entries(parseSecretsFile(readFileSync(file, 'utf8'), file)).flatMap(([name, e]) => (isStored(e) ? [[name, e] as [string, StoredSecret]] : []));
+  } catch {
+    readable = false;
+  }
+  let kept = false;
+  const items: Step[] = stored.map(([name, e]) => ({
+    what: `the password ${name} in ${STORE_NAMES[e.store]}`,
+    run: () => {
+      try {
+        const store = storeOf(e.store, { HOME: deps.home, ...deps.env });
+        if (store === undefined) throw new Error('unreachable');
+        store.delete(name);
+        say(`Deleted the password ${name} from ${STORE_NAMES[e.store]}`);
+        return true;
+      } catch {
+        kept = true;
+        say(`Couldn’t delete the password ${name} from ${STORE_NAMES[e.store]} (service hoike-runner). Unlock it and run this again, or delete it there.`);
+        return false;
+      }
+    },
+  }));
+  return [...note, ...items, {
+    what: `the secrets file ${file}`,
+    run: () => {
+      // It is the only list of what the store still holds: kept until those are gone.
+      if (kept) { say(`Kept the secrets file ${file}, which lists what is still in the secure store`); return false; }
+      rmSync(file, { force: true });
+      say(`Deleted the secrets file ${file}`);
+      if (!readable) say('It couldn’t be read, so check your secure store for passwords under the service hoike-runner.');
+      return readable;
+    },
+  }];
+}
+
+/** Settings, saved sessions and what setup learned. */
+function fileSteps(deps: UninstallDeps, dir: string): Step[] {
+  const parts: Array<[string, string]> = [
+    ['settings.json', 'the settings'], ['sessions', 'the saved sign-in sessions'], ['products', 'the record of which products were set up'],
+    ['agents.json', 'the record of which folders Claude Code was set up in'], ['run', 'the process id files'], ['logs', 'the runner logs'],
+  ];
+  return parts.flatMap(([name, what]) => {
+    const path = join(dir, name);
+    if (!there(path)) return [];
+    return [{ what: `${what} (${path})`, run: () => { rmSync(path, { recursive: true, force: true }); deps.say(`Deleted ${what} (${path})`); return true; } }];
+  });
+}
+
+/** This folder's Hoʻike entry in Claude Code, and the access token in it. */
+function claudeSteps(deps: UninstallDeps): Step[] {
+  const { say, claude, cwd } = deps;
+  const bin = claude.find();
+  const entry = bin !== undefined ? claude.localEntry(bin, cwd) : undefined;
+  const held = configuredToken(deps.env, deps.home, cwd);
+  const origin = held !== undefined ? safeOrigin(held.url) : undefined;
+  const steps: Step[] = [];
+  if (held !== undefined) {
+    steps.push({
+      what: 'the access token Claude Code holds for Hoʻike (revoked in Hoʻike)',
+      run: async () => {
+        const got = origin !== undefined ? await revoke(deps.fetch, origin, held.token) : 'unreached';
+        if (got === 'revoked') say('Revoked Claude Code’s access token');
+        else if (got === 'gone') say(`Claude Code’s access token was not one of setup’s still active. If it is listed in ${origin!}, Settings → Access tokens, revoke it there.`);
+        else say(`Claude Code’s access token is still active: Hoʻike couldn’t be reached to revoke it. Revoke it in ${origin ?? 'Hoʻike'}, Settings → Access tokens.`);
+        return true;
+      },
+    });
+  }
+  if (entry !== undefined) {
+    steps.push({
+      what: `Claude Code’s hoike entry for ${cwd}`,
+      run: () => {
+        const done = claude.removeMcp(bin!, cwd);
+        say(done.ok ? `Removed Claude Code’s hoike entry for ${cwd}` : `Claude Code didn’t remove its hoike entry: ${plain(done.said)}`);
+        return done.ok;
+      },
+    });
+  } else if (held !== undefined && bin === undefined) {
+    steps.push({ what: 'nothing of Claude Code’s settings: claude isn’t on PATH', run: () => { say(`Left Claude Code’s hoike entry for ${cwd}: claude isn’t on PATH. Remove it with: claude mcp remove hoike --scope local`); return false; } });
+  }
+  return steps;
+}
+
+function localSteps(deps: UninstallDeps): Step[] {
+  const path = join(deps.cwd, '.hoike');
+  if (!there(path)) return [];
+  return [{ what: `${path}, with any journeys saved in it`, run: () => { rmSync(path, { recursive: true, force: true }); deps.say(`Deleted ${path}`); return true; } }];
+}

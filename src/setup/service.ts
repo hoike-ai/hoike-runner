@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ownFolder, type Place } from './files.js';
 import type { Runners } from './process.js';
@@ -23,6 +23,8 @@ export interface ServiceManager {
   /** Whether this computer can register one right now. */
   available(): boolean;
   registered(id: string): boolean;
+  /** Every runner service there is a file for, whatever setup still remembers. */
+  installed(): Array<{ id: string; file: string }>;
   /** Whether the registered service runs exactly this command. */
   runs(spec: ServiceSpec): boolean;
   /** The process id, while it runs. */
@@ -50,7 +52,16 @@ const read = (file: string): string | undefined => {
   try { return readFileSync(file, 'utf8'); } catch { return undefined; }
 };
 
-const writeService = (file: string, text: string): void => {
+/** The ids of the service files in `dir`. */
+const idsIn = (dir: string, prefix: string, suffix: string): string[] => {
+  try {
+    return readdirSync(dir).filter((n) => n.startsWith(prefix) && n.endsWith(suffix)).map((n) => n.slice(prefix.length, -suffix.length)).sort();
+  } catch {
+    return [];
+  }
+};
+
+const writeService =(file: string, text: string): void => {
   mkdirSync(dirname(file), { recursive: true });
   rmSync(file, { force: true });
   writeFileSync(file, text, { mode: 0o600 });
@@ -100,6 +111,7 @@ export function launchdServices(deps: ManagerDeps & { uid: number; labelPrefix?:
   return {
     available: () => deps.exec('launchctl', ['print', domain]).code === 0,
     registered: (id) => existsSync(file(id)),
+    installed: () => idsIn(join(deps.home, 'Library', 'LaunchAgents'), label(''), '.plist').map((id) => ({ id, file: file(id) })),
     runs: (spec) => read(file(spec.id))?.includes(programArguments(spec.argv)) === true,
     pid: (id) => {
       const got = print(id);
@@ -169,6 +181,7 @@ export function systemdServices(deps: ManagerDeps): ServiceManager {
   return {
     available: () => ctl('show-environment').code === 0,
     registered: (id) => existsSync(file(id)),
+    installed: () => idsIn(dirname(file('x')), 'hoike-runner-', '.service').map((id) => ({ id, file: file(id) })),
     runs: (spec) => read(file(spec.id))?.includes(`${execStart(spec.argv)}\n`) === true,
     pid: (id) => {
       const got = ctl('show', '--property=MainPID', '--value', name(id));

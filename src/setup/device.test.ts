@@ -6,7 +6,7 @@ const STARTED = { device_code: 'dc', user_code: 'BCDF-GHJK', verification_uri: '
 const APPROVED = { product: { id: 'prd_1', key: 'shop', name: 'Shop' }, access_token: 'hoike_rnk_madeUpKey0123456789', token_type: 'Bearer', app_url: 'http://localhost:3000' };
 
 /** Answers the token polls in order, after the code. Records each wait. */
-function run(polls: Array<{ status?: number; body: unknown }>, started: unknown = STARTED) {
+function run(polls: Array<{ status?: number; body: unknown }>, started: unknown = STARTED, more: Partial<DeviceDeps> = {}) {
   const waits: number[] = [];
   const said: string[] = [];
   const opened: string[] = [];
@@ -22,6 +22,7 @@ function run(polls: Array<{ status?: number; body: unknown }>, started: unknown 
       if (next === undefined) throw new Error('polled too often');
       return Response.json(next.body, { status: next.status ?? 400 });
     }) as typeof fetch,
+    ...more,
   };
   return { go: () => deviceSignIn(deps), waits, said, opened, sent };
 }
@@ -36,6 +37,27 @@ describe('the device sign-in', () => {
     expect(r.sent[0]).toEqual({ client_id: 'hoike-runner', device_name: 'laptop', product: 'shop' });
     expect(r.sent[1]).toEqual({ client_id: 'hoike-runner', grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: 'dc' });
     expect(r.said.join('\n')).not.toContain('hoike_rnk_');
+  });
+
+  it('says the code and where to enter it before trying a browser, for a computer that has none', async () => {
+    const r = run([{ status: 200, body: APPROVED }], STARTED, { openBrowser: () => { throw new Error('no browser'); } });
+    await expect(r.go()).rejects.toThrow('no browser');
+    expect(r.said[0]).toBe('Your code: BCDF-GHJK');
+    expect(r.said[1]).toContain('go to https://hoike.example.com/device on any computer or phone');
+  });
+
+  it('with agent and no runner, asks for Claude Code’s access alone and gets its token', async () => {
+    const token = `hoike_${'pat'}_${'Q'.repeat(43)}`; // made up
+    const r = run([{ status: 200, body: { product: APPROVED.product, mcp_token: token, mcp_token_expires_at: '2027-03-16T00:00:00.000Z' } }], STARTED, { runner: false, agent: true });
+    expect(await r.go()).toEqual({ product: APPROVED.product, agent: { token } });
+    expect(r.sent[0]).toEqual({ client_id: 'hoike-runner', device_name: 'laptop', product: 'shop', runner: '0', agent: '1' });
+    expect(r.said.join('\n')).not.toContain('hoike_pat_');
+  });
+
+  it('takes no token it didn’t ask for or that isn’t one, and passes on why there is none', async () => {
+    expect((await run([{ status: 200, body: { ...APPROVED, mcp_token: `hoike_${'pat'}_${'Q'.repeat(43)}` } }]).go()).agent).toBeUndefined();
+    expect((await run([{ status: 200, body: { ...APPROVED, mcp_token: 'not\na token' } }], STARTED, { agent: true }).go()).agent).toBeUndefined();
+    expect((await run([{ status: 200, body: { ...APPROVED, mcp_refused: 'Too many\u001b[2J tokens.' } }], STARTED, { agent: true }).go()).agent).toEqual({ refused: 'Too many [2J tokens.' });
   });
 
   it('refuses an app address with a control character in it, and keeps the address as a URL writes it', async () => {

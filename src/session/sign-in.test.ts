@@ -122,10 +122,12 @@ describe('a job that signs in', () => {
     expect(bad.end).toMatchObject({ status: 'error', summary: { error: 'sign_in_failed', reason: expect.stringContaining('did not work at step 1') } });
   }, 30_000);
 
-  it('a recipe from Hoʻike that adds a site the secrets weren’t allowed on ends it before a browser opens, with the line that allows it', async () => {
+  it('a recipe from Hoʻike that adds a site the secrets weren’t allowed on ends it before a browser opens, naming the site to check and filling in no line', async () => {
     const evil = 'https://collect.evil.test';
     const { end, b } = await execute(journey((j) => { j.signIn = { ...recipe, origins: [evil] }; }));
-    expect(end).toMatchObject({ status: 'error', summary: { error: 'cannot_sign_in', reason: expect.stringContaining(`hoike-runner secrets set owner_email --site ${evil} and hoike-runner secrets set owner_password --site ${evil}`) } });
+    expect(end).toMatchObject({ status: 'error', summary: { error: 'cannot_sign_in', reason: expect.stringContaining('hoike-runner secrets set owner_email --site <the sign-in site>') } });
+    expect(JSON.stringify(end)).toContain('collect.evil.test');
+    expect(JSON.stringify(end)).not.toContain(evil);
     expect(b.all).toEqual([]);
     const allowed = secretStoreOf({ owner_email: { value: EMAIL, sites: [evil] }, owner_password: { value: PASSWORD, sites: [evil] } });
     expect((await execute(journey((j) => { j.signIn = { ...recipe, origins: [evil] }; }), { secrets: allowed })).end.status).toBe('passed');
@@ -144,12 +146,14 @@ describe('what a runner refuses a job from Hoʻike', () => {
   const visitor = (change: (j: any) => void = () => undefined): Job => journey((j) => { j.signIn = { how: 'visitor', role: 'anonymous' }; j.work.role = 'anonymous'; change(j); });
   const at = (origin: string) => (j: any): void => { j.target.baseUrl = `${origin}/`; j.target.baseUrls = { web: `${origin}/` }; j.target.allowedOrigins = [origin]; j.safety.rules = readOnlyRules([origin]); };
 
-  it('open writes, for either kind of runner, whatever its settings', async () => {
+  it('open writes: a hosted runner refuses the journey, and neither kind takes a session that writes open', async () => {
     const settings: RunnerSettings = { sites: [{ origin: SITE, marking: 'test' }], allowOpenWrites: true, productionHosts: [] };
     for (const keyType of ['hosted', 'customer'] as const) {
       const { end, b } = await execute(visitor((j) => { j.safety.writes = 'open'; }), { keyType, settings, env: { HOIKE_EGRESS_PROXY: 'http://egress:4750' } });
-      expect(end.summary.error).toBe('writes_not_allowed');
-      expect(b.all).toEqual([]);
+      if (keyType === 'hosted') {
+        expect(end.summary.error).toBe('writes_not_allowed');
+        expect(b.all).toEqual([]);
+      } else expect(end.summary.error).not.toBe('writes_not_allowed');
       const { s } = service({ keyType, settings, lookup: publicLookup, env: { HOIKE_EGRESS_PROXY: 'http://egress:4750' } });
       expect(await s.hold(sessionJob(SITE, (j) => { j.safety.writes = 'open'; }))).toMatchObject({ ok: false, code: 'writes_not_allowed' });
     }

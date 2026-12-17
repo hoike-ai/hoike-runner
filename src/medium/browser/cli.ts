@@ -142,6 +142,8 @@ export const ALLOWED_VERBS: ReadonlySet<string> = new Set([
   'eval', 'wait',
   // the driver's own tab list and close, for the origin guard (no event kind maps to it)
   'tab',
+  // a signed-in session saved and loaded again (PW1): `state save|load <absolute path>` only, and never through `raw`
+  'state',
 ]);
 
 /** Verbs that run page JavaScript. Refused unless the CLI was built with `allowEval`. */
@@ -217,6 +219,7 @@ export function assertAllowedArgs(args: readonly string[], opts: { allowEval: bo
     const flag = a.split('=')[0]!;
     if (a.startsWith('-') && DENIED_FLAGS.includes(flag)) throw new AgentBrowserRefusedError(`the '${flag}' flag is not allowed`);
   }
+  if (verb === 'state' && !(args.length === 3 && (args[1] === 'save' || args[1] === 'load') && args[2]!.startsWith('/'))) throw new AgentBrowserRefusedError('only state save and state load of a whole path are allowed');
   if (SCRIPT_VERBS.has(verb) && !opts.allowEval && !(verb === 'eval' && args.length === 2 && args[1] === VIEWPORT_PROBE)) {
     throw new AgentBrowserRefusedError(`'${verb}' runs page script and is only allowed from adapter code`);
   }

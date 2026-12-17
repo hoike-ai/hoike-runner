@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { originSchema } from '../contract/parts.js';
 import { MIN_SECRET_LENGTH } from '../contract/safety.js';
+import { STORE_KINDS, STORE_NAMES, SecureStoreError, storeOf, type StoreKind } from './secure-store.js';
 
 // Named secrets. The person who runs a runner gives it test passwords by name, in a mounted file or in environment variables. Everything
 // else (jobs, steps, journeys, logs, results) says `{{secret.name}}`. Nothing here ever puts a value in a message, not even in "this file is not valid".
@@ -10,6 +11,8 @@ import { MIN_SECRET_LENGTH } from '../contract/safety.js';
 //                                                {"admin_password": {"value": "…", "sites": ["https://login.example-idp.test"]}}
 //   HOIKE_SECRET_OWNER_PASSWORD=…                the secret owner_password
 // With no HOIKE_SECRETS_FILE, the file `hoike-runner secrets set` writes is read, when there is one: <config>/hoike-runner/secrets.json.
+// Where the computer has a secure store, `secrets set` keeps the value there and the file says only where (PW1, `secure-store.ts`):
+//                                                {"admin_password": {"store": "keychain", "sites": ["https://login.example-idp.test"]}}
 
 export interface NamedSecret {
   value: string;
@@ -37,7 +40,22 @@ export class SecretsError extends Error {
 export const SECRET_NAME = /^[a-z][a-z0-9_]{0,59}$/;
 export const ENV_PREFIX = 'HOIKE_SECRET_';
 
-const fileSchema = z.record(z.union([z.string(), z.object({ value: z.string(), origins: z.array(originSchema).min(1).max(50).optional(), sites: z.array(originSchema).min(1).max(50).optional() }).strict()]));
+/** A secret whose value the computer's secure store keeps: the file holds where, and the sites. */
+export interface StoredSecret {
+  store: StoreKind;
+  origins?: readonly string[];
+  sites?: readonly string[];
+}
+/** One name of the secrets file: a value, a value with its sites, or where the value is kept. */
+export type FileEntry = string | NamedSecret | StoredSecret;
+export const isStored = (e: FileEntry | undefined): e is StoredSecret => typeof e === 'object' && 'store' in e;
+
+const sitesSchema = { origins: z.array(originSchema).min(1).max(50).optional(), sites: z.array(originSchema).min(1).max(50).optional() };
+const fileSchema = z.record(z.union([
+  z.string(),
+  z.object({ value: z.string(), ...sitesSchema }).strict(),
+  z.object({ store: z.enum(STORE_KINDS), ...sitesSchema }).strict(),
+]));
 
 export function secretStoreOf(secrets: Readonly<Record<string, string | NamedSecret>>): SecretStore {
   const all = new Map<string, NamedSecret>();
@@ -55,8 +73,8 @@ export function secretStoreOf(secrets: Readonly<Record<string, string | NamedSec
 
 export const NO_SECRETS: SecretStore = secretStoreOf({});
 
-/** A secrets file's names and values. Throws `SecretsError`, whose message quotes nothing of the file. */
-export function parseSecretsFile(text: string, file: string): Record<string, string | NamedSecret> {
+/** A secrets file's names and values (or where each value is kept). Throws `SecretsError`, whose message quotes nothing of the file. */
+export function parseSecretsFile(text: string, file: string): Record<string, FileEntry> {
   let raw: unknown;
   // The parser's own words quote the file, so they are not passed on.
   try { raw = JSON.parse(text); } catch { throw new SecretsError(`The secrets file ${file} is not valid JSON.`); }
@@ -65,9 +83,25 @@ export function parseSecretsFile(text: string, file: string): Record<string, str
     const name = parsed.error.issues[0]?.path[0];
     throw new SecretsError(`The secrets file ${file} is not valid${typeof name === 'string' && SECRET_NAME.test(name) ? ` at ${name}` : ''}: each name has a text, or { "value": a text, "origins": ["https://…"] } or { "value": a text, "sites": ["https://…"] }.`);
   }
-  const out: Record<string, string | NamedSecret> = {};
-  for (const [name, s] of Object.entries(parsed.data)) out[name] = typeof s === 'string' ? s : { value: s.value, ...(s.origins !== undefined ? { origins: s.origins } : {}), ...(s.sites !== undefined ? { sites: s.sites } : {}) };
+  const out: Record<string, FileEntry> = {};
+  for (const [name, s] of Object.entries(parsed.data)) {
+    const where = typeof s === 'string' ? undefined : { ...(s.origins !== undefined ? { origins: s.origins } : {}), ...(s.sites !== undefined ? { sites: s.sites } : {}) };
+    out[name] = typeof s === 'string' ? s : 'store' in s ? { store: s.store, ...where } : { value: s.value, ...where };
+  }
   return out;
+}
+
+/** The value of a secret the file says a secure store keeps, with its sites. Throws `SecretsError` naming the store and the secret. */
+export function fromStore(name: string, e: StoredSecret, env: NodeJS.ProcessEnv): NamedSecret {
+  const store = storeOf(e.store, env);
+  const where = STORE_NAMES[e.store];
+  if (store === undefined) throw new SecretsError(`The secret ${name} is kept in ${where}, which this runner can't reach here. Run it where you set it, or set ${name} again.`);
+  let value: string | undefined;
+  try { value = store.get(name); } catch (err) {
+    throw new SecretsError(err instanceof SecureStoreError ? `${err.message} If it is locked, unlock it and start the runner again.` : `The secret ${name} could not be read from ${where}.`);
+  }
+  if (value === undefined) throw new SecretsError(`The secret ${name} is not in ${where} any more. Set it again: hoike-runner secrets set ${name}`);
+  return { value, ...(e.origins !== undefined ? { origins: e.origins } : {}), ...(e.sites !== undefined ? { sites: e.sites } : {}) };
 }
 
 /**
@@ -104,7 +138,7 @@ export function loadSecrets(env: NodeJS.ProcessEnv, readFile?: (path: string) =>
       if (!(where.ownFolder && (err as NodeJS.ErrnoException).code === 'ENOENT')) throw new SecretsError(`The secrets file ${where.path} could not be read.`);
     }
   }
-  if (text !== undefined) Object.assign(out, parseSecretsFile(text, file!));
+  if (text !== undefined) for (const [name, e] of Object.entries(parseSecretsFile(text, file!))) out[name] = isStored(e) ? fromStore(name, e, env) : e;
   for (const [key, value] of Object.entries(env)) {
     if (!key.startsWith(ENV_PREFIX) || value === undefined || value === '') continue;
     const name = key.slice(ENV_PREFIX.length).toLowerCase();

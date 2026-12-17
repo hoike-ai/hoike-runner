@@ -40,10 +40,8 @@ export function loadSettings(file: string): LoadedSettings {
 export function markSite(file: string, settings: RunnerSettings, url: string, marking: SiteMarking): RunnerSettings {
   const origin = normalOrigin(url);
   if (origin === undefined) throw new Error('that is not a web address');
-  // A test site marked again keeps the permission its owner gave; a live one never has it.
-  const before = settings.sites.filter((s) => normalOrigin(s.origin) === origin);
-  const keeps = marking === 'test' && before.length > 0 && before.every((s) => s.marking === 'test' && s.unattendedWrites === true);
-  const sites = [...settings.sites.filter((s) => normalOrigin(s.origin) !== origin), { origin, marking, ...(keeps ? { unattendedWrites: true } : {}) }];
+  // An old `unattendedWrites` on the entry is dropped: it no longer means anything.
+  const sites = [...settings.sites.filter((s) => normalOrigin(s.origin) !== origin), { origin, marking }];
   const next = runnerSettingsSchema.parse({ ...settings, sites });
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const temp = `${file}.${String(process.pid)}.tmp`;

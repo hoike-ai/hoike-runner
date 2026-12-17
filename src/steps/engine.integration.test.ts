@@ -88,11 +88,9 @@ describe.skipIf(!BIN)('the step engine over a real browser', () => {
     expect(chat.status).toBe('fail');
     expect(chat.reason).toMatch(/not available through raw/);
 
-    // A password field is never typed into.
+    // A password field takes text written in the step (a wrong password for a lockout test): it is in the journey already.
     const pw = await engine.execute({ event: { kind: 'fill', payload: 'hunter3-typed' }, selector: { by: 'label', value: 'Secret' } }, ctx());
-    expect(pw.status).toBe('fail');
-    expect(pw.reason).toMatch(/^sensitive_field:/);
-    expect(JSON.stringify(pw)).not.toContain('hunter3-typed');
+    expect(pw.status, pw.reason).toBe('pass');
   }, 180_000);
 
   it('real Chrome: a step waits for a target that is not there yet, then for it to be enabled, then acts (actionability, opt-in)', async () => {
@@ -120,15 +118,12 @@ describe.skipIf(!BIN)('the step engine over a real browser', () => {
     expect(none.reason).not.toMatch(/waited/);
   }, 180_000);
 
-  it('real Chrome: no way of typing reaches a password field, and the password is stored nowhere', async () => {
+  it('real Chrome: no raw command or key reaches a password field, and the password is stored nowhere; a typed step puts its own text there', async () => {
     const SECRET = 'hunter9-never-kept';
     await engine.execute({ event: { kind: 'navigate', payload: '/login.html' } }, ctx());
     // The live value of the field, which an attribute read would not show.
     const value = async (sel: string): Promise<unknown> => (await driver.evalScript!(`document.querySelector(${JSON.stringify(sel)}).value`)).value;
     const attempts: Array<[string, Parameters<typeof engine.execute>[0]]> = [
-      ['fill by css', { event: { kind: 'fill', payload: SECRET }, selector: { by: 'css', value: '#rc' } }],
-      ['fill by label', { event: { kind: 'fill', payload: SECRET }, selector: { by: 'label', value: 'Account recovery' } }],
-      ['fill by autocomplete', { event: { kind: 'fill', payload: SECRET }, selector: { by: 'css', value: '#ph' } }],
       ['raw fill', { event: { kind: 'raw', payload: ['fill', '#rc', SECRET] } }],
       ['raw find label fill', { event: { kind: 'raw', payload: ['find', 'label', 'Account recovery', 'fill', SECRET] } }],
     ];
@@ -155,6 +150,17 @@ describe.skipIf(!BIN)('the step engine over a real browser', () => {
     // a plain field is typed into as before
     const email = await engine.execute({ event: { kind: 'fill', payload: 'a@b.test' }, selector: { by: 'css', value: '#em' } }, ctx());
     expect(email.status, email.reason).toBe('pass');
+    // a fill or type step puts the text written in it into a password, token or code field, found by css, label or autocomplete
+    for (const [name, step] of [
+      ['fill by css', { event: { kind: 'fill', payload: 'wrong-1' }, selector: { by: 'css', value: '#rc' } }],
+      ['fill by label', { event: { kind: 'fill', payload: 'wrong-2' }, selector: { by: 'label', value: 'Account recovery' } }],
+      ['fill by autocomplete', { event: { kind: 'fill', payload: 'wrong-3' }, selector: { by: 'css', value: '#ph' } }],
+    ] as Array<[string, Parameters<typeof engine.execute>[0]]>) {
+      const o = await engine.execute(step, ctx());
+      expect(o.status, `${name}: ${o.reason ?? ''}`).toBe('pass');
+    }
+    expect(await value('#rc')).toBe('wrong-2');
+    expect(await value('#ph')).toBe('wrong-3');
   }, 240_000);
 
   it('real Chrome: a redirect that lands after a step is caught at the start of the next one, and the third party never acts', async () => {

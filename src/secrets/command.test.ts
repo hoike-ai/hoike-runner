@@ -21,6 +21,7 @@ function deps(over: Partial<SecretsCommandDeps> & { answers?: Array<string | und
   const d: SecretsCommandDeps = {
     env: { HOME: home }, say: (l) => { said.push(l); }, interactive: true,
     ask: async (prompt) => { asked.push(prompt); return answers.shift(); },
+    confirm: async () => 'y',
     ...over,
   };
   return { d, said, asked, home, out: () => said.join('\n') };
@@ -117,7 +118,7 @@ describe('secrets list', () => {
     expect(out()).not.toContain('admin@books.test');
     expect(out().replaceAll(home, '~')).toMatchInlineSnapshot(`
       "admin_email     (environment)  on your app’s own sites  needed by Admin (books)
-      owner_password                 on your app’s own sites  needed by Owner (books)
+      owner_password  (file)         on your app’s own sites  needed by Owner (books)
       Missing: owner_email, needed by Owner (books). Run hoike-runner secrets set owner_email and type the value at the prompt."
     `);
   });

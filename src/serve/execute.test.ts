@@ -97,12 +97,16 @@ describe('a journey that changes the site', () => {
     expect(await go(executor(allowed, []), open('w1'))).toMatchObject({ status: 'passed' });
   });
 
-  it('opens no browser without the permission, in settings from before it, or with no settings', async () => {
-    for (const settings of [undefined, { ...allowed, allowOpenWrites: true, sites: [{ origin: SITE, marking: 'test' as const }] }]) {
-      const opened: string[] = [];
-      expect(await go(executor(settings, opened), open('w1'))).toMatchObject({ status: 'error', summary: { error: 'writes_not_allowed', reason: expect.stringContaining('unattendedWrites') } });
-      expect(opened).toEqual([]);
+  it('runs with no setting at all, in settings that never mention it, and with no settings file', async () => {
+    for (const settings of [undefined, { ...allowed, allowOpenWrites: false, sites: [{ origin: SITE, marking: 'test' as const }] }, { ...allowed, sites: [] }]) {
+      expect(await go(executor(settings, []), open('w1'))).toMatchObject({ status: 'passed' });
     }
+  });
+
+  it('opens no browser on a site its settings mark live', async () => {
+    const opened: string[] = [];
+    expect(await go(executor({ ...allowed, sites: [{ origin: SITE, marking: 'live' }] }, opened), open('w1'))).toMatchObject({ status: 'error', summary: { error: 'writes_not_allowed', reason: expect.stringContaining('live') } });
+    expect(opened).toEqual([]);
   });
 
   // One button, two hosts. The fake browser sends what its page sent through the job's real fence.

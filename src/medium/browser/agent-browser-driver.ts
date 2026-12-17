@@ -211,6 +211,20 @@ export class AgentBrowserDriver implements BrowserDriver {
     }
   }
 
+  async saveState(path: string): Promise<void> {
+    await this.cli.run(['state', 'save', path]);
+  }
+
+  async loadState(path: string): Promise<void> {
+    this.pageMayHaveChanged();
+    await this.cli.run(['state', 'load', path]);
+  }
+
+  async clearCookies(): Promise<void> {
+    this.pageMayHaveChanged();
+    await this.cli.run(['cookies', 'clear']);
+  }
+
   async applyAuth(state: BrowserAuthState): Promise<void> {
     this.pageMayHaveChanged();
     for (const cookie of state.cookies) {

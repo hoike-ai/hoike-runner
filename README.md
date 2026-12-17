@@ -23,19 +23,32 @@ npx -y -p agent-browser@0.27.0 -p https://codeload.github.com/hoike-ai/hoike-run
 
 `setup`:
 
-1. Signs this computer in through your browser: it shows a short code and opens Hoʻike, where you approve it for that product. Nothing secret is pasted or typed.
+1. Signs this computer in: it shows a short code and the address where you enter it (`https://app.hoike.ai/device`), and opens it in this computer's browser if there is one. Approve it in Hoʻike for that product, from any computer or phone: this one needs no browser, so it works over SSH too. Nothing secret is pasted or typed. The same approval covers the runner and Claude Code.
 2. If your app runs on this computer or your network, keeps the runner key Hoʻike gives it in `~/.config/hoike-runner/keys/` (or under `$XDG_CONFIG_HOME`), readable by you only. It is never printed, and it is never in your project.
 3. Registers the runner as a service of yours and starts it, so it keeps going after the terminal closes and comes back after a restart, when you log in. On macOS that is a LaunchAgent (`~/Library/LaunchAgents/ai.hoike.runner.*.plist`); on Linux a systemd user unit (`~/.config/systemd/user/hoike-runner-*.service`). The service file names the key file and never holds the key. Where `systemctl --user` isn't available (or no service can be registered), setup says so and runs it as a background process, which a restart ends. `hoike-runner status` shows whether it runs and whether it is registered, `hoike-runner stop` stops it and unregisters it; its log is in `~/.config/hoike-runner/logs/`. On Linux, to have it start at boot without anyone logging in: `loginctl enable-linger`.
-4. Adds Hoʻike's MCP server to Claude Code for this folder only (`claude mcp add --transport http --scope local hoike https://app.hoike.ai/mcp`), with no token in it: Claude Code asks you to sign in to Hoʻike the first time it uses it. Without Claude Code, it prints that line for later.
+4. Adds Hoʻike's MCP server to Claude Code for this folder only (local scope, in your own Claude Code settings, never in the project), with an access token for that one product as its `Authorization` header. Claude Code then never runs a sign-in of its own, and its tools work on that product. The token is handed to `claude mcp add-json` on its standard input, so it is never printed and never in a process list. It acts as the person who approved, lasts 90 days, and is listed in Hoʻike under Settings, Access tokens as "Claude Code on <this computer's name>", where you can revoke it. When it runs out or is revoked, run setup again. Without Claude Code, setup asks for no token and says to run it with `--agent-only` where Claude Code is.
 5. Starts Claude Code in the folder with a first prompt. With `--no-launch` it doesn't; restart Claude Code in this folder, then say: continue Hoʻike setup.
 
-Running it again is safe: it keeps the key it has (unless the key file can be read by others, or Hoʻike no longer takes it; then it signs in again), leaves a running runner alone, replaces the service if the command it runs has changed, never adds a second one, and doesn't add the server twice.
+**Claude Code on one computer, your app on another.** Run the same command on each, with one flag:
+
+- `--agent-only` on the computer with Claude Code: steps 1, 4 and 5 (no runner, no runner key).
+- `--runner-only` on the computer next to your app: steps 1 to 3 (Claude Code is left alone).
+
+Running it again is safe: it keeps the key it has (unless the key file can be read by others, or Hoʻike no longer takes it; then it signs in again), leaves a running runner alone, replaces the service if the command it runs has changed, and never adds a second one. Claude Code's token is kept while Claude Code still connects with it for the same product; otherwise setup signs in again for a new one, which replaces the old one in Hoʻike.
 
 In another folder, `setup` without `--product` asks you to approve the computer again, and if you pick a product it already has a working key for, it keeps that key: no new one is made. To say which keys it has, it sends Hoʻike their SHA-256 hashes, never the keys.
 
 The service gets `PATH` and the Chrome, settings, certificate and `HOIKE_SECRETS_FILE` paths from the terminal setup ran in, but not `HOIKE_SECRET_<NAME>` values: put test passwords in a secrets file (see below). The service runs the runner from where `npx` put it. If you clear npm's cache, run setup again.
 
 To run `hoike-runner stop` or `status` outside that `npx` line, put `npx -y -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main` before it.
+
+## Uninstall
+
+**Move the runner elsewhere:** `hoike-runner uninstall`. It stops and removes the runner's services, revokes its keys, and deletes its settings, saved sessions, secrets file and secure-store passwords. Claude Code is left as it is, and Hoʻike keeps your product, environments, journeys and results. It ends with the command to run on the other computer.
+
+**Start over, for testing:** `hoike-runner uninstall --everything`, in your project's folder. The same, and it also removes Claude Code's `hoike` entry for that folder, revokes the token setup gave it, and deletes `./.hoike/` (including journeys saved there). Nothing is deleted on Hoʻike's side.
+
+Both list what they will remove and ask first; `--yes` skips the question (needed without a terminal). `--keep-secrets` keeps the secrets file and passwords. If Hoʻike can't be reached, the keys are deleted here and it says where to revoke them.
 
 ## Start the runner yourself, with a key
 
@@ -155,7 +168,9 @@ A settings file that exists but cannot be read is a problem to fix, never "no se
 
 Mount that as `HOIKE_SECRETS_FILE`, or set `HOIKE_SECRET_OWNER_PASSWORD=…`. Names are lower-case letters, digits and `_`. A value shorter than the minimum length is refused, because it could not be kept out of results. Logs carry names only. Nothing secret belongs in an image. A file named by `HOIKE_SECRETS_FILE` must be yours (or root's) and readable by you only (`chmod 600`), or the runner refuses it; `secrets set` refuses to write one in a folder others can change.
 
-On your computer, `hoike-runner secrets set <name>` asks for the value at a prompt that doesn't show it and keeps it in that file. `hoike-runner secrets list` shows each name and where it may be typed, never a value.
+On your computer, `hoike-runner secrets set <name>` asks for the value at a prompt that doesn't show it. It keeps the value in the computer's own secure store where there is one: the macOS Keychain, the Windows Credential Manager or the Linux Secret Service. The file then holds only the name, where the value is kept, and its sites. On a server or in a container with no store, with `HOIKE_SECRETS_FILE`, or with `HOIKE_SECRETS_STORE=file`, the value goes in the file (mode 600), as before. Values already in the file keep working. `hoike-runner secrets list` shows each name, which one holds it and where it may be typed, never a value. `hoike-runner secrets unset <name>` deletes one.
+
+**Sign in once, then reuse the session.** The runner signs in once per role and site, and saves the browser's signed-in cookies and storage beside the secrets (mode 600, in a folder only you can read). Later jobs load it, and the recipe's own "signed in" check must pass before it is trusted. When it doesn't, the runner signs in again, once. Only the cookies of the sites a password may be typed on (your app's own, and those allowed with `--site`) are saved or loaded. A saved session never leaves this computer. It is deleted when one of its secrets is set again or unset, or its role is retired. `hoike-runner secrets clear-sessions` deletes them all.
 
 **Where a value is typed is yours to say, never Hoʻike's.** A secret is typed only:
 
@@ -168,7 +183,7 @@ A sign-in recipe saved in Hoʻike may visit another site, such as your identity 
 hoike-runner secrets set admin_password --site https://login.example-idp.com
 ```
 
-That adds the site and keeps the value (it asks for one only when the name has none yet). A job whose recipe visits a site a secret wasn't allowed on ends before any browser opens, and its error names the exact line to run. Run it only for a site you sign in on.
+It asks you to confirm each new site (`Type the password for admin_password on https://login.example-idp.com? [y/N]`), so it needs a terminal. Then it adds the site and keeps the value (it asks for one only when the name has none yet). A job whose recipe visits a site a secret wasn't allowed on ends before any browser opens, and its error names the site. Check it with whoever set up sign-in, and allow it only if you sign in there.
 
 ## Development
 

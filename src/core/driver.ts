@@ -272,10 +272,23 @@ export interface BrowserDriver {
   /** A fill or type whose payload is `{{secret.name}}` types that secret (`src/secrets/named-secrets.ts`). Absent: such a step is refused. Every driver wrapper must forward it. */
   typesNamedSecrets?: true;
   /**
+   * Optional capability: the name of this runner's saved secret whose value is exactly `text`, or undefined. Asked on this computer only, so a literal typed into a password
+   * field is never one of them; the answer is a name, never a value. Every driver wrapper must forward it.
+   */
+  savedSecretNamed?(text: string): string | undefined;
+  /**
    * Optional capability: `dispatch` for a fill or type whose payload is a secret's value. It is kept out of the command log and out of the process list. Only the named-secrets wall calls
    * it, on the browser itself, so a wrapper does NOT forward it.
    */
   typePrivately?(event: EngineEvent): Promise<void>;
+  /**
+   * Optional capability (PW1): the browser's cookies and local storage written to `path` (a whole path), in Playwright's `storageState` shape, and read back into this browser.
+   * Only session reuse calls them, on the browser itself, so a wrapper does NOT forward them: no step can reach them.
+   */
+  saveState?(path: string): Promise<void>;
+  loadState?(path: string): Promise<void>;
+  /** Optional capability (PW1): every cookie this browser holds is dropped. Session reuse only, on the browser itself; a wrapper does NOT forward it. */
+  clearCookies?(): Promise<void>;
   /**
    * Optional capability: a viewport screenshot of the current page. Evidence only;
    * callers treat a missing method or a failure as "no screenshot", never as a verdict.

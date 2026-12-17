@@ -126,3 +126,24 @@ export function allProducts(dir: string): Array<{ place: Place; record: ProductR
   }
   return out;
 }
+
+/**
+ * Which product the access token setup gave Claude Code is for, by Hoʻike and folder (Claude Code keeps one Hoʻike entry for each folder):
+ * `<config>/hoike-runner/agents.json`. The token itself is in Claude Code's settings only.
+ */
+export function agentProductOf(dir: string, hoike: URL, folder: string): string | undefined {
+  try {
+    const all = JSON.parse(readFileSync(join(dir, 'agents.json'), 'utf8')) as Record<string, unknown>;
+    const p = all[`${hoike.origin} ${folder}`];
+    return typeof p === 'string' ? p : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function setAgentProduct(dir: string, hoike: URL, folder: string, product: string): void {
+  let all: Record<string, unknown> = {};
+  try { all = JSON.parse(readFileSync(join(dir, 'agents.json'), 'utf8')) as Record<string, unknown>; } catch { /* none yet */ }
+  ownFolder(dir);
+  writePrivateFile(join(dir, 'agents.json'), `${JSON.stringify({ ...all, [`${hoike.origin} ${folder}`]: product }, null, 2)}\n`);
+}

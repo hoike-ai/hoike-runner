@@ -33,10 +33,7 @@ export type RunnerKeyType = (typeof RUNNER_KEY_TYPES)[number];
 export const CONTRACT_WRITE_MODES = ['none', 'scoped', 'open'] as const;
 export type ContractWriteMode = (typeof CONTRACT_WRITE_MODES)[number];
 
-/** The setting that lets Hoʻike's jobs write to a site with nobody watching. Off by default, and one site at a time. */
-export const UNATTENDED_SETTING = 'unattendedWrites';
-
-/** The write mode a job may ask for. `open` is for a journey only (`jobSchema`), and only the runner's own settings can allow it (`writeModeVerdict`). */
+/** The write mode a job may ask for. `open` is for a journey only (`jobSchema`), on a customer's runner, and never on a site its settings mark live (`writeModeVerdict`). */
 export const jobWriteModeSchema = z.enum(CONTRACT_WRITE_MODES);
 
 // ---------------------------------------------------------------- the rules about requests
@@ -201,8 +198,8 @@ export type SiteMarking = (typeof SITE_MARKINGS)[number];
 /** What the person who runs a runner has decided, kept in the runner's own settings. Hoʻike never sends or changes it. */
 export const runnerSettingsSchema = z.object({
   /**
-   * The answer given for each site: a test site, or a live one (look only). `unattendedWrites`: journeys sent by Hoʻike may change data on this test site with nobody
-   * watching. Absent, as in every file from before it, is no.
+   * The answer given for each site: a test site, or a live one (look only). `unattendedWrites` is read so that files which have it still load, and means nothing now:
+   * a journey from Hoʻike may change data on any site that is not marked live.
    */
   sites: z.array(z.object({ origin: originSchema, marking: z.enum(SITE_MARKINGS), unattendedWrites: z.boolean().optional() }).strict()).max(500)
     .refine((s) => new Set(s.map((x) => x.origin)).size === s.length, { message: 'a site is listed twice' }),
@@ -264,37 +261,28 @@ export function directUseVerdict(url: string, settings: RunnerSettings): DirectU
 
 export type WriteModeVerdict = { ok: true } | { ok: false; why: string };
 
-function unattendedVerdict(origins: readonly string[], settings: RunnerSettings): WriteModeVerdict {
+/** A journey from Hoʻike that changes data: refused only where the runner's settings mark a host live. No other setting is needed. */
+function jobWriteVerdict(origins: readonly string[], settings: RunnerSettings): WriteModeVerdict {
   if (origins.length === 0) return { ok: false, why: 'This job names no site, so the runner can’t tell whether it may change one.' };
   for (const o of origins) {
     const live = liveOnSameHost(o, settings);
     if (live !== undefined) return { ok: false, why: `${live} is marked as a live site in the runner's settings, so the runner changes nothing on that host.` };
   }
-  for (const o of origins) {
-    const at = normalOrigin(o);
-    const entries = settings.sites.filter((s) => at !== undefined && normalOrigin(s.origin) === at);
-    if (entries.length === 0 || entries.some((s) => s.marking !== 'test')) {
-      return { ok: false, why: `${at ?? o} is not marked as a test site in the runner's settings. To let journeys from Hoʻike change it, add it under "sites" with "marking": "test" and "${UNATTENDED_SETTING}": true, then start the runner again.` };
-    }
-    if (entries.some((s) => s.unattendedWrites !== true)) {
-      return { ok: false, why: `The runner's settings do not let journeys from Hoʻike change ${at!}. To allow it, set "${UNATTENDED_SETTING}": true on that site's entry, then start the runner again.` };
-    }
-  }
   return { ok: true };
 }
 
 /**
- * May this write mode be used? `from` is who asks: a job from Hoʻike, or Claude using the runner directly. `open` needs all of: a customer's runner, origins that are each
- * marked a test site, and permission in the runner's settings: `allowOpenWrites` for direct use, and `unattendedWrites` on each site for a job, where no host of the job may
- * be marked live anywhere. `origins` are all the job would open.
+ * May this write mode be used? `from` is who asks: a job from Hoʻike, or Claude using the runner directly. `open` needs a customer's runner and no origin marked live. A job
+ * needs nothing more, and no host of it may be marked live anywhere. Direct use also needs each origin marked a test site and `allowOpenWrites`. `origins` are all the job
+ * would open.
  */
 export function writeModeVerdict(mode: ContractWriteMode, at: { from: 'job' | 'direct'; keyType: RunnerKeyType; origins: readonly string[]; settings: RunnerSettings }): WriteModeVerdict {
   if (mode === 'none') return { ok: true };
-  if (at.keyType === 'hosted') return { ok: false, why: 'Hoʻike\'s own runner only reads.' };
+  if (at.keyType === 'hosted') return { ok: false, why: 'Hoʻike\'s own runner changes data only on a site whose domain is verified, and domain verification isn’t available yet. Use your own runner.' };
   const live = at.origins.find((o) => siteMarking(o, at.settings) === 'live');
   if (live !== undefined) return { ok: false, why: `${live} is marked as a live site, so the runner only looks at it.` };
   if (mode === 'scoped') return at.from === 'job' ? { ok: true } : { ok: false, why: 'Scoped writes need Hoʻike, which keeps the list of what to clean up.' };
-  if (at.from === 'job') return unattendedVerdict(at.origins, at.settings);
+  if (at.from === 'job') return jobWriteVerdict(at.origins, at.settings);
   const unmarked = at.origins.find((o) => siteMarking(o, at.settings) !== 'test');
   if (at.origins.length === 0 || unmarked !== undefined) return { ok: false, why: `${unmarked ?? 'This site'} is not marked as a test site in the runner's settings.` };
   return at.settings.allowOpenWrites ? { ok: true } : { ok: false, why: 'The runner\'s settings do not allow open writes.' };

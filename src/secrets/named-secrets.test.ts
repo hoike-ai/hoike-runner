@@ -90,11 +90,14 @@ describe('the wall around the browser', () => {
     expect(JSON.stringify(o)).toContain('Signed in with [redacted]');
   });
 
-  it('a password field still takes no other text, and a browser without named secrets takes no name', async () => {
+  it('a password field takes text written in the step but never a saved value, and a browser without named secrets takes no name', async () => {
     const { driver, inner, sent } = wrapped();
-    expect(await engine().execute({ ...fill, event: { kind: 'fill', payload: 'hunter2' } }, stepCtx(driver))).toMatchObject({ status: 'fail', reason: expect.stringContaining('sensitive_field') });
+    const saved = await engine().execute({ ...fill, event: { kind: 'fill', payload: PASSWORD } }, stepCtx(driver));
+    expect(saved).toMatchObject({ status: 'fail', reason: expect.stringContaining('sensitive_field: that text is one of your saved secrets; use {{secret.owner_password}}') });
     expect(await engine().execute(fill, stepCtx(inner))).toMatchObject({ status: 'fail', reason: expect.stringContaining('no named secrets are available here') });
     expect(sent).toEqual([]);
+    expect(await engine().execute({ ...fill, event: { kind: 'fill', payload: 'hunter2' } }, stepCtx(driver))).toMatchObject({ status: 'pass' });
+    expect(sent.map((e) => e.payload)).toEqual(['hunter2']);
   });
 
   it('types it only on its own sites, and says which name is missing', async () => {

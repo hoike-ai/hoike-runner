@@ -16,11 +16,18 @@ import type { LookupAll } from '../net/public-address.js';
 import { deviceClassOf } from '../review/contracts/device.js';
 import { withOriginGuard } from '../screens/origin-guard.js';
 import { withNamedSecrets } from '../secrets/named-secrets.js';
+import { recipeHashOf, stateForSites, type SavedSessions, type SessionKey } from '../secrets/saved-sessions.js';
 import { withoutSecrets, type SecretStore } from '../secrets/store.js';
+import { originOf } from '../contract/parts.js';
+import { secretsFoundIn } from '../contract/safety.js';
+import { secretsNamed } from '../contract/sign-in.js';
+import { readFileSync } from 'node:fs';
+import { writePrivateFile } from '../setup/files.js';
 import type { StepEngine } from '../steps/types.js';
 import { startNetworkFence, type NetworkFence } from './network-fence.js';
 import { withScriptFence } from './script-fence.js';
-import { SignInFailed, newSignInKey, signInWithRecipe } from './sign-in.js';
+import { withoutSecretEntries } from './redact.js';
+import { SignInFailed, newSignInKey, signInSites, signInWithRecipe, signedInAlready } from './sign-in.js';
 
 // The browser of one job, a live session or any other, opened in the order Hoʻike's own browsers are: started with its init script on a blank page, the device, the sign-in,
 // the blocked routes, the request guard, then a check that all of it is really there. A browser that cannot be held to its rules is not handed out.
@@ -41,6 +48,13 @@ export interface OpenBrowserDeps {
    * of its own is typed only on the target's allowed origins, whatever the recipe says.
    */
   secretsFromHoike?: boolean | undefined;
+  /**
+   * A customer's runner: the signed-in sessions it keeps (PW1). A job that signs in loads the saved one for its product, role and site, checks it with the recipe's `doneWhen`, and
+   * signs in again only when that fails; a sign-in that worked is saved. Absent (Hoʻike's own runner, a live session): it signs in every time.
+   */
+  savedSessions?: SavedSessions | undefined;
+  /** How long a reused session has to show it is signed in. A seam for tests. */
+  reuseCheckMs?: number | undefined;
   /** Runs a sign-in recipe. Default: a new one. */
   engine?: StepEngine | undefined;
   /** In a container: how it reaches the apps of the computer it runs on (`net/host-forwarder.ts`). */
@@ -63,6 +77,53 @@ export interface SessionBrowser {
   kill(): Promise<BrowserEnding>;
   /** The browser went away and nobody here closed it. */
   lost(): boolean;
+}
+
+/**
+ * Saving and loading this job's signed-in session (PW1), on the browser itself. Undefined when there is nothing to do it with. Only the sites a password may be typed on are kept
+ * and loaded (`signInSites`); a state with a secret's value anywhere in it is never kept. A failure to save or load costs a sign-in, never the job.
+ */
+function sessionReuse(job: Job, raw: BrowserDriver, sessions: SavedSessions | undefined, secrets: SecretStore): { restore(): Promise<boolean>; forget(): Promise<void>; keep(): Promise<void> } | undefined {
+  const { signIn, target } = job;
+  if (sessions === undefined || signIn.how !== 'recipe' || raw.saveState === undefined || raw.loadState === undefined) return undefined;
+  const site = originOf(target.baseUrl);
+  if (site === undefined) return undefined;
+  const key: SessionKey = { product: target.product.id, role: signIn.role, site };
+  const recipe = recipeHashOf(signIn);
+  const sites = signInSites(job, secrets);
+  return {
+    async restore() {
+      const state = sessions.read(key, recipe, sites);
+      if (state === undefined) return false;
+      try {
+        await sessions.withScratch(async (path) => {
+          writePrivateFile(path, JSON.stringify(state));
+          await raw.loadState!(path);
+        });
+        return true;
+      } catch {
+        sessions.drop(key);
+        return false;
+      }
+    },
+    async forget() {
+      sessions.drop(key);
+      await raw.clearCookies?.().catch(() => undefined);
+    },
+    async keep() {
+      try {
+        await sessions.withScratch(async (path) => {
+          await raw.saveState!(path);
+          // An app that keeps a value in a cookie or in storage: that entry is never kept (`withoutSecretEntries`), and what is left is checked once more.
+          const state = withoutSecretEntries(stateForSites(JSON.parse(readFileSync(path, 'utf8')) as unknown, sites), secrets.values());
+          if (secretsFoundIn(state, secrets.values()).length > 0 || (state.cookies.length === 0 && state.origins.length === 0)) { sessions.drop(key); return; }
+          sessions.write(key, { recipe, names: secretsNamed(signIn) }, state);
+        });
+      } catch {
+        sessions.drop(key);
+      }
+    },
+  };
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -138,7 +199,15 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
       if (browser.device !== 'Desktop') throw new Error('this browser cannot emulate a device');
     } else await d.setDevice(browser.device);
     if (signInKey !== undefined) {
-      await signInWithRecipe(job, { driver: d, key: signInKey, productionHosts, engine: deps.engine, signal: deps.signal, writesOnce: deps.signInWritesOnce });
+      const reuse = deps.signInWritesOnce !== true && deps.secretsFromHoike !== true ? sessionReuse(job, raw, deps.savedSessions, deps.secrets!) : undefined;
+      // A saved session is trusted only once the recipe's own check says it is signed in. Otherwise it is dropped, and the sign-in runs once, as with none.
+      let reused = false;
+      if (reuse !== undefined && await reuse.restore()) {
+        reused = await signedInAlready(job, { driver: d, productionHosts, engine: deps.engine, signal: deps.signal, doneMs: deps.reuseCheckMs });
+        if (!reused) await reuse.forget();
+      }
+      const fresh = !reused;
+      if (fresh) await signInWithRecipe(job, { driver: d, key: signInKey, productionHosts, engine: deps.engine, signal: deps.signal, writesOnce: deps.signInWritesOnce, signedIn: reuse?.keep });
       here = allowedOrigins;
       if (deps.signInWritesOnce === true) typingOpen = false;
     }

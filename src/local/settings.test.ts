@@ -4,40 +4,29 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadSettings, markSite } from './settings.js';
 
-// The permission lives in the runner's own settings file, per site, and is off unless its owner wrote it there.
+// `unattendedWrites` once let journeys from Hoʻike change a site. It means nothing now, but a file that has it must still load.
 
-describe('unattendedWrites in the settings file', () => {
+describe('unattendedWrites in an old settings file', () => {
   let dir = '';
   let file = '';
-  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'ow1-')); file = join(dir, 'settings.json'); });
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'settings-')); file = join(dir, 'settings.json'); });
   afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
   const SITE = 'http://localhost:3000';
   const write = (site: object): void => { writeFileSync(file, JSON.stringify({ sites: [{ origin: SITE, marking: 'test', ...site }], allowOpenWrites: true, productionHosts: [] })); };
 
-  it('a file from before it loads, and means no', () => {
-    write({});
-    const { settings, problem } = loadSettings(file);
-    expect(problem).toBeUndefined();
-    expect(settings.sites).toHaveLength(1);
-    expect(settings.sites[0]!.unattendedWrites).not.toBe(true);
+  it('a file with it, or without it, loads with no problem', () => {
+    for (const site of [{}, { unattendedWrites: true }, { unattendedWrites: false }]) {
+      write(site);
+      const { settings, problem } = loadSettings(file);
+      expect(problem).toBeUndefined();
+      expect(settings.sites).toHaveLength(1);
+    }
   });
 
-  it('only `true` is yes: another value is a problem to fix, and nothing is allowed', () => {
+  it('marking a site again drops the old key', () => {
     write({ unattendedWrites: true });
-    expect(loadSettings(file).settings.sites[0]).toMatchObject({ unattendedWrites: true });
-    write({ unattendedWrites: 'yes' });
-    expect(loadSettings(file)).toMatchObject({ problem: expect.stringContaining('not valid'), settings: { sites: [] } });
-  });
-
-  it('marking a site never gives it; marking it live takes it away for good', () => {
-    write({ unattendedWrites: true });
-    let s = markSite(file, loadSettings(file).settings, SITE, 'test');
-    expect(s.sites[0]).toMatchObject({ unattendedWrites: true });
-    s = markSite(file, s, 'http://localhost:4000', 'test');
-    expect(s.sites.find((x) => x.origin === 'http://localhost:4000')!.unattendedWrites).not.toBe(true);
-    s = markSite(file, s, SITE, 'live');
-    s = markSite(file, s, SITE, 'test');
-    expect(s.sites.find((x) => x.origin === SITE)!.unattendedWrites).not.toBe(true);
+    const s = markSite(file, loadSettings(file).settings, SITE, 'test');
+    expect(s.sites[0]).toEqual({ origin: SITE, marking: 'test' });
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(JSON.parse(JSON.stringify(s)));
   });
 });

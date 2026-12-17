@@ -101,6 +101,16 @@ export const SECRET_REF = /^\{\{secret\.([a-z][a-z0-9_]{0,59})\}\}$/;
 export const secretNameIn = (event: { kind: string; payload?: unknown }): string | undefined =>
   ((event.kind === 'fill' || event.kind === 'type') && typeof event.payload === 'string' ? SECRET_REF.exec(event.payload)?.[1] : undefined);
 
+/** The secret names these steps type, once each, in the order they first appear. Names only: a value is never in a step. */
+export function secretNamesOf(steps: readonly { event: { kind: string; payload?: unknown } }[]): string[] {
+  const names: string[] = [];
+  for (const s of steps) {
+    const name = secretNameIn(s.event);
+    if (name !== undefined && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
 /** A string that may hold template tokens, and only valid ones. */
 export const templatedString = (max = 500, min = 0) =>
   z.string().min(min).max(max).refine((t) => !hasUnknownTemplateToken(t), { message: `unknown template token: ${TEMPLATE_NAMES_LINE}` });

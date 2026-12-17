@@ -3,6 +3,7 @@ import { PublicAddressError, assertPublicHttpUrl, type LookupAll } from '../net/
 import { jobSchema, type Job } from './job.js';
 import { REFUSAL_CODES, bytesOf, originOf, type Refusal, type RefusalCode } from './parts.js';
 import { jobEventSchema, type JobEvent } from './result.js';
+import { HOSTED_STEP_SECRETS } from '../secrets/step-secrets.js';
 import { DEFAULT_RUNNER_SETTINGS, onHost, writeModeVerdict, type RunnerKeyType, type RunnerSettings } from './safety.js';
 import { sessionAnswerSchema, sessionCommandSchema, type SessionAnswer, type SessionCommand } from './session.js';
 import { RUNNER_LIMITS } from './transport.js';
@@ -47,8 +48,7 @@ export interface AcceptContext {
   /** The runner's own settings, on the runner's side: a site its owner marked as live is only looked at. */
   settings?: RunnerSettings;
   /**
-   * Only Hoʻike's side sets this: it can't see the runner's settings, so which sites may be changed is left to the runner, which asks again. Without it, a job that writes
-   * and no settings is refused.
+   * Only Hoʻike's side sets this: it can't see the runner's settings, so whether a site is marked live is left to the runner, which asks again.
    */
   sitesCheckedByRunner?: true;
   /** A seam for tests. */
@@ -68,10 +68,10 @@ export async function acceptJob(raw: unknown, ctx: AcceptContext): Promise<Accep
   const settings = ctx.settings ?? DEFAULT_RUNNER_SETTINGS;
 
   const { environment, productionHosts } = job.target;
-  if (environment.kind !== 'tested') return refused('env_not_staging', `only the tested environment: '${environment.name}' is ${environment.kind}`);
+  if (environment.kind !== 'tested') return refused('env_not_staging', `Hoʻike runs only against this product's test environment. '${environment.name}' is ${environment.kind}, not the test environment.`);
   const addresses = addressesOf(job);
   const production = addresses.find((u) => onHost(u, [...productionHosts, ...settings.productionHosts]));
-  if (production !== undefined) return refused('env_not_staging', `only the tested environment: ${new URL(production).hostname} is a production host`);
+  if (production !== undefined) return refused('env_not_staging', `Hoʻike runs only against this product's test environment, ${environment.name}. ${new URL(production).hostname} is a production host, so it cannot be driven.`);
 
   const { writes, rules } = job.safety;
   const leftToRunner = writes === 'open' && ctx.keyType === 'customer' && ctx.sitesCheckedByRunner === true;
@@ -81,8 +81,8 @@ export async function acceptJob(raw: unknown, ctx: AcceptContext): Promise<Accep
   if (ctx.keyType === 'hosted') {
     // An exception to "no writes" is a way to write. The hosted runner takes none.
     if (!rules.everyPath || rules.ignoredPaths.length > 0 || rules.readPaths.length > 0) return refused('writes_not_allowed', 'Hoʻike\'s own runner refuses every write on every path, and this job makes an exception.');
-    // Its values are for the sign-in alone: a step of the journey that typed one would put it in a picture.
-    if ((job.kind === 'journey' || job.kind === 'sweep') && JSON.stringify(job.work.steps).includes('{{secret.')) return refused('invalid', 'Hoʻike\'s own runner types a test sign-in only to sign in. A step of the journey itself may not name a secret, because the picture of that page would show it.');
+    // Its values are for the sign-in alone: a step of the journey that typed one would put it in a picture. The customer's own runner types them in steps.
+    if ((job.kind === 'journey' || job.kind === 'sweep') && ((job.work.secrets ?? []).length > 0 || JSON.stringify(job.work.steps).includes('{{secret.'))) return refused('invalid', `${HOSTED_STEP_SECRETS}.`);
     for (const url of addresses) {
       try {
         // On the hosted runner itself (`ctx.deferWithoutDns`), behind the egress proxy, which resolves names and refuses private addresses on every

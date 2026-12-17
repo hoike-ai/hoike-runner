@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertRawAllowed, AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, ALLOWED_VERBS, DENIED_FLAGS, VIEWPORT_PROBE, scrubbedEnv, type ExecFn } from './cli.js';
+import { assertAllowedArgs, assertRawAllowed, AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, ALLOWED_VERBS, DENIED_FLAGS, VIEWPORT_PROBE, scrubbedEnv, type ExecFn } from './cli.js';
 
 const okExec = (payload: unknown): ExecFn =>
   async () => ({ stdout: JSON.stringify({ success: true, data: payload, error: null }), exitCode: 0 });
@@ -213,5 +213,16 @@ describe('raw policy', () => {
     await expect(raw.run(['chat', 'hi'])).rejects.toBeInstanceOf(AgentBrowserRefusedError);
     expect(calls).toHaveLength(2);
     await expect(new AgentBrowserCli({ session: 's', exec, allowEval: false }).run(['keyboard', 'type', 'x'])).rejects.toBeInstanceOf(AgentBrowserRefusedError);
+  });
+});
+
+describe('saved sessions (PW1)', () => {
+  it('the driver may save and load a state at a whole path, and nothing else of `state`; `raw` may not touch it at all', () => {
+    expect(() => assertAllowedArgs(['state', 'save', '/home/u/.config/hoike-runner/sessions/.a.state'], { allowEval: false })).not.toThrow();
+    expect(() => assertAllowedArgs(['state', 'load', '/home/u/.config/hoike-runner/sessions/.a.state'], { allowEval: false })).not.toThrow();
+    for (const args of [['state', 'list'], ['state', 'clear', '--all'], ['state', 'save', 'relative.json'], ['state', 'load', '/a', '--extra'], ['state', 'show', '/a']]) {
+      expect(() => assertAllowedArgs(args, { allowEval: false }), args.join(' ')).toThrow(AgentBrowserRefusedError);
+    }
+    expect(() => assertRawAllowed(['state', 'save', '/tmp/x.json'])).toThrow(AgentBrowserRefusedError);
   });
 });

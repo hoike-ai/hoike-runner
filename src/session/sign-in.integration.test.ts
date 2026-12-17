@@ -11,6 +11,7 @@ import { readOnlyRules, secretForms } from '../contract/safety.js';
 import { createLocalServer } from '../local/server.js';
 import { createAgentBrowserDriver } from '../medium/browser/agent-browser-driver.js';
 import { AB_BIN, closeBrowser, privateAgentBrowserEnv } from '../medium/browser/real-chrome.testkit.js';
+import { savedSessionsIn } from '../secrets/saved-sessions.js';
 import { secretStoreOf } from '../secrets/store.js';
 import { makeExecutor } from '../serve/execute.js';
 import type { SessionDriverFactory } from './browser.js';
@@ -110,6 +111,38 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
     expect(leaked(JSON.stringify(events))).toEqual([]);
     expect(JSON.stringify(events)).toContain('[redacted]');
   }, 120_000);
+
+  it('a second job reuses the first one’s session: one sign-in, and the saved file holds no password (PW1)', async () => {
+    const sessions = savedSessionsIn(join(dir, 'sessions'));
+    const job = (id: string) => ({
+      contract: CONTRACT_VERSION, jobId: id, leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 100,
+      target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${app.origin}/`, baseUrls: { web: `${app.origin}/` }, allowedOrigins: [app.origin], productionHosts: [] },
+      signIn: { how: 'recipe', role: 'owner', steps, doneWhen, origins: [] }, safety: { writes: 'none', rules: readOnlyRules([app.origin]) }, browser: { device: 'Desktop' },
+      work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [
+        { id: 's1', event: { kind: 'navigate', payload: '/?again=1' }, checks: [{ kind: 'text', contains: 'Your password is' }] },
+      ] },
+    } as unknown as Job);
+    const execute = makeExecutor({ keyType: 'customer', version: '1', env, createDriver, savedSessions: sessions, secrets: secretStoreOf({ owner_email: EMAIL, owner_password: PASSWORD }) });
+    const before = app.tried.length;
+    const events: JobEvent[] = [];
+    for (const id of ['job_r1', 'job_r2']) await execute(job(id), { signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); } } as never);
+    expect(events.filter((e) => e.type === 'finished').map((e) => (e as { status: string }).status), JSON.stringify(events.filter((e) => e.type === 'finished'))).toEqual(['passed', 'passed']);
+    expect(app.tried.length - before).toBe(1);
+    const saved = files(join(dir, 'sessions'));
+    expect(saved).toHaveLength(1);
+    expect(statSync(saved[0]!).mode & 0o777).toBe(0o600);
+    expect(readFileSync(saved[0]!, 'utf8')).toContain('"sid"');
+    expect(leaked(readFileSync(saved[0]!, 'utf8'))).toEqual([]);
+    expect(leaked(JSON.stringify(events))).toEqual([]);
+    // The app forgets nothing, but the browser's cookie is gone: the reused session fails its check, and the runner signs in once more.
+    const f = saved[0]!;
+    const text = JSON.parse(readFileSync(f, 'utf8')) as { state: { cookies: Array<{ value: string }> } };
+    for (const c of text.state.cookies) c.value = 'expired';
+    writeFileSync(f, JSON.stringify(text), { mode: 0o600 });
+    await execute(job('job_r3'), { signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); } } as never);
+    expect((events.at(-1) as { status: string }).status).toBe('passed');
+    expect(app.tried.length - before).toBe(2);
+  }, 180_000);
 
   it('Claude signs in by name, saves, replays with a report, and writes only when allowed; the password is in no answer and no file', async () => {
     const settingsFile = join(dir, 'settings.json');

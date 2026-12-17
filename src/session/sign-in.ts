@@ -31,7 +31,8 @@ export class SignInFailed extends Error {
 /**
  * Why this runner cannot sign in as the job asks, said before any browser opens, or undefined. A customer's runner holds its own secrets; Hoʻike's own is given them with the job.
  * On a customer's runner a recipe that visits a site besides the target's needs each secret it names to be allowed there on this computer: the recipe is Hoʻike's, and where a value
- * is typed is the customer's to say. The answer then is the exact line that allows it. Hoʻike's own runner types only what an Admin approved in person.
+ * is typed is the customer's to say. The answer names the site by its host only, and the line that allows it has a placeholder:
+ * anyone who can save a recipe chooses the site, so nothing here is ready to paste. Hoʻike's own runner types only what an Admin approved in person.
  */
 export function cannotSignIn(job: { signIn: SignIn; target: Pick<Job['target'], 'allowedOrigins'> }, keyType: RunnerKeyType, secrets: SecretStore | undefined): string | undefined {
   const { signIn } = job;
@@ -51,8 +52,8 @@ export function cannotSignIn(job: { signIn: SignIn; target: Pick<Job['target'], 
     if (own.includes(origin)) continue;
     const not = secretsNamed(signIn).filter((n) => !mayType(n, origin));
     if (not.length === 0) continue;
-    return `this runner may not type ${not.join(' or ')} on ${origin}, a site the sign-in recipe from Hoʻike visits. If that site is yours to sign in on, allow it on this computer: `
-      + not.map((n) => `hoike-runner secrets set ${n} --site ${origin}`).join(' and ');
+    return `this runner may not type ${not.join(' or ')} on ${new URL(origin).host}, a site the sign-in recipe from Hoʻike visits. Check that site with whoever set up sign-in. `
+      + `Only if it is where you sign in, allow it on this computer: ${not.map((n) => `hoike-runner secrets set ${n} --site <the sign-in site>`).join(' and ')}`;
   }
   return undefined;
 }
@@ -79,6 +80,66 @@ export interface SignInDeps {
   writesOnce?: boolean | undefined;
   /** A seam for tests. */
   doneMs?: number | undefined;
+  /** Called once the sign-in shows that it worked, while the browser is still on the page it landed on: where a customer's runner saves the session (PW1). */
+  signedIn?: (() => Promise<void>) | undefined;
+}
+
+/**
+ * The sites a customer's runner signs in on for this job, and the only ones whose cookies and storage it keeps and loads again (PW1): the app's own, and each site of the recipe
+ * where every secret it names may be typed (`secrets set --site`).
+ */
+export function signInSites(job: { signIn: SignIn; target: Pick<Job['target'], 'allowedOrigins'> }, secrets: SecretStore): string[] {
+  const own = job.target.allowedOrigins;
+  if (job.signIn.how !== 'recipe') return [...own];
+  const names = secretsNamed(job.signIn);
+  const mayType = (origin: string): boolean => names.every((n) => {
+    const s = secrets.get(n);
+    return s !== undefined && (s.origins ?? [...own, ...(s.sites ?? [])]).includes(origin);
+  });
+  return [...new Set([...own, ...job.signIn.origins.filter(mayType)])];
+}
+
+/** How long a reused session has to show that it is signed in. */
+const REUSE_MS = 6_000;
+
+/**
+ * Whether the browser, with a saved session loaded, is signed in already (PW1): it opens the app's address and asks the recipe's own `doneWhen`, on the app's own sites. It only
+ * looks: nothing is typed and nothing is let through, so the page can't write. It leaves the browser as a sign-in does, on a blank page with every other tab closed.
+ */
+export async function signedInAlready(job: Pick<Job, 'target' | 'signIn' | 'safety'>, deps: Pick<SignInDeps, 'driver' | 'productionHosts' | 'engine' | 'signal' | 'doneMs'>): Promise<boolean> {
+  if (job.signIn.how !== 'recipe') return false;
+  const recipe = job.signIn;
+  const { target, safety: { rules } } = job;
+  const engine = deps.engine ?? createStepEngine();
+  const raw = deps.driver;
+  const refuse = (url: string): string | undefined => {
+    const v = addressVerdict(url, { allowedOrigins: target.allowedOrigins, productionHosts: deps.productionHosts }, rules);
+    return v.ok || v.rule === 'stay_on_allowed_origins' ? undefined : v.why;
+  };
+  const driver = withOriginGuard(withSemanticSig(withSettleOnNavigate(raw), { role: recipe.role }), [...target.allowedOrigins], target.baseUrl, refuse, {});
+  const context: StepContext = {
+    driver, baseUrl: target.baseUrl, allowedOrigins: [...target.allowedOrigins], templates: { fixture: {}, gen: { tag: 'signin', now: () => new Date() } }, writes: 'none', capture: 'light',
+    ranSteps: new Set(), deadline: Date.now() + REUSE_MS, ...(deps.signal !== undefined ? { signal: deps.signal } : {}), guards: { 'no-change': 'off', 'console-error': 'off', 'failed-request': 'off' },
+  };
+  let ok = false;
+  try {
+    await driver.open(target.baseUrl);
+    const end = Date.now() + (deps.doneMs ?? REUSE_MS);
+    for (;;) {
+      const { state } = await engine.observe(context);
+      const { done } = evaluateStory({ narrative: 'Signed in', doneWhen: recipe.doneWhen }, state, { ranSteps: new Set() });
+      if (done && target.allowedOrigins.includes(originOf(state.url) ?? '')) { ok = true; break; }
+      if (Date.now() >= end || deps.signal?.aborted === true) break;
+      await abortableSleep(POLL_MS, deps.signal);
+    }
+  } catch {
+    ok = false;
+  }
+  const tabs = await raw.tabs?.().catch(() => []) ?? [];
+  for (const t of tabs) if (!t.active) await raw.closeTab?.(t.id).catch(() => undefined);
+  await raw.open('about:blank');
+  raw.takeCommandLog?.();
+  return ok;
 }
 
 export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'safety'>, deps: SignInDeps): Promise<void> {
@@ -162,6 +223,7 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
     const home = target.allowedOrigins.includes(originOf(state.url) ?? '');
     if (done && home) {
       if (once) await holdToReads();
+      await deps.signedIn?.().catch(() => undefined);
       break;
     }
     missing = done ? `the browser is still on ${originOf(state.url) ?? 'another site'}` : unmet.join('; ');

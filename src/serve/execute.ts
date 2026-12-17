@@ -7,11 +7,13 @@ import { CONTRACT_VERSION } from '../contract/version.js';
 import type { RowStore } from '../core/oracle.js';
 import { runJob } from '../job/run.js';
 import type { HostAccess } from '../net/host-forwarder.js';
+import type { SavedSessions } from '../secrets/saved-sessions.js';
 import type { SecretStore } from '../secrets/store.js';
 import { Unreachable, openSessionBrowser, type SessionBrowser, type SessionDriverFactory } from '../session/browser.js';
 import { redactSecrets } from '../session/redact.js';
 import { SessionService, type SessionEnd } from '../session/service.js';
 import { SignInFailed, cannotSignIn } from '../session/sign-in.js';
+import { cannotTypeStepSecrets, secretNamesOf } from '../secrets/step-secrets.js';
 import type { JobExecutor, JobRun } from './serve.js';
 import { serveSession, sessionEnds } from './session.js';
 
@@ -33,6 +35,10 @@ export interface ExecutorDeps {
   settings?: RunnerSettings;
   /** The secrets a sign-in recipe or a step may name. A customer's runner only. */
   secrets?: SecretStore;
+  /** Where a customer's runner keeps signed-in sessions, to sign in once per role and site (PW1). Hoʻike's own runner keeps none. */
+  savedSessions?: SavedSessions;
+  /** How long a reused session has to show it is signed in. A seam for tests. */
+  reuseCheckMs?: number;
   /** In a container: the way to apps on the computer around it. */
   hostAccess?: HostAccess;
 }
@@ -110,6 +116,13 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       await emit(failed(job, 'cannot_sign_in', `${unable.charAt(0).toUpperCase()}${unable.slice(1)}.`));
       return;
     }
+    // A journey's own steps may type named secrets: each one is checked here, by name, before a browser opens. Hoʻike's own runner types none yet.
+    const stepSecrets = job.kind === 'journey' || job.kind === 'sweep' ? [...new Set([...(job.work.secrets ?? []), ...secretNamesOf(job.work.steps)])] : [];
+    const lacking = cannotTypeStepSecrets(stepSecrets, deps.keyType, secrets);
+    if (lacking !== undefined) {
+      await emit(failed(job, 'missing_secrets', `${lacking.charAt(0).toUpperCase()}${lacking.slice(1)}.`));
+      return;
+    }
 
     const release = job.safety.writes === 'open' ? await turn(sitesWritten([...job.target.allowedOrigins, ...job.safety.rules.identityOrigins]), run.signal) : () => undefined;
     if (release === undefined) {
@@ -129,6 +142,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     try {
       browser = await openSessionBrowser(job, {
         settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, signInWritesOnce: deps.keyType === 'hosted', secretsFromHoike: deps.keyType === 'hosted',
+        ...(deps.keyType === 'customer' && deps.savedSessions !== undefined ? { savedSessions: deps.savedSessions, reuseCheckMs: deps.reuseCheckMs } : {}),
         ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
         ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}),
       }, () => undefined);

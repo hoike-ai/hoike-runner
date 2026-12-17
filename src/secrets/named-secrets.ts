@@ -79,6 +79,7 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
   return {
     ...(wrapped as Partial<BrowserDriver>),
     typesNamedSecrets: true,
+    savedSecretNamed: (text: string) => (text === '' ? undefined : Object.entries(values).find(([, v]) => v === text)?.[0]),
     open: (url) => guarded(() => inner.open(url)),
     applyAuth: (state) => guarded(() => inner.applyAuth(state)),
     snapshot: (o) => guarded(() => inner.snapshot(o)),

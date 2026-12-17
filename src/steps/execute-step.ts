@@ -375,6 +375,8 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
   let suggestion: StepOutcome['suggestion'];
   let selectorConverted = false;
   let sensitive = false;
+  /** Text written in the journey goes into a password, token or code field: what such a field holds is hidden, so it is neither compared nor seen to change. */
+  let literalInSecretField = false;
   /** A raw typing command whose field could only be told once it had focus (`find first|last|nth ... fill`). */
   let checkFocusAfter = false;
 
@@ -434,14 +436,20 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
     const kind = r.event.kind;
     const targetLabel = acting.acted?.name ?? resolved.targetName ?? sel?.value ?? '';
 
-    // The sensitive-field guard (never overridable) holds on every way text reaches a field: the step's words first, then what the
-    // page says the field is. A raw command that cannot name its field first is checked on the focused field after.
-    // A named secret is the one way in: its value is in no step, log or result, so there is nothing to keep out of the field.
+    // The sensitive-field guard (never overridable) reads the field from the step's words first, then from what the page says it is. A raw command,
+    // a single key and keyboard typing never reach a password, token or code field; a raw command that cannot name its field first is checked on the focused field after.
+    // A named secret goes in by its name: its value is in no step, log or result. A fill or type step may put text written in the journey into a password, token or code field (a wrong password, to test a lockout): that text is in the journey
+    // already. Only a text that is one of this runner's saved secrets is refused, asked on this computer, so that a value is only ever typed by its name.
     let secretWhy: string | undefined;
     if (typesSecret) {
       /* typed by name */
-    } else if ((kind === 'fill' || kind === 'type') && isSensitiveName(targetLabel)) {
-      secretWhy = `"${targetLabel}" looks like a password, token or code field`;
+    } else if (kind === 'fill' || kind === 'type') {
+      const field = isSensitiveName(targetLabel) ? `"${targetLabel}"` : await secretFieldReason(driver, r.event.target?.ref);
+      if (field !== undefined) {
+        literalInSecretField = true;
+        const saved = typeof r.event.payload === 'string' ? driver.savedSecretNamed?.(r.event.payload) : undefined;
+        if (saved !== undefined) secretWhy = `that text is one of your saved secrets; use {{secret.${saved}}}`;
+      }
     } else {
       const typing: TypingCheck | undefined = kind === 'raw' ? undefined : typedTypingCheck(kind, r.event.target?.ref, r.event.payload);
       if (typing?.when === 'before') {
@@ -453,7 +461,9 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
     if (secretWhy !== undefined) {
       blocked = true;
       sensitive = true;
-      ledger.checks.push({ ...guardFail('guard:sensitive-field', targetLabel !== '' && isSensitiveName(targetLabel) ? `Never types into the sensitive field "${targetLabel}"` : 'Never types into a sensitive field', 'a field that is not a password, token or code', `sensitive_field: ${secretWhy}, so nothing was typed`), ...elementOf(acting.acted) });
+      ledger.checks.push(literalInSecretField
+        ? { ...guardFail('guard:sensitive-field', 'Never types a saved secret by its value', 'text that is not one of this runner\'s saved secrets', `sensitive_field: ${secretWhy}, so nothing was typed`), ...elementOf(acting.acted) }
+        : { ...guardFail('guard:sensitive-field', targetLabel !== '' && isSensitiveName(targetLabel) ? `Never types into the sensitive field "${targetLabel}"` : 'Never types into a sensitive field', 'a field that is not a password, token or code', `sensitive_field: ${secretWhy}, so nothing was typed`), ...elementOf(acting.acted) });
     } else if (kind === 'select' && acting.acted?.options !== undefined && acting.acted.options.length > 0) {
       const labels = acting.acted.options.map((o) => o.label.trim());
       const missing = asList(r.event.payload).map((p) => p.trim()).find((p) => !labels.includes(p));
@@ -634,10 +644,10 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
   if (performed && diffs.length === 0) {
     const kind = acting.event.kind;
     // What a secret's field holds is hidden from here, so it can be neither compared nor seen to change.
-    if (!typesSecret && (kind === 'fill' || kind === 'type' || kind === 'select' || kind === 'setDate' || kind === 'check' || kind === 'uncheck')) {
+    if (!typesSecret && !literalInSecretField && (kind === 'fill' || kind === 'type' || kind === 'select' || kind === 'setDate' || kind === 'check' || kind === 'uncheck')) {
       ledger.apply('value', guardOf('value'), () => valueViolation(kind, acting.event.payload, acting.acted, acting.dateField, after));
     }
-    if (STATE_CHANGING.has(kind) && !typesSecret) {
+    if (STATE_CHANGING.has(kind) && !typesSecret && !literalInSecretField) {
       ledger.apply('no-change', guardOf('no-change'), () => none ? {
         label: 'The step changed something on the page', expected: 'something on the page to change',
         actual: 'nothing changed: the address, elements, text, values, states and dialogs are the same, and no write request was made. If this is expected, add guards: {"no-change": "off"} to the step',

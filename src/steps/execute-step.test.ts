@@ -5,6 +5,8 @@ import type { JourneyStep } from '../control/types.js';
 import { narrowTargets } from '../screens/step-resolver.js';
 import { identify } from '../screens/identity.js';
 import { engine, har, policy, spyDriver, stepCtx, TAG } from './test-kit.js';
+import { withNamedSecrets } from '../secrets/named-secrets.js';
+import { secretStoreOf } from '../secrets/store.js';
 
 const MAIN = [{ role: 'main' }];
 const NAV = [{ role: 'banner' }, { role: 'navigation', name: 'Main' }];
@@ -351,22 +353,31 @@ describe('writes', () => {
 describe('sensitive fields', () => {
   const login = spec([st('login', { elements: [{ ref: '@e1', role: 'textbox', name: 'Password', region: MAIN, value: '' }, { ref: '@e2', role: 'textbox', name: 'Title', region: MAIN, value: '' }] })]);
 
-  it('fill into a password field fails sensitive_field before dispatch', async () => {
-    const { outcome, dispatched } = await run(login, { event: { kind: 'fill', payload: 'hunter2' }, targetName: 'Password' });
-    expect(dispatched).toEqual([]);
-    expect(outcome.status).toBe('fail');
-    expect(outcome.reason).toMatch(/^sensitive_field:/);
-    expect(idsOf(outcome)).toEqual(['guard:sensitive-field:fail']);
-    expect(JSON.stringify(outcome)).not.toContain('hunter2');
+  it('a literal written in the journey, such as a wrong password, is typed into a password field', async () => {
+    const { outcome, dispatched } = await run(login, { event: { kind: 'fill', payload: 'wrong-password-1' }, targetName: 'Password' });
+    expect(outcome.status, outcome.reason).toBe('pass');
+    expect(dispatched.map((e) => e.payload)).toEqual(['wrong-password-1']);
+    const bySelector = await run(login, { event: { kind: 'type', payload: 'wrong-password-2' }, selector: { by: 'label', value: 'Password' } });
+    expect(bySelector.outcome.status, bySelector.outcome.reason).toBe('pass');
+    expect(bySelector.dispatched.map((e) => e.payload)).toEqual(['wrong-password-2']);
   });
 
-  it('no guard override can unlock it, by name, by selector or by raw command', async () => {
-    const guards = { 'no-change': 'off', value: 'off', option: 'off', strict: true } as const;
-    const byName = await run(login, { event: { kind: 'type', payload: 'x' }, targetName: 'Password', guards });
-    expect(byName.dispatched).toEqual([]);
-    const bySelector = await run(login, { event: { kind: 'fill', payload: 'x' }, selector: { by: 'label', value: 'Password' }, guards });
-    expect(bySelector.dispatched).toEqual([]);
-    expect(bySelector.outcome.reason).toMatch(/^sensitive_field:/);
+  it('a literal that is one of this runner\'s saved secrets is refused, and never echoed', async () => {
+    const d = spyDriver(login);
+    const saved = `${'hunter'}2-${'saved'}`; // made up; built here so no secret-shaped text is in the file
+    const walled = withNamedSecrets(d.driver, { secrets: secretStoreOf({ lockout_password: saved }), allowedOrigins: () => ['http://fixture'], siteless: () => ['http://fixture'] });
+    const outcome = await engine().execute({ event: { kind: 'fill', payload: saved }, targetName: 'Password' }, stepCtx(walled));
+    expect(d.dispatched).toEqual([]);
+    expect(outcome.status).toBe('fail');
+    expect(outcome.reason).toContain('that text is one of your saved secrets; use {{secret.lockout_password}}');
+    expect(idsOf(outcome)).toEqual(['guard:sensitive-field:fail']);
+    expect(JSON.stringify(outcome)).not.toContain('hunter2-saved');
+    // Any other text still goes in.
+    const other = await engine().execute({ event: { kind: 'fill', payload: 'hunter3-wrong' }, targetName: 'Password' }, stepCtx(walled));
+    expect(other.status, other.reason).toBe('pass');
+  });
+
+  it('no guard override unlocks a raw command or a single key into a password field', async () => {
     const raw = await run(login, { event: { kind: 'raw', payload: ['fill', '@e1', 'x'] } });
     expect(raw.rawCalls).toEqual([]);
     expect(raw.outcome.reason).toMatch(/sensitive_field/);

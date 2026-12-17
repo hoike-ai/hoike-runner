@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { deviceSchema, dialogAnswerSchema, guardSettingsSchema, journeyStepSchema, storySchema } from '../control/step-schema.js';
+import { deviceSchema, dialogAnswerSchema, guardSettingsSchema, journeyStepSchema, secretNamesOf, storySchema } from '../control/step-schema.js';
 import type { DeviceSpec, DialogAnswer, GuardSettings, JourneyStep, Story } from '../control/types.js';
 import { hostSchema, httpUrlSchema, idSchema, originOf, originSchema, refuseWith, type SchemaOf } from './parts.js';
 import { jobWriteModeSchema, requestRulesSchema } from './safety.js';
@@ -14,6 +14,8 @@ export const JOB_KINDS = ['journey', 'sweep', 'crawl', 'sign_in_check', 'session
 export type JobKind = (typeof JOB_KINDS)[number];
 
 const roleSchema = z.string().min(1).max(100);
+/** A secret's name, as `{{secret.<name>}}` holds it (`SECRET_REF`). */
+const SECRET_NAME_IN_JOB = /^[a-z][a-z0-9_]{0,59}$/;
 
 const targetSchema = z.object({
   product: z.object({ id: idSchema }).strict(),
@@ -62,6 +64,11 @@ const journeyWorkSchema = z.object({
   pictures: z.array(lastPictureSchema).max(2000),
   /** M2: how the runner keeps pictures (the product's mode). Absent: every picture is kept, as before M2. `pictures` is what it compares with. */
   pictureMode: z.enum(['off', 'shadow', 'on']).optional(),
+  /**
+   * The names of the secrets the steps type (`{{secret.<name>}}`), never a value. The runner checks it has each one before it opens a browser. Absent: the runner reads them
+   * from the steps.
+   */
+  secrets: z.array(z.string().regex(SECRET_NAME_IN_JOB)).max(100).optional(),
 }).strict();
 export type JourneyWork = z.infer<typeof journeyWorkSchema>;
 
@@ -147,6 +154,11 @@ export const jobSchema = z.discriminatedUnion('kind', [
     }
     pictures.forEach((p, i) => within(p.step, ['work', 'pictures', i, 'step']));
     if (new Set(pictures.map((p) => p.step)).size !== pictures.length) bad('a step has two last pictures', ['work', 'pictures']);
+    const listed = job.work.secrets;
+    if (listed !== undefined) {
+      const left = secretNamesOf(steps).filter((n) => !listed.includes(n));
+      if (left.length > 0) bad(`the steps type ${left.join(', ')}, and the job's list of secrets leaves ${left.length === 1 ? 'it' : 'them'} out`, ['work', 'secrets']);
+    }
   }
 });
 

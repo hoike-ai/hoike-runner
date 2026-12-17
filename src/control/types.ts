@@ -30,8 +30,8 @@ export interface FixtureRef {
 
 export type WriteMode = 'none' | 'scoped';
 /**
- * A journey's own write mode. `open`: it changes data on the site and nothing is cleaned up, so it runs only on the owner's own runner, on sites that runner's settings
- * allow, for a version where a person approved the writing. A browser, a session and the step engine never have this mode: see `WriteMode`.
+ * A journey's own write mode. `open`: it changes data on the site and nothing is cleaned up. It runs only on the owner's own runner, on any site that runner's settings
+ * do not mark live, where the environment lets Hoʻike change data. A browser, a session and the step engine never have this mode: see `WriteMode`.
  */
 export type JourneyWriteMode = WriteMode | 'open';
 /**

@@ -1,17 +1,18 @@
 import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { KeyRefused, RunnerClient } from '../serve/client.js';
-import { mcpAddLine, type ClaudeCode } from './claude.js';
-import { deviceSignIn, plain, SetupProblem, type DeviceDeps } from './device.js';
-import { allProducts, configDirOf, placeOf, readKeyFile, readProduct, writeKeyFile, writeProduct, type Place, type ProductRecord } from './files.js';
+import type { ClaudeCode } from './claude.js';
+import { deviceSignIn, plain, SetupProblem, type DeviceDeps, type SignedIn } from './device.js';
+import { agentProductOf, allProducts, configDirOf, placeOf, readKeyFile, readProduct, setAgentProduct, writeKeyFile, writeProduct, type Place } from './files.js';
 import type { Runners } from './process.js';
 
-// hoike-runner setup [--hoike <address>] [--product <key>] [--no-launch]
-//   1. signs this computer in, in the browser (a code, no secret pasted);
+// hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch]
+//   1. signs this computer in: a short code, approved in a browser on this or any other computer (no secret pasted);
 //   2. for an app on this computer or network: keeps the runner key in the user's config folder, readable by them only, and never prints it;
 //   3. registers the runner as a per-user service, so it comes back after a restart, and starts it (`hoike-runner stop`, `hoike-runner status`);
-//   4. adds Hoʻike's MCP server to Claude Code for this folder, with no token;
+//   4. adds Hoʻike's MCP server to Claude Code for this folder, with an access token for this product alone that the same sign-in gave;
 //   5. starts Claude Code here with the first prompt (not with --no-launch).
+// --agent-only does 4 and 5 (the computer with Claude Code, when the app runs on another); --runner-only does 2 and 3 (the computer next to the app).
 // Running it again is safe: what is already done is kept.
 
 export const DEFAULT_HOIKE = 'https://app.hoike.ai';
@@ -41,20 +42,25 @@ export interface SetupDeps {
   keyWorks?: (hoike: URL, key: string) => Promise<boolean | undefined>;
 }
 
-interface SetupOptions { hoike: URL; product?: string; launch: boolean }
+/** `runner`: set up the runner here (not with --agent-only). `agent`: set up Claude Code here (not with --runner-only). */
+interface SetupOptions { hoike: URL; product?: string; launch: boolean; runner: boolean; agent: boolean }
 
-const USAGE = 'Usage: hoike-runner setup [--hoike <Hoʻike address>] [--product <product key>] [--no-launch]';
+const USAGE = 'Usage: hoike-runner setup [--hoike <Hoʻike address>] [--product <product key>] [--agent-only | --runner-only] [--no-launch]';
 const LOOPBACK = /^(localhost|.*\.localhost|127(\.\d{1,3}){3}|\[::1\])$/;
 
 export function readSetupOptions(argv: readonly string[], env: NodeJS.ProcessEnv): SetupOptions {
   let hoike = env['HOIKE_URL']?.trim() || DEFAULT_HOIKE;
   let product: string | undefined;
   let launch = true;
+  let agentOnly = false;
+  let runnerOnly = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--no-launch') { launch = false; continue; }
+    if (arg === '--agent-only') { agentOnly = true; continue; }
+    if (arg === '--runner-only') { runnerOnly = true; continue; }
     const m = /^--(hoike|product)(?:=([\s\S]*))?$/.exec(arg);
-    if (m === null) throw new SetupProblem(`setup takes --hoike, --product and --no-launch, and argument ${String(i + 1)} is none of them. ${USAGE}`);
+    if (m === null) throw new SetupProblem(`setup takes --hoike, --product, --agent-only, --runner-only and --no-launch, and argument ${String(i + 1)} is none of them. ${USAGE}`);
     const value = (m[2] ?? argv[++i])?.trim();
     if (value === undefined || value === '') throw new SetupProblem(`--${m[1]!} needs a value after it. ${USAGE}`);
     if (m[1] === 'hoike') hoike = value;
@@ -65,7 +71,8 @@ export function readSetupOptions(argv: readonly string[], env: NodeJS.ProcessEnv
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOOPBACK.test(url.hostname))) throw new SetupProblem('--hoike must start with https://: over http the runner key could be read on the way.');
   if (url.username !== '' || url.password !== '') throw new SetupProblem('--hoike must not have a user name or password in it.');
   if (product !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(product)) throw new SetupProblem('--product is not a product key. Copy the command from Hoʻike again.');
-  return { hoike: new URL(url.origin), ...(product !== undefined ? { product } : {}), launch };
+  if (agentOnly && runnerOnly) throw new SetupProblem(`Give --agent-only or --runner-only, not both: without either, setup does both. ${USAGE}`);
+  return { hoike: new URL(url.origin), ...(product !== undefined ? { product } : {}), launch, runner: !agentOnly, agent: !runnerOnly };
 }
 
 const askHoike = async (hoike: URL, key: string): Promise<boolean | undefined> => {
@@ -108,101 +115,124 @@ async function setup(deps: SetupDeps): Promise<number> {
   const options = readSetupOptions(deps.argv, deps.env);
   const { hoike } = options;
   const dir = configDirOf(deps.env, deps.home);
+  const mcpUrl = `${hoike.origin}/mcp`;
 
   // A product setup already signed this computer in for: the one named, or else the one set up from this folder.
   let product = options.product;
   if (product === undefined) product = allProducts(dir).find((p) => p.record.hoike === hoike.origin && p.record.folder === deps.cwd)?.record.product;
+  const agentProduct = options.agent ? agentProductOf(dir, hoike, deps.cwd) : undefined;
+  if (product === undefined) product = agentProduct;
   let place: Place | undefined = product !== undefined ? placeOf(dir, hoike, product) : undefined;
-  let record = place !== undefined ? readProduct(place.productFile) : undefined;
+  // The runner's side: what this computer has already, when it is to run one. Undefined: a sign-in is needed for it.
+  let record = options.runner && place !== undefined ? readProduct(place.productFile) : undefined;
   let key: string | undefined;
 
-  if (place !== undefined && record !== undefined) {
-    if (record.app === undefined) {
-      key = undefined; // a public app: no key was ever needed
+  if (place !== undefined && record !== undefined && record.app !== undefined) {
+    const stored = readKeyFile(place.keyFile);
+    if (stored.ok) {
+      const works = await (deps.keyWorks ?? askHoike)(hoike, stored.key);
+      if (works === false) { say('Hoʻike no longer takes the runner key this computer has (it was revoked). Signing in again for a new one.'); record = undefined; }
+      else key = stored.key;
+    } else if (!stored.missing) {
+      say(`Not using the stored runner key: ${stored.problem} Signing in again for a new one; revoke the old key in Hoʻike, Settings, Runners.`);
+      record = undefined;
     } else {
-      const stored = readKeyFile(place.keyFile);
-      if (stored.ok) {
-        const works = await (deps.keyWorks ?? askHoike)(hoike, stored.key);
-        if (works === false) { say('Hoʻike no longer takes the runner key this computer has (it was revoked). Signing in again for a new one.'); record = undefined; }
-        else key = stored.key;
-      } else if (!stored.missing) {
-        say(`Not using the stored runner key: ${stored.problem} Signing in again for a new one; revoke the old key in Hoʻike, Settings, Runners.`);
-        record = undefined;
-      } else {
-        record = undefined;
-      }
+      record = undefined;
     }
-  } else {
-    record = undefined;
   }
+  const needRunner = options.runner && record === undefined;
 
-  if (record === undefined) {
-    const heldKeys = await keysHeld(deps, dir, hoike);
-    const signIn: DeviceDeps = { hoike, product, heldKeys, deviceName: deps.hostname, fetch: deps.fetch, sleep: deps.sleep, now: deps.now, say, openBrowser: deps.openBrowser };
+  // Claude Code's side: it needs a token from the sign-in unless it already has one here, for this Hoʻike and this product, that still works.
+  const bin = options.agent ? deps.claude.find() : undefined;
+  const needAgent = bin !== undefined && (agentProduct === undefined || agentProduct !== product || deps.claude.hasToken?.(bin, mcpUrl, deps.cwd) !== true);
+
+  let productKey = record?.product ?? product;
+  let productName = record?.productName ?? product;
+  let agent: SignedIn['agent'];
+  if (needRunner || needAgent) {
+    const heldKeys = needRunner ? await keysHeld(deps, dir, hoike) : undefined;
+    const signIn: DeviceDeps = {
+      hoike, product: productKey, ...(heldKeys !== undefined ? { heldKeys } : {}), runner: needRunner, agent: needAgent,
+      deviceName: deps.hostname, fetch: deps.fetch, sleep: deps.sleep, now: deps.now, say, openBrowser: deps.openBrowser,
+    };
     const got = await deviceSignIn(signIn);
-    place = placeOf(dir, hoike, got.product.key);
-    record = { hoike: hoike.origin, product: got.product.key, productName: plain(got.product.name), folder: deps.cwd, ...(got.runner !== undefined ? { app: got.runner.appUrl } : {}) };
-    if (got.runner !== undefined) {
-      // A new key: a runner still going with the old one is stopped first.
-      const before = readKeyFile(place.keyFile);
-      if (!before.ok || before.key !== got.runner.key) await deps.runners.stop(place);
-      writeKeyFile(place.keyFile, got.runner.key);
-      key = got.runner.key;
-    } else {
-      rmSync(place.keyFile, { force: true });
+    productKey = got.product.key;
+    productName = plain(got.product.name);
+    agent = got.agent;
+    if (needRunner) {
+      place = placeOf(dir, hoike, got.product.key);
+      record = { hoike: hoike.origin, product: got.product.key, productName, folder: deps.cwd, ...(got.runner !== undefined ? { app: got.runner.appUrl } : {}) };
+      if (got.runner !== undefined) {
+        // A new key: a runner still going with the old one is stopped first.
+        const before = readKeyFile(place.keyFile);
+        if (!before.ok || before.key !== got.runner.key) await deps.runners.stop(place);
+        writeKeyFile(place.keyFile, got.runner.key);
+        key = got.runner.key;
+      } else {
+        rmSync(place.keyFile, { force: true });
+      }
+      writeProduct(place, record);
     }
-    writeProduct(place, record);
-    say(`This computer is signed in to Hoʻike for ${record.productName}.`);
-  } else if (record.folder !== deps.cwd) {
+    say(`This computer is signed in to Hoʻike for ${productName}.`);
+  } else if (record !== undefined && record.folder !== deps.cwd) {
     writeProduct(place!, { ...record, folder: deps.cwd });
   }
-  const here: Place = place!;
-  const product_: ProductRecord = record;
 
   // The runner.
-  if (product_.app === undefined) {
-    say(`${product_.productName} is on a public address, so Hoʻike opens it itself. Nothing needs to run on this computer.`);
-  } else if (key !== undefined) {
-    const input = { hoike: hoike.origin, app: product_.app };
-    const pid = deps.runners.running(here);
-    if (pid !== undefined && deps.runners.current?.(here, input) !== false) {
-      say(`The runner is already running (process ${String(pid)}), testing ${product_.app}.`);
-    } else {
-      const started = await deps.runners.start(here, input);
-      if (!started.ok) {
-        say('The runner stopped as soon as it started. It said:');
-        say(started.said === '' ? '(nothing)' : started.said);
-        say(`Fix that, then run setup again. Its log: ${here.logFile}`);
-        return 1;
+  if (options.runner && record !== undefined) {
+    const here: Place = place!;
+    if (record.app === undefined) {
+      say(`${record.productName} is on a public address, so Hoʻike opens it itself. Nothing needs to run on this computer.`);
+    } else if (key !== undefined) {
+      const input = { hoike: hoike.origin, app: record.app };
+      const pid = deps.runners.running(here);
+      if (pid !== undefined && deps.runners.current?.(here, input) !== false) {
+        say(`The runner is already running (process ${String(pid)}), testing ${record.app}.`);
+      } else {
+        const started = await deps.runners.start(here, input);
+        if (!started.ok) {
+          say('The runner stopped as soon as it started. It said:');
+          say(started.said === '' ? '(nothing)' : started.said);
+          say(`Fix that, then run setup again. Its log: ${here.logFile}`);
+          return 1;
+        }
+        say(`The runner is running in the background (process ${String(started.pid)}), testing ${record.app}. It takes work while your app answers there.`);
       }
-      say(`The runner is running in the background (process ${String(started.pid)}), testing ${product_.app}. It takes work while your app answers there.`);
+      if (deps.runners.registered?.(here) === true) say('It is registered to start again after a restart, when you log in.');
+      say(`  hoike-runner status   shows it; hoike-runner stop   stops it. Its log: ${here.logFile}`);
     }
-    if (deps.runners.registered?.(here) === true) say('It is registered to start again after a restart, when you log in.');
-    say(`  hoike-runner status   shows it; hoike-runner stop   stops it. Its log: ${here.logFile}`);
+  }
+
+  if (!options.agent) {
+    say('Claude Code wasn’t set up here (--runner-only). On the computer where you use Claude Code, run the same command with --agent-only instead.');
+    return 0;
   }
 
   // Claude Code.
-  const mcpUrl = `${hoike.origin}/mcp`;
-  const bin = deps.claude.find();
   if (bin === undefined) {
-    say('Claude Code isn’t installed on this computer, so Hoʻike isn’t added to it yet. Install Claude Code (https://claude.com/claude-code), then run this in this folder:');
-    say(`  ${mcpAddLine(mcpUrl)}`);
+    say('Claude Code isn’t installed on this computer, so Hoʻike isn’t added to it. If you use Claude Code on another computer, run the same command there with --agent-only.');
+    say('Or install Claude Code here (https://claude.com/claude-code) and run this setup again.');
     return 0;
   }
-  const added = deps.claude.addMcp(bin, mcpUrl, deps.cwd);
+  const token = agent !== undefined && 'token' in agent ? agent.token : undefined;
+  if (agent !== undefined && 'refused' in agent) say(agent.refused);
+  const added = needAgent ? deps.claude.addMcp(bin, mcpUrl, deps.cwd, token) : { ok: true as const, already: true };
   if (!added.ok) {
     say(`Claude Code didn’t add Hoʻike: ${plain(added.said)}`);
-    say(`Run this in this folder to add it yourself: ${mcpAddLine(mcpUrl)}`);
+    say('Run this setup again. If it says the same, tell Hoʻike’s support what it said.');
     return 1;
   }
-  say(added.already ? 'Hoʻike is already added to Claude Code for this folder.' : 'Added Hoʻike to Claude Code for this folder. It asks you to sign in to Hoʻike the first time it uses it.');
+  if (token !== undefined) setAgentProduct(dir, hoike, deps.cwd, productKey!);
+  if (added.already) say('Hoʻike is already added to Claude Code for this folder.');
+  else if (token !== undefined) say(`Added Hoʻike to Claude Code for this folder, for ${productName ?? 'this product'} only. Its access is listed in Hoʻike, Settings, Access tokens, as “Claude Code on ${plain(deps.hostname)}”.`);
+  else say('Added Hoʻike to Claude Code for this folder. It asks you to sign in to Hoʻike the first time it uses it.');
 
   if (!options.launch) {
     say(RESTART_LINE);
     return 0;
   }
   say('Starting Claude Code…');
-  return deps.claude.launch(bin, firstPrompt(product_.product), deps.cwd);
+  return deps.claude.launch(bin, firstPrompt(productKey ?? ''), deps.cwd);
 }
 
 // ---- stop and status
