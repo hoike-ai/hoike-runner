@@ -29,13 +29,20 @@ function run(polls: Array<{ status?: number; body: unknown }>, started: unknown 
 describe('the device sign-in', () => {
   it('shows the code, opens the page, asks every interval, and gets the key and the app’s address', async () => {
     const r = run([{ body: { error: 'authorization_pending' } }, { status: 200, body: APPROVED }]);
-    expect(await r.go()).toEqual({ product: { id: 'prd_1', key: 'shop', name: 'Shop' }, runner: { key: APPROVED.access_token, appUrl: 'http://localhost:3000' } });
+    expect(await r.go()).toEqual({ product: { id: 'prd_1', key: 'shop', name: 'Shop' }, runner: { key: APPROVED.access_token, appUrl: 'http://localhost:3000/' } });
     expect(r.said[0]).toBe('Your code: BCDF-GHJK');
     expect(r.opened).toEqual(['https://hoike.example.com/device?code=BCDF-GHJK']);
     expect(r.waits).toEqual([5000, 5000]);
     expect(r.sent[0]).toEqual({ client_id: 'hoike-runner', device_name: 'laptop', product: 'shop' });
     expect(r.sent[1]).toEqual({ client_id: 'hoike-runner', grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: 'dc' });
     expect(r.said.join('\n')).not.toContain('hoike_rnk_');
+  });
+
+  it('refuses an app address with a control character in it, and keeps the address as a URL writes it', async () => {
+    for (const app_url of ['http://localhost:3000/\nExecStart=/bin/sh -c "touch /tmp/s2-pwned"\n#', 'http://localhost:3000/\r', 'http://local\thost:3000', 'http://localhost:3000/\u0000']) {
+      await expect(run([{ status: 200, body: { ...APPROVED, app_url } }]).go(), JSON.stringify(app_url)).rejects.toBeInstanceOf(SetupProblem);
+    }
+    expect((await run([{ status: 200, body: { ...APPROVED, app_url: 'HTTP://LocalHost:3000' } }]).go()).runner?.appUrl).toBe('http://localhost:3000/');
   });
 
   it('waits longer after slow_down, as long as Hoʻike says', async () => {

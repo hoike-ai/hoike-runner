@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { KeyRefused, RunnerClient } from '../serve/client.js';
 import { mcpAddLine, type ClaudeCode } from './claude.js';
@@ -8,7 +9,7 @@ import type { Runners } from './process.js';
 // hoike-runner setup [--hoike <address>] [--product <key>] [--no-launch]
 //   1. signs this computer in, in the browser (a code, no secret pasted);
 //   2. for an app on this computer or network: keeps the runner key in the user's config folder, readable by them only, and never prints it;
-//   3. starts the runner detached, with a pidfile (`hoike-runner stop`, `hoike-runner status`);
+//   3. registers the runner as a per-user service, so it comes back after a restart, and starts it (`hoike-runner stop`, `hoike-runner status`);
 //   4. adds Hoʻike's MCP server to Claude Code for this folder, with no token;
 //   5. starts Claude Code here with the first prompt (not with --no-launch).
 // Running it again is safe: what is already done is kept.
@@ -76,6 +77,21 @@ const askHoike = async (hoike: URL, key: string): Promise<boolean | undefined> =
   }
 };
 
+/**
+ * The keys this computer already has for this Hoʻike that Hoʻike still takes, by their SHA-256. The sign-in sends only those hashes: when one is
+ * for the product that gets approved, Hoʻike makes no new key and says which to use.
+ */
+async function keysHeld(deps: SetupDeps, dir: string, hoike: URL): Promise<Map<string, string>> {
+  const held = new Map<string, string>();
+  for (const { place, record } of allProducts(dir)) {
+    if (record.hoike !== hoike.origin || record.app === undefined || held.size >= 20) continue;
+    const stored = readKeyFile(place.keyFile);
+    if (!stored.ok || (await (deps.keyWorks ?? askHoike)(hoike, stored.key)) !== true) continue;
+    held.set(createHash('sha256').update(stored.key, 'utf8').digest('hex'), stored.key);
+  }
+  return held;
+}
+
 /** Resolves to the exit code: 0 done (or Claude Code's own code, when it was started), 1 something to fix, which it has said. */
 export async function runSetup(deps: SetupDeps): Promise<number> {
   const { say } = deps;
@@ -121,13 +137,15 @@ async function setup(deps: SetupDeps): Promise<number> {
   }
 
   if (record === undefined) {
-    const signIn: DeviceDeps = { hoike, product, deviceName: deps.hostname, fetch: deps.fetch, sleep: deps.sleep, now: deps.now, say, openBrowser: deps.openBrowser };
+    const heldKeys = await keysHeld(deps, dir, hoike);
+    const signIn: DeviceDeps = { hoike, product, heldKeys, deviceName: deps.hostname, fetch: deps.fetch, sleep: deps.sleep, now: deps.now, say, openBrowser: deps.openBrowser };
     const got = await deviceSignIn(signIn);
     place = placeOf(dir, hoike, got.product.key);
     record = { hoike: hoike.origin, product: got.product.key, productName: plain(got.product.name), folder: deps.cwd, ...(got.runner !== undefined ? { app: got.runner.appUrl } : {}) };
     if (got.runner !== undefined) {
       // A new key: a runner still going with the old one is stopped first.
-      await deps.runners.stop(place);
+      const before = readKeyFile(place.keyFile);
+      if (!before.ok || before.key !== got.runner.key) await deps.runners.stop(place);
       writeKeyFile(place.keyFile, got.runner.key);
       key = got.runner.key;
     } else {
@@ -145,11 +163,12 @@ async function setup(deps: SetupDeps): Promise<number> {
   if (product_.app === undefined) {
     say(`${product_.productName} is on a public address, so Hoʻike opens it itself. Nothing needs to run on this computer.`);
   } else if (key !== undefined) {
+    const input = { hoike: hoike.origin, app: product_.app };
     const pid = deps.runners.running(here);
-    if (pid !== undefined) {
+    if (pid !== undefined && deps.runners.current?.(here, input) !== false) {
       say(`The runner is already running (process ${String(pid)}), testing ${product_.app}.`);
     } else {
-      const started = await deps.runners.start(here, { hoike: hoike.origin, app: product_.app });
+      const started = await deps.runners.start(here, input);
       if (!started.ok) {
         say('The runner stopped as soon as it started. It said:');
         say(started.said === '' ? '(nothing)' : started.said);
@@ -158,6 +177,7 @@ async function setup(deps: SetupDeps): Promise<number> {
       }
       say(`The runner is running in the background (process ${String(started.pid)}), testing ${product_.app}. It takes work while your app answers there.`);
     }
+    if (deps.runners.registered?.(here) === true) say('It is registered to start again after a restart, when you log in.');
     say(`  hoike-runner status   shows it; hoike-runner stop   stops it. Its log: ${here.logFile}`);
   }
 
@@ -207,9 +227,12 @@ export function runStatus(deps: { argv: readonly string[]; env: NodeJS.ProcessEn
   for (const { place, record } of chosen) {
     if (record.app === undefined) { deps.say(`${record.productName} (${record.product}): on a public address, no runner needed.`); continue; }
     const pid = deps.runners.running(place);
+    const after = deps.runners.registered?.(place) === true
+      ? 'Registered to start when you log in.'
+      : 'Not registered to start after a restart.';
     deps.say(pid !== undefined
-      ? `${record.productName} (${record.product}): running, process ${String(pid)}, testing ${record.app} for ${record.hoike}. Log: ${place.logFile}`
-      : `${record.productName} (${record.product}): not running. Run setup again in ${record.folder} to start it.`);
+      ? `${record.productName} (${record.product}): running, process ${String(pid)}, testing ${record.app} for ${record.hoike}. ${after} Log: ${place.logFile}`
+      : `${record.productName} (${record.product}): not running. ${after} Run setup again in ${record.folder} to start it.`);
   }
   return 0;
 }

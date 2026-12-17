@@ -49,14 +49,23 @@ export function ownFolder(path: string): void {
   chmodSync(path, 0o700);
 }
 
-/** Writes the key so that only this user can read it. Written whole to a new file, then moved into place: there is never a moment when it is readable by others. */
+/** Writes the key so that only this user can read it. */
 export function writeKeyFile(file: string, key: string): void {
   ownFolder(join(file, '..'));
+  writePrivateFile(file, `${key}\n`);
+}
+
+/** Written whole to a new file of mode 600, then moved into place: there is never a moment when it is readable by others, or half written. The folder must exist. */
+export function writePrivateFile(file: string, text: string): void {
   const fresh = `${file}.${String(process.pid)}.new`;
   rmSync(fresh, { force: true });
-  writeFileSync(fresh, `${key}\n`, { mode: 0o600, flag: 'wx' });
-  chmodSync(fresh, 0o600);
-  renameSync(fresh, file);
+  try {
+    writeFileSync(fresh, text, { mode: 0o600, flag: 'wx' });
+    chmodSync(fresh, 0o600);
+    renameSync(fresh, file);
+  } finally {
+    rmSync(fresh, { force: true });
+  }
 }
 
 export type KeyRead = { ok: true; key: string } | { ok: false; missing: true } | { ok: false; missing: false; problem: string };

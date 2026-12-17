@@ -36,6 +36,11 @@ export interface OpenBrowserDeps {
   secrets?: SecretStore | undefined;
   /** Only the request that sends what the recipe typed may write (`SignInDeps.writesOnce`). Hoʻike's own runner. */
   signInWritesOnce?: boolean | undefined;
+  /**
+   * The secrets came with the job from Hoʻike (its own runner), whose recipe's sites an Admin approved in person: a value may be typed on them. Absent: a value with no sites
+   * of its own is typed only on the target's allowed origins, whatever the recipe says.
+   */
+  secretsFromHoike?: boolean | undefined;
   /** Runs a sign-in recipe. Default: a new one. */
   engine?: StepEngine | undefined;
   /** In a container: how it reaches the apps of the computer it runs on (`net/host-forwarder.ts`). */
@@ -123,7 +128,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     // On Hoʻike's own runner the values are for the sign-in alone: after it they only redact (a picture must never show one).
     let typingOpen = true;
     let here = [...allowedOrigins, ...(signIn.how === 'recipe' ? signIn.origins : [])];
-    const d = deps.secrets !== undefined && deps.secrets.names().length > 0 ? withNamedSecrets(raw, { secrets: deps.secrets, allowedOrigins: () => here, typing: () => typingOpen }) : raw;
+    const d = deps.secrets !== undefined && deps.secrets.names().length > 0 ? withNamedSecrets(raw, { secrets: deps.secrets, allowedOrigins: () => here, siteless: () => (deps.secretsFromHoike === true ? here : target.allowedOrigins), typing: () => typingOpen }) : raw;
     started({ kill });
 
     // agent-browser reads the init script and the proxy when the browser STARTS, which is this first command.

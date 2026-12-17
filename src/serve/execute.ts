@@ -105,7 +105,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       return;
     }
     const job = accepted.job;
-    const unable = cannotSignIn(job.signIn, deps.keyType, secrets);
+    const unable = cannotSignIn(job, deps.keyType, secrets);
     if (unable !== undefined) {
       await emit(failed(job, 'cannot_sign_in', `${unable.charAt(0).toUpperCase()}${unable.slice(1)}.`));
       return;
@@ -128,7 +128,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     let browser: SessionBrowser | undefined;
     try {
       browser = await openSessionBrowser(job, {
-        settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, signInWritesOnce: deps.keyType === 'hosted',
+        settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, signInWritesOnce: deps.keyType === 'hosted', secretsFromHoike: deps.keyType === 'hosted',
         ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
         ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}),
       }, () => undefined);

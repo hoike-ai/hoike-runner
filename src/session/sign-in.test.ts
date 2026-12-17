@@ -122,6 +122,15 @@ describe('a job that signs in', () => {
     expect(bad.end).toMatchObject({ status: 'error', summary: { error: 'sign_in_failed', reason: expect.stringContaining('did not work at step 1') } });
   }, 30_000);
 
+  it('a recipe from Hoʻike that adds a site the secrets weren’t allowed on ends it before a browser opens, with the line that allows it', async () => {
+    const evil = 'https://collect.evil.test';
+    const { end, b } = await execute(journey((j) => { j.signIn = { ...recipe, origins: [evil] }; }));
+    expect(end).toMatchObject({ status: 'error', summary: { error: 'cannot_sign_in', reason: expect.stringContaining(`hoike-runner secrets set owner_email --site ${evil} and hoike-runner secrets set owner_password --site ${evil}`) } });
+    expect(b.all).toEqual([]);
+    const allowed = secretStoreOf({ owner_email: { value: EMAIL, sites: [evil] }, owner_password: { value: PASSWORD, sites: [evil] } });
+    expect((await execute(journey((j) => { j.signIn = { ...recipe, origins: [evil] }; }), { secrets: allowed })).end.status).toBe('passed');
+  });
+
   it('a missing secret, or a hosted runner, ends it before a browser opens', async () => {
     for (const over of [{ secrets: NO_SECRETS }, { keyType: 'hosted' as const, env: { HOIKE_EGRESS_PROXY: 'http://egress:4750' } }]) {
       const { end, b } = await execute(journey(), over);

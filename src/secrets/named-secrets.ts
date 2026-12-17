@@ -9,19 +9,24 @@ import type { SecretStore } from './store.js';
 // The wall between a secret's value and everything else. It goes directly around the browser, under every other wrapper: above it a step, an
 // event, an error and a log only ever hold `{{secret.name}}`, and the value exists for the one keystroke. What the page shows comes back through here too, so a page that repeats the
 // value (a "signed in as" line, a visible password) reads `[redacted]` before anything can keep it.
-//   - It types a value only where its owner said it may be typed (the secret's own sites).
+//   - It types a value only where its owner said it may be typed: the secret's own sites, or else the app's sites (`siteless`) and the sites allowed on this computer.
 //   - It types none in a browser in which a script ran: a script can leave a listener behind that reads the next field.
 //   - While a field shows a value in plain text (a user name, a password made visible), no script and no raw read runs. A hidden field is the script fence's to notice.
 
 export interface NamedSecretsOptions {
   secrets: SecretStore;
-  /** The origins the browser may be on now: a secret without sites of its own is typed only there. */
+  /** The origins the browser may be on now: no secret is typed anywhere else. */
   allowedOrigins: () => readonly string[];
+  /**
+   * Where a secret without `origins` of its own may be typed, besides its `sites`. On a customer's runner, the target's allowed origins: never a site a recipe adds, which is
+   * Hoʻike's to say and not the customer's. On Hoʻike's own runner, where the values and the recipe both come from Hoʻike, the recipe's sites too (approved in person, Q7).
+   */
+  siteless: () => readonly string[];
   /** False once typing is over (Hoʻike's own runner, after the sign-in): the values stay for redaction only. Absent: always open. */
   typing?: () => boolean;
 }
 
-export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins, typing }: NamedSecretsOptions): BrowserDriver {
+export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins, siteless, typing }: NamedSecretsOptions): BrowserDriver {
   const values = secrets.values();
   const clean = <T>(v: T): T => redactSecrets(v, values);
   /** An error keeps its class (callers look at it), and loses the value wherever it carries it. */
@@ -46,7 +51,10 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
     if (secret === undefined) throw new Error(`this runner has no secret named ${name}: add it to the secrets file (HOIKE_SECRETS_FILE) or set HOIKE_SECRET_${name.toUpperCase()}`);
     if (programRan) throw new Error(`the secret ${name} was not typed: a script or a raw command ran in this browser, and could be listening. Close it, open it again, and type the secret first`);
     const origin = originOf((await inner.snapshot({ maxAgeMs: 2000 })).url) ?? 'this page';
-    if (!(secret.origins ?? allowedOrigins()).includes(origin) || !allowedOrigins().includes(origin)) throw new Error(`the secret ${name} is not typed on ${origin}${secret.origins !== undefined ? `: it is only for ${secret.origins.join(', ')}` : ''}`);
+    const its = secret.origins ?? [...siteless(), ...(secret.sites ?? [])];
+    if (!its.includes(origin) || !allowedOrigins().includes(origin)) {
+      throw new Error(`the secret ${name} is not typed on ${origin}${secret.origins !== undefined ? `: it is only for ${secret.origins.join(', ')}` : `. If that site is yours to sign in on, allow it on this computer: hoike-runner secrets set ${name} --site ${origin}`}`);
+    }
     typed = true;
     const real = { ...event, payload: secret.value };
     await (inner.typePrivately !== undefined ? inner.typePrivately(real) : inner.dispatch(real));

@@ -9,17 +9,22 @@ import { makeExecutor } from '../serve/execute.js';
 import { DEFAULT_RUNNER_SETTINGS } from '../contract/safety.js';
 import { loadSettings, settingsPathOf } from '../local/settings.js';
 import { hostPortsOf, inContainer, startHostForwarder, type HostAccess } from '../net/host-forwarder.js';
+import { askHidden, runSecretsCommand, warnMissingSecrets } from '../secrets/command.js';
 import { loadSecrets } from '../secrets/store.js';
 import { CUSTOMER_KINDS, serve } from '../serve/serve.js';
 import { startRunner } from '../start/start.js';
 import { claudeCode } from '../setup/claude.js';
-import { configDirOf } from '../setup/files.js';
+import { allProducts, configDirOf, readKeyFile } from '../setup/files.js';
+import type { SignInNeed } from '../contract/index.js';
 import { runnerProcesses } from '../setup/process.js';
+import { launchdServices, runCommand, SERVICE_MARK, serviceRunners, systemdServices } from '../setup/service.js';
 import { runSetup, runStatus, runStop } from '../setup/setup.js';
 
 // hoike-runner setup   on your own computer, in your project: signs in through the browser, keeps the key, starts the runner in the background, adds Hoʻike to Claude Code
 // hoike-runner stop | status   the runner setup started
 // hoike-runner start   on your own computer, next to your app: checks Chrome, agent-browser and the app, then serves
+// hoike-runner secrets set <name> [--site <origin>]... | list   a test password typed at a prompt that doesn't show it, kept in <config>/hoike-runner/secrets.json (mode 600);
+//                                          --site lets it be typed on a site besides the app's own (an identity provider); list says names and sites only
 // hoike-runner serve   long-polls Hoʻike for jobs and runs them (the hosted runner's container and a customer's)
 // hoike-runner mcp     Claude's tools on this machine, over stdio, with files in .hoike/ and no Hoʻike account
 // In a container, an app on the computer around it is opened as http://localhost:<port>: list the ports in HOIKE_HOST_PORTS (default 3000).
@@ -43,10 +48,11 @@ async function main(argv: string[]): Promise<number> {
   const [command] = argv;
   if (command === 'setup' || command === 'stop' || command === 'status') return runSetupCommand(command, argv.slice(1));
   if (command === 'start') return runStart(argv.slice(1));
+  if (command === 'secrets') return runSecrets(argv.slice(1));
   if (command === 'serve') return runServe();
   // Only this command needs the MCP server's library: it is read when it is used.
   if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log);
-  process.stderr.write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--no-launch] | stop | status | start --hoike <address> --app <address> | serve | mcp [--dir <folder>]\n');
+  process.stderr.write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--no-launch] | stop | status | start --hoike <address> --app <address> | secrets set <name> [--site <origin>] | secrets list | serve | mcp [--dir <folder>]\n');
   return command === undefined || command === '--help' || command === '-h' ? 0 : 2;
 }
 
@@ -54,12 +60,19 @@ async function runSetupCommand(command: 'setup' | 'stop' | 'status', argv: strin
   const say = (line: string): void => { process.stderr.write(`${line}\n`); };
   const env = process.env;
   const home = homedir();
-  const runners = runnerProcesses({ script: fileURLToPath(import.meta.url), env, cwd: configDirOf(env, home) });
+  const script = fileURLToPath(import.meta.url);
+  const cwd = configDirOf(env, home);
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  const managerDeps = { home, env, exec: runCommand, sleep };
+  const manager = process.platform === 'darwin' ? launchdServices({ ...managerDeps, uid: process.getuid!() })
+    : process.platform === 'linux' ? systemdServices(managerDeps)
+      : undefined;
+  const runners = serviceRunners({ manager, detached: runnerProcesses({ script, env, cwd }), script, node: process.execPath, env, cwd, say, sleep });
   if (command === 'stop') return runStop({ argv, env, home, say, runners });
   if (command === 'status') return runStatus({ argv, env, home, say, runners });
   return runSetup({
     argv, env, cwd: process.cwd(), home, hostname: hostname(), say, fetch, runners, claude: claudeCode(env, home),
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(),
+    sleep, now: () => Date.now(),
     openBrowser: (url) => {
       const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? undefined : 'xdg-open';
       if (opener === undefined) return;
@@ -72,12 +85,30 @@ async function runSetupCommand(command: 'setup' | 'stop' | 'status', argv: strin
   });
 }
 
+async function runSecrets(argv: string[]): Promise<number> {
+  const env = process.env;
+  const say = (line: string): void => { process.stderr.write(`${line}\n`); };
+  // What the roles need is asked of each Hoʻike that setup signed this computer in to, with the key it keeps.
+  const needs = async (): Promise<SignInNeed[]> => {
+    const all = await Promise.all(allProducts(configDirOf(env, homedir())).map(async ({ place, record }) => {
+      const key = readKeyFile(place.keyFile);
+      return key.ok ? new RunnerClient({ baseUrl: record.hoike, key: key.key }).signInNames().catch((): SignInNeed[] => []) : [];
+    }));
+    return all.flat();
+  };
+  return runSecretsCommand(argv, { env: { HOME: homedir(), ...env }, say, interactive: process.stdin.isTTY === true, ask: (prompt) => askHidden(prompt), needs });
+}
+
 async function runStart(argv: string[]): Promise<number> {
   const abort = new AbortController();
   for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { abort.abort(); });
   // Plain lines, no timestamps: a person is reading them as they appear.
   const say = (line: string): void => { process.stderr.write(`${line}\n`); };
-  return startRunner({ argv, env: process.env, version: VERSION, nodeVersion: process.versions.node, log: say, signal: abort.signal });
+  // Read before the start takes things out of the environment.
+  const asService = process.env[SERVICE_MARK] !== undefined;
+  const code = await startRunner({ argv, env: process.env, version: VERSION, nodeVersion: process.versions.node, log: say, signal: abort.signal });
+  // A refused key or something to fix (77, 78) is for a person: starting again every minute would not help.
+  return asService && (code === 77 || code === 78) ? 0 : code;
 }
 
 async function runServe(): Promise<number> {
@@ -109,10 +140,12 @@ async function runServe(): Promise<number> {
   const abort = new AbortController();
   for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { log(`${sig}: stopping`); abort.abort(); });
   log(`hoike-runner ${VERSION} serving ${config.url} as a ${config.keyType} runner`);
+  const client = new RunnerClient({ baseUrl: config.url, key: config.key, behindProxy: config.egressProxy !== undefined, ...(config.egressProxy !== undefined ? { egressProxy: config.egressProxy } : {}) });
+  if (secrets !== undefined) await warnMissingSecrets(client, secrets, log);
   try {
     await serve({
       hoikeUrl: config.url,
-      client: new RunnerClient({ baseUrl: config.url, key: config.key, behindProxy: config.egressProxy !== undefined, ...(config.egressProxy !== undefined ? { egressProxy: config.egressProxy } : {}) }),
+      client,
       config, version: VERSION, platform: `${platform()}-${arch()}`, kinds: config.keyType === 'customer' ? CUSTOMER_KINDS : ['journey', 'sweep', 'sign_in_check', 'session'],
       execute: makeExecutor({ keyType: config.keyType, version: VERSION, settings, maxSessions: config.concurrency, ...(secrets !== undefined ? { secrets } : {}), ...(hostAccess !== undefined ? { hostAccess } : {}) }), signal: abort.signal, log,
     });

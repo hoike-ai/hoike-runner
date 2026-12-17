@@ -1,6 +1,6 @@
 import {
-  CONTRACT_VERSION, claimResponseSchema, eventsResponseSchema, heartbeatResponseSchema, sessionResponseSchema, uploadResponseSchema,
-  type ClaimRequest, type ClaimResponse, type EventsResponse, type HeartbeatResponse, type JobEvent, type SessionAnswer, type SessionResponse,
+  CONTRACT_VERSION, claimResponseSchema, eventsResponseSchema, heartbeatResponseSchema, sessionResponseSchema, signInNamesResponseSchema, uploadResponseSchema,
+  type ClaimRequest, type ClaimResponse, type EventsResponse, type HeartbeatResponse, type JobEvent, type SessionAnswer, type SessionResponse, type SignInNeed,
 } from '../contract/index.js';
 import type { PictureSink } from '../picture/keeper.js';
 import { sendThroughProxy } from './proxy-put.js';
@@ -61,6 +61,16 @@ export class RunnerClient {
     // A job that does not parse is one this runner cannot do: say so rather than hang on it.
     if (!parsed.success) throw new RequestRefused(status, 'claim_answer_unreadable');
     return parsed.data;
+  }
+
+  /** The secrets the roles this key may sign in as need, by name. A Hoʻike from before it answers 404: then none are known. */
+  async signInNames(): Promise<SignInNeed[]> {
+    const { status, json } = await this.post('sign-in-names', { contract: CONTRACT_VERSION });
+    if (status === 401 || status === 403) throw new KeyRefused(status);
+    if (status === 404) return [];
+    const parsed = signInNamesResponseSchema.safeParse(json);
+    if (status !== 200 || !parsed.success) throw new RequestRefused(status, codeOf(json));
+    return parsed.data.roles;
   }
 
   async heartbeat(jobs: Array<{ jobId: string; leaseId: string }>): Promise<HeartbeatResponse> {

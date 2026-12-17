@@ -5,7 +5,7 @@
 It has no database and no storage. It can run:
 
 - **On your laptop, with no account.** Claude (or any MCP client) starts `hoike-runner mcp` and tests your app; journeys and reports are plain files.
-- **Next to your app, for Hoʻike.** `hoike-runner setup` is one command: it signs in through your browser, starts the runner in the background to test the app running on your computer, and adds Hoʻike to Claude Code. See below.
+- **Next to your app, for Hoʻike.** `hoike-runner setup` is one command: it signs in through your browser, sets the runner up to run in the background and test the app running on your computer, and adds Hoʻike to Claude Code. See below.
 - **As a worker.** `hoike-runner serve` asks a Hoʻike server for work over outbound HTTPS and reports results. Neither mode opens a listening port.
 
 License: Apache-2.0 (see `LICENSE`). Third-party notices: `NOTICE`. Security reports: `SECURITY.md`.
@@ -25,11 +25,15 @@ npx -y -p agent-browser@0.27.0 -p https://codeload.github.com/hoike-ai/hoike-run
 
 1. Signs this computer in through your browser: it shows a short code and opens Hoʻike, where you approve it for that product. Nothing secret is pasted or typed.
 2. If your app runs on this computer or your network, keeps the runner key Hoʻike gives it in `~/.config/hoike-runner/keys/` (or under `$XDG_CONFIG_HOME`), readable by you only. It is never printed, and it is never in your project.
-3. Starts the runner in the background, in its own process group, so it keeps going after the terminal closes. `hoike-runner status` shows it, `hoike-runner stop` stops it; its log is in `~/.config/hoike-runner/logs/`.
+3. Registers the runner as a service of yours and starts it, so it keeps going after the terminal closes and comes back after a restart, when you log in. On macOS that is a LaunchAgent (`~/Library/LaunchAgents/ai.hoike.runner.*.plist`); on Linux a systemd user unit (`~/.config/systemd/user/hoike-runner-*.service`). The service file names the key file and never holds the key. Where `systemctl --user` isn't available (or no service can be registered), setup says so and runs it as a background process, which a restart ends. `hoike-runner status` shows whether it runs and whether it is registered, `hoike-runner stop` stops it and unregisters it; its log is in `~/.config/hoike-runner/logs/`. On Linux, to have it start at boot without anyone logging in: `loginctl enable-linger`.
 4. Adds Hoʻike's MCP server to Claude Code for this folder only (`claude mcp add --transport http --scope local hoike https://app.hoike.ai/mcp`), with no token in it: Claude Code asks you to sign in to Hoʻike the first time it uses it. Without Claude Code, it prints that line for later.
 5. Starts Claude Code in the folder with a first prompt. With `--no-launch` it doesn't; restart Claude Code in this folder, then say: continue Hoʻike setup.
 
-Running it again is safe: it keeps the key it has (unless the key file can be read by others, or Hoʻike no longer takes it; then it signs in again), leaves a running runner alone, and doesn't add the server twice. After a restart of the computer, run it again to start the runner.
+Running it again is safe: it keeps the key it has (unless the key file can be read by others, or Hoʻike no longer takes it; then it signs in again), leaves a running runner alone, replaces the service if the command it runs has changed, never adds a second one, and doesn't add the server twice.
+
+In another folder, `setup` without `--product` asks you to approve the computer again, and if you pick a product it already has a working key for, it keeps that key: no new one is made. To say which keys it has, it sends Hoʻike their SHA-256 hashes, never the keys.
+
+The service gets `PATH` and the Chrome, settings, certificate and `HOIKE_SECRETS_FILE` paths from the terminal setup ran in, but not `HOIKE_SECRET_<NAME>` values: put test passwords in a secrets file (see below). The service runs the runner from where `npx` put it. If you clear npm's cache, run setup again.
 
 To run `hoike-runner stop` or `status` outside that `npx` line, put `npx -y -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main` before it.
 
@@ -145,10 +149,26 @@ A settings file that exists but cannot be read is a problem to fix, never "no se
 
 ```json
 { "owner_email": "owner@example.com",
-  "owner_password": { "value": "…", "origins": ["https://staging.example.com"] } }
+  "owner_password": { "value": "…", "origins": ["https://staging.example.com"] },
+  "admin_password": { "value": "…", "sites": ["https://login.example-idp.com"] } }
 ```
 
-Mount that as `HOIKE_SECRETS_FILE`, or set `HOIKE_SECRET_OWNER_PASSWORD=…`. Names are lower-case letters, digits and `_`. A value shorter than the minimum length is refused, because it could not be kept out of results. Logs carry names only. Nothing secret belongs in an image.
+Mount that as `HOIKE_SECRETS_FILE`, or set `HOIKE_SECRET_OWNER_PASSWORD=…`. Names are lower-case letters, digits and `_`. A value shorter than the minimum length is refused, because it could not be kept out of results. Logs carry names only. Nothing secret belongs in an image. A file named by `HOIKE_SECRETS_FILE` must be yours (or root's) and readable by you only (`chmod 600`), or the runner refuses it; `secrets set` refuses to write one in a folder others can change.
+
+On your computer, `hoike-runner secrets set <name>` asks for the value at a prompt that doesn't show it and keeps it in that file. `hoike-runner secrets list` shows each name and where it may be typed, never a value.
+
+**Where a value is typed is yours to say, never Hoʻike's.** A secret is typed only:
+
+- on its `origins`, when it has them (only those sites); or else
+- on your app's own sites (the addresses of the environment the job is for), and on the `sites` you allowed on this computer.
+
+A sign-in recipe saved in Hoʻike may visit another site, such as your identity provider. That alone never lets a value be typed there. Allow it on this computer, for each name the recipe types there:
+
+```sh
+hoike-runner secrets set admin_password --site https://login.example-idp.com
+```
+
+That adds the site and keeps the value (it asks for one only when the name has none yet). A job whose recipe visits a site a secret wasn't allowed on ends before any browser opens, and its error names the exact line to run. Run it only for a site you sign in on.
 
 ## Development
 

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,9 +17,10 @@ beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'setup-test-')); });
 afterEach(() => { rmSync(home, { recursive: true, force: true }); });
 
 /** A stand-in Hoʻike that approves at the second poll, minting a new key each time. */
-function hoike(opts: { keys?: string[]; app?: string | null; name?: string } = {}) {
+function hoike(opts: { keys?: string[]; app?: string | null; name?: string; holds?: boolean } = {}) {
   const keys = [...(opts.keys ?? [KEY, KEY2])];
   const calls: string[] = [];
+  const held: string[] = [];
   let polls = 0;
   const fetchFn = (async (url: URL | string, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
@@ -31,11 +33,13 @@ function hoike(opts: { keys?: string[]; app?: string | null; name?: string } = {
     if (path === '/device/token') {
       if (++polls < 2) return Response.json({ error: 'authorization_pending' }, { status: 400 });
       const product = { id: 'prd_1', key: 'shop', name: opts.name ?? 'Shop' };
+      held.push(body['held'] ?? '');
+      if (opts.holds === true && body['held']) return Response.json({ product, held_key: body['held'].split(' ')[0], app_url: 'http://localhost:3000' });
       return opts.app === null ? Response.json({ product }) : Response.json({ product, access_token: keys.shift(), token_type: 'Bearer', app_url: opts.app ?? 'http://localhost:3000' });
     }
     return new Response('', { status: 404 });
   }) as typeof fetch;
-  return { fetchFn, calls, signIns: () => calls.filter((c) => c === '/device/code').length };
+  return { fetchFn, calls, held, signIns: () => calls.filter((c) => c === '/device/code').length };
 }
 
 function fakeRunners() {
@@ -95,7 +99,7 @@ describe('hoike-runner setup', () => {
     expect(readFileSync(place.keyFile, 'utf8').trim()).toBe(KEY);
     expect(statSync(place.keyFile).mode & 0o777).toBe(0o600);
     expect(statSync(join(place.keyFile, '..')).mode & 0o777).toBe(0o700);
-    expect(r.started).toEqual([{ name: place.name, app: 'http://localhost:3000', key: KEY }]);
+    expect(r.started).toEqual([{ name: place.name, app: 'http://localhost:3000/', key: KEY }]);
     expect(c.servers.get(d.cwd)).toBe(`${HOIKE}/mcp`);
     expect(c.launched).toHaveLength(1);
     expect(c.launched[0]).toContain('shop');
@@ -132,6 +136,40 @@ describe('hoike-runner setup', () => {
     const third = deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, argv: ['--hoike', HOIKE, '--no-launch'] });
     expect(await runSetup(third.d)).toBe(0);
     expect(h.signIns()).toBe(1);
+  });
+
+  it('from a new folder without --product, keeps the key it has when Hoʻike says it is for that product', async () => {
+    const h = hoike({ holds: true });
+    const r = fakeRunners();
+    const c = fakeClaude();
+    await runSetup(deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude }).d);
+    const other = deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, argv: ['--hoike', HOIKE, '--no-launch'], cwd: join(home, 'other') });
+    expect(await runSetup(other.d)).toBe(0);
+    expect(h.held.at(-1)).toBe(createHash('sha256').update(KEY).digest('hex'));
+    expect(h.held.join()).not.toContain('hoike_rnk_');
+    expect(readFileSync(placeFor().keyFile, 'utf8').trim()).toBe(KEY);
+    expect(r.started).toHaveLength(1); // the running one is left alone
+  });
+
+  it('does not offer a key Hoʻike refuses: it takes a new one', async () => {
+    const h = hoike({ holds: true });
+    const r = fakeRunners();
+    const c = fakeClaude();
+    await runSetup(deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude }).d);
+    const other = deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, argv: ['--hoike', HOIKE, '--no-launch'], cwd: join(home, 'other'), keyWorks: async () => false });
+    expect(await runSetup(other.d)).toBe(0);
+    expect(h.held.at(-1)).toBe('');
+    expect(readFileSync(placeFor().keyFile, 'utf8').trim()).toBe(KEY2);
+  });
+
+  it('replaces a running runner whose setup is out of date', async () => {
+    const h = hoike();
+    const r = fakeRunners();
+    const c = fakeClaude();
+    await runSetup(deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude }).d);
+    r.runners.current = () => false;
+    await runSetup(deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude }).d);
+    expect(r.started).toHaveLength(2);
   });
 
   it('starts the runner again on a second run when it was stopped, with the key it has', async () => {

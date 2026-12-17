@@ -205,7 +205,7 @@ describe('a hosted job\'s own steps never name a secret', () => {
     const { end, browsers } = await run(jobWith(PLAIN), GIVEN);
     expect(end.status).toBe('passed');
     const typed: string[] = [];
-    const wall = withNamedSecrets(browsers[0]!, { secrets: GIVEN, allowedOrigins: () => [SITE], typing: () => false });
+    const wall = withNamedSecrets(browsers[0]!, { secrets: GIVEN, allowedOrigins: () => [SITE], siteless: () => [SITE], typing: () => false });
     await expect(wall.dispatch({ kind: 'fill', payload: '{{secret.password}}', targetName: 'Search' } as never)).rejects.toThrow(/sign-in is over/);
     expect(typed).toEqual([]);
   });

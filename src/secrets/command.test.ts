@@ -1,0 +1,144 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadSecrets } from './store.js';
+import { missingSecrets, runSecretsCommand, secretsFileOf, setSecret, type SecretsCommandDeps } from './command.js';
+
+// `hoike-runner secrets set <name>` and `secrets list`. A value is typed at a prompt that does not echo, kept in a file only its owner can read, written whole and then moved into
+// place, and never said: not in what the command prints, not in an error, not in a list.
+
+const VALUE = 'correct-horse/9 &c';
+const dirs: string[] = [];
+const scratch = (): string => { const d = mkdtempSync(join(tmpdir(), 'hoike-secrets-')); dirs.push(d); return d; };
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+function deps(over: Partial<SecretsCommandDeps> & { answers?: Array<string | undefined> } = {}) {
+  const home = over.env?.['HOME'] ?? scratch();
+  const said: string[] = [];
+  const asked: string[] = [];
+  const answers = [...(over.answers ?? [VALUE, VALUE])];
+  const d: SecretsCommandDeps = {
+    env: { HOME: home }, say: (l) => { said.push(l); }, interactive: true,
+    ask: async (prompt) => { asked.push(prompt); return answers.shift(); },
+    ...over,
+  };
+  return { d, said, asked, home, out: () => said.join('\n') };
+}
+
+describe('secrets set', () => {
+  it('asks twice without echo, writes the value to a file of mode 600 in a folder of mode 700, and never says it', async () => {
+    const { d, out, asked, home } = deps();
+    expect(await runSecretsCommand(['set', 'owner_password'], d)).toBe(0);
+    const file = join(home, '.config', 'hoike-runner', 'secrets.json');
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(join(file, '..')).mode & 0o777).toBe(0o700);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ owner_password: VALUE });
+    expect(asked).toEqual(['Value for owner_password (not shown): ', 'Type it again: ']);
+    expect(out()).not.toContain(VALUE);
+    expect(out().replaceAll(home, '~')).toMatchInlineSnapshot(`"Saved owner_password in ~/.config/hoike-runner/secrets.json. The runner reads it when it starts: restart it to use the new value."`);
+    // The runner reads what it wrote, with no variable set.
+    expect(loadSecrets({ HOME: home }).get('owner_password')?.value).toBe(VALUE);
+  });
+
+  it('writes a new file whole and moves it into place: nothing else is left in the folder, and a value it replaces keeps its sites', async () => {
+    const { d, home } = deps();
+    const file = join(home, '.config', 'hoike-runner', 'secrets.json');
+    await runSecretsCommand(['set', 'owner_email'], { ...d, ask: async () => 'owner@books.test' });
+    writeFileSync(file, JSON.stringify({ owner_email: 'owner@books.test', owner_password: { value: 'an-old-value-1', origins: ['https://books.test'] } }), { mode: 0o644 });
+    expect(await runSecretsCommand(['set', 'owner_password'], d)).toBe(0);
+    expect(readdirSync(join(file, '..'))).toEqual(['secrets.json']);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ owner_email: 'owner@books.test', owner_password: { value: VALUE, origins: ['https://books.test'] } });
+  });
+
+  it('uses HOIKE_SECRETS_FILE when it is set', async () => {
+    const dir = scratch();
+    const file = join(dir, 'mine.json');
+    const { d } = deps({ env: { HOME: scratch(), HOIKE_SECRETS_FILE: file } });
+    expect(await runSecretsCommand(['set', 'admin_password'], d)).toBe(0);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(secretsFileOf(d.env)).toEqual({ path: file, ownFolder: false });
+  });
+
+  it('refuses, saying no value, when the two do not match, the value is too short, or the name is not a name; and writes nothing', async () => {
+    for (const [argv, answers, why] of [
+      [['set', 'owner_password'], [VALUE, `${VALUE}x`], /didn’t match/],
+      [['set', 'owner_password'], ['abc', 'abc'], /shorter than/],
+      [['set', 'Owner-Password'], [VALUE, VALUE], /not a secret name/],
+      [['set'], [VALUE, VALUE], /usage/],
+      [['set', 'owner_password'], [undefined], /Nothing was saved/],
+    ] as const) {
+      const { d, out, home } = deps({ answers: [...answers] });
+      expect(await runSecretsCommand([...argv], d)).not.toBe(0);
+      expect(out()).toMatch(why);
+      for (const a of answers) if (a !== undefined) expect(out()).not.toContain(a);
+      expect(() => statSync(join(home, '.config', 'hoike-runner', 'secrets.json'))).toThrow();
+    }
+  });
+
+  it('takes no value from a pipe or the command line: a person types it at the prompt (Q3)', async () => {
+    const piped = deps({ interactive: false });
+    expect(await runSecretsCommand(['set', 'owner_password'], piped.d)).toBe(2);
+    expect(piped.asked).toEqual([]);
+    expect(piped.out()).toMatchInlineSnapshot(`"hoike-runner secrets set asks for the value at a prompt that doesn’t show it. Run it in a terminal and type the value there: it never takes one from a pipe or the command line."`);
+    const inline = deps();
+    expect(await runSecretsCommand(['set', 'owner_password', VALUE], inline.d)).toBe(2);
+    expect(inline.out()).not.toContain(VALUE);
+    expect(inline.asked).toEqual([]);
+  });
+
+  it('a file it cannot read is not overwritten, and the message quotes nothing of it', async () => {
+    const { d, out, home } = deps();
+    const file = join(home, '.config', 'hoike-runner', 'secrets.json');
+    await runSecretsCommand(['set', 'owner_email'], { ...d, ask: async () => 'owner@books.test' });
+    writeFileSync(file, `{"owner_email": "${VALUE}",`);
+    expect(await runSecretsCommand(['set', 'owner_password'], d)).toBe(78);
+    expect(out()).toMatch(/not valid JSON/);
+    expect(out()).not.toContain(VALUE);
+    expect(readFileSync(file, 'utf8')).toBe(`{"owner_email": "${VALUE}",`);
+  });
+
+  it('setSecret on its own: the value is in the file and nowhere in what it returns', () => {
+    const file = join(scratch(), 'deep', 'secrets.json');
+    const r = setSecret({ path: file, ownFolder: true }, 'owner_password', VALUE);
+    expect(JSON.stringify(r)).not.toContain(VALUE);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe('secrets list', () => {
+  it('says names only, from the file and the environment, and which roles need which', async () => {
+    const { d, out, home } = deps({ env: { HOME: scratch(), HOIKE_SECRET_ADMIN_EMAIL: 'admin@books.test' } });
+    setSecret(secretsFileOf(d.env)!, 'owner_password', VALUE);
+    const needs = async () => [{ product: 'books', role: 'owner', roleName: 'Owner', names: ['owner_email', 'owner_password'] }, { product: 'books', role: 'admin', roleName: 'Admin', names: ['admin_email'] }];
+    expect(await runSecretsCommand(['list'], { ...d, needs })).toBe(0);
+    expect(out()).not.toContain(VALUE);
+    expect(out()).not.toContain('admin@books.test');
+    expect(out().replaceAll(home, '~')).toMatchInlineSnapshot(`
+      "admin_email     (environment)  on your app’s own sites  needed by Admin (books)
+      owner_password                 on your app’s own sites  needed by Owner (books)
+      Missing: owner_email, needed by Owner (books). Run hoike-runner secrets set owner_email and type the value at the prompt."
+    `);
+  });
+
+  it('with nothing set and nobody to ask, says so', async () => {
+    const { d, out } = deps();
+    expect(await runSecretsCommand(['list'], d)).toBe(0);
+    expect(out()).toMatchInlineSnapshot(`"No secrets yet. Add one with hoike-runner secrets set <name>, as in hoike-runner secrets set owner_password."`);
+  });
+});
+
+describe('missing secrets at start', () => {
+  it('names what the roles need and the runner lacks, and nothing else', () => {
+    const store = loadSecrets({ HOIKE_SECRET_OWNER_EMAIL: 'owner@books.test' });
+    const lines = missingSecrets([{ product: 'books', role: 'owner', roleName: 'Owner', names: ['owner_email', 'owner_password'] }], store);
+    expect(lines).toMatchInlineSnapshot(`
+      [
+        "Missing: owner_password, needed by Owner (books). Run hoike-runner secrets set owner_password and type the value at the prompt.",
+      ]
+    `);
+    expect(lines.join()).not.toContain('owner@books.test');
+    expect(missingSecrets([{ product: 'books', role: 'owner', roleName: 'Owner', names: ['owner_email'] }], store)).toEqual([]);
+  });
+});

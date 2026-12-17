@@ -1,5 +1,6 @@
 import { platform, arch } from 'node:os';
 import { loadSettings, settingsPathOf } from '../local/settings.js';
+import { warnMissingSecrets } from '../secrets/command.js';
 import { loadSecrets, type SecretStore } from '../secrets/store.js';
 import { KeyRefused, RequestRefused, RunnerClient } from '../serve/client.js';
 import { ConfigError } from '../serve/config.js';
@@ -10,7 +11,7 @@ import { findAgentBrowser, findChrome, readStartOptions, thisMachine, waitForApp
 // `hoike-runner start`: what a person runs on their own computer, next to their app. It checks what `serve` takes for granted (Chrome, agent-browser, an app that answers), says
 // plainly what is wrong, and then serves as a customer's runner.
 
-type Client = ServeOptions['client'];
+type Client = ServeOptions['client'] & { signInNames?: RunnerClient['signInNames'] };
 
 export interface StartDeps {
   argv: readonly string[];
@@ -95,6 +96,7 @@ export async function startRunner(deps: StartDeps): Promise<number> {
 
   log(`Hoʻike runner ${deps.version}. Testing ${app.origin} in ${chrome.path}.`);
   if (secrets.names().length > 0) log(`secrets by name: ${secrets.names().join(', ')}`);
+  await warnMissingSecrets({ ...(inner.signInNames !== undefined ? { signInNames: () => inner.signInNames!() } : {}) }, secrets, log);
   try {
     await serve({
       client, config, version: deps.version, platform: `${platform()}-${arch()}`, kinds: CUSTOMER_KINDS,

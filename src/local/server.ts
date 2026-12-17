@@ -43,7 +43,10 @@ const GUARDS = [
   'The browser stays on the one site you opened. A production host is never opened. A secret is never read back or written to a file. Scripts and raw commands cannot get around any of this.',
 ].join('\n');
 
-const INSTRUCTIONS = `Hoʻike tests a web app in a real browser from this computer, with no account. Start with open, look at the page, then act to do things; each step that works is recorded. save_journey keeps the recording in .hoike/journeys, and replay runs it again and writes a report.\n\nGuards, always on:\n${GUARDS}`;
+/** How the agent records a sign-in without ever touching a value. */
+const SIGN_IN = 'Signing in: open with role and signIn records how, with steps that type {{secret.<name>}} and never a value; name values by role (admin_email, admin_password). The recipe is saved, names only, in .hoike/sign-in/<role>.json. Never ask for, type, print or pass on a value, and never run hoike-runner secrets set with a value on the command line or piped in: the person runs `hoike-runner secrets set <name>` and types at its prompt. Only a user name and password form on the app\'s own site: no one-time codes, MFA, email links or another company\'s sign-in.';
+
+const INSTRUCTIONS = `Hoʻike tests a web app in a real browser from this computer, with no account. Start with open, look at the page, then act to do things; each step that works is recorded. save_journey keeps the recording in .hoike/journeys, and replay runs it again and writes a report.\n\n${SIGN_IN}\n\nGuards, always on:\n${GUARDS}`;
 
 const DETAIL = z.enum(['summary', 'normal', 'full']).optional().describe('How much of the page to bring back. summary: just counts. normal (default): the elements and text, bounded. full: more of each.');
 const EXTRAS = z.array(z.enum(['text', 'elements', 'snapshot', 'network', 'console', 'storage', 'checks'])).max(7).optional()

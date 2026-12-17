@@ -11,8 +11,12 @@ export interface Runners {
   running(place: Place): number | undefined;
   /** Starts it. Resolves once it has either kept running for a moment (ok), or stopped, with what it said last. */
   start(place: Place, input: { hoike: string; app: string }): Promise<{ ok: true; pid: number } | { ok: false; said: string }>;
-  /** Stops it and waits for it. False when nothing was running. */
+  /** Stops it and waits for it, and unregisters its service. False when there was nothing to stop. */
   stop(place: Place): Promise<boolean>;
+  /** Whether a service is registered that starts it again after a restart. */
+  registered?(place: Place): boolean;
+  /** Whether what runs it now is what `start` would set up. False replaces it. */
+  current?(place: Place, input: { hoike: string; app: string }): boolean;
 }
 
 export interface RunnerProcessDeps {

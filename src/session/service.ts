@@ -129,7 +129,7 @@ export class SessionService {
     if (job.kind !== 'session') return no(`a ${job.kind} job is not a live session`);
     if (this.deps.keyType === 'hosted' && (this.env['HOIKE_EGRESS_PROXY'] ?? '').trim() === '') return no('Hoʻike\'s own runner opens no browser without its egress proxy (HOIKE_EGRESS_PROXY)');
     // A live session on Hoʻike's own runner does not sign in: only a journey, a sweep and a sign-in check are given a test sign-in.
-    const unable = cannotSignIn(job.signIn, this.deps.keyType, this.deps.keyType === 'hosted' ? undefined : this.deps.secrets);
+    const unable = cannotSignIn(job, this.deps.keyType, this.deps.keyType === 'hosted' ? undefined : this.deps.secrets);
     if (unable !== undefined) return no(unable);
     if (openWrites) {
       if (job.safety.writes !== 'none') return no('open writes are asked for beside the job, not in it');

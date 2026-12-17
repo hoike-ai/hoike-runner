@@ -15,6 +15,8 @@ export interface SignedIn {
 export interface DeviceDeps {
   hoike: URL;
   product?: string | undefined;
+  /** Keys this computer already has for this Hoʻike, by their SHA-256. Only the hashes are sent. */
+  heldKeys?: ReadonlyMap<string, string>;
   deviceName: string;
   fetch: typeof fetch;
   sleep: (ms: number) => Promise<void>;
@@ -26,8 +28,10 @@ export interface DeviceDeps {
 /** Text from the server, made safe to print: no control characters (a terminal would act on them). */
 export const plain = (s: string): string => s.replace(/\p{C}+/gu, ' ').slice(0, 300);
 
+/** An http or https address with no control character in it: `new URL` drops a line break, so the raw text could carry one into a service file. Keep `new URL(s).href` of it, never the raw text. */
 const isWeb = (s: unknown): s is string => {
-  if (typeof s !== 'string') return false;
+  // eslint-disable-next-line no-control-regex
+  if (typeof s !== 'string' || /[\u0000-\u001f\u007f]/.test(s)) return false;
   try {
     const u = new URL(s);
     return u.protocol === 'https:' || u.protocol === 'http:';
@@ -77,7 +81,9 @@ export async function deviceSignIn(deps: DeviceDeps): Promise<SignedIn> {
   for (;;) {
     await deps.sleep(interval * 1000);
     if (deps.now() >= deadline) throw new SetupProblem('The code ran out (it lasts 10 minutes) before it was approved. Run this again for a new one.');
-    const polled = await post(deps, '/device/token', { client_id: DEVICE_CLIENT, grant_type: GRANT, device_code: deviceCode });
+    const polled = await post(deps, '/device/token', { client_id: DEVICE_CLIENT, grant_type: GRANT, device_code: deviceCode,
+      ...(deps.heldKeys !== undefined && deps.heldKeys.size > 0 ? { held: [...deps.heldKeys.keys()].join(' ') } : {}),
+    });
     if (polled === undefined) {
       if (!offline) deps.say('Can’t reach Hoʻike just now; still trying.');
       offline = true;
@@ -90,11 +96,14 @@ export async function deviceSignIn(deps: DeviceDeps): Promise<SignedIn> {
       if (product === undefined || typeof product.key !== 'string' || typeof product.name !== 'string' || typeof product.id !== 'string') {
         throw new SetupProblem('Hoʻike approved this computer but its answer was not understood. Run this again.');
       }
-      if (a['access_token'] === undefined) return { product: { id: product.id, key: product.key, name: product.name } };
+      // Hoʻike made no new key: one this computer already has is for this product.
+      const kept = typeof a['held_key'] === 'string' ? deps.heldKeys?.get(a['held_key']) : undefined;
+      if (kept !== undefined && isWeb(a['app_url'])) return { product: { id: product.id, key: product.key, name: product.name }, runner: { key: kept, appUrl: new URL(a['app_url']).href } };
+      if (a['access_token'] === undefined && a['held_key'] === undefined) return { product: { id: product.id, key: product.key, name: product.name } };
       if (typeof a['access_token'] !== 'string' || !/^hoike_rnk_[A-Za-z0-9_-]{10,}$/.test(a['access_token']) || !isWeb(a['app_url'])) {
         throw new SetupProblem('Hoʻike approved this computer but its answer was not understood. Run this again.');
       }
-      return { product: { id: product.id, key: product.key, name: product.name }, runner: { key: a['access_token'], appUrl: a['app_url'] } };
+      return { product: { id: product.id, key: product.key, name: product.name }, runner: { key: a['access_token'], appUrl: new URL(a['app_url']).href } };
     }
     if (polled.status === 429) { interval += 5; continue; }
     switch (a['error']) {

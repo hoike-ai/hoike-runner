@@ -62,7 +62,7 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
       work: { journeyId: 'j', name: 'Look', role: 'member', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [] },
     } as unknown as Job;
     const browser = await openSessionBrowser(job, {
-      settings: DEFAULT_RUNNER_SETTINGS, env: priv.env, createDriver, secrets: secretStoreOf({ password: PASSWORD }), signInWritesOnce: true,
+      settings: DEFAULT_RUNNER_SETTINGS, env: priv.env, createDriver, secrets: secretStoreOf({ password: PASSWORD }), signInWritesOnce: true, secretsFromHoike: true,
     }, () => undefined);
     await browser.driver.open(`${origin}/`); // signed in, and reading only
     await new Promise((r) => setTimeout(r, 1_000));

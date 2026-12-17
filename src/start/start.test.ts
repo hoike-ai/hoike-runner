@@ -57,6 +57,32 @@ describe('hoike-runner start', () => {
     order.forEach((x, i) => { if (x === 'claim') expect(order[i - 1]).toBe('check'); });
   });
 
+  it('names the secrets the product’s roles need that this runner lacks, and never a value', async () => {
+    const t = setup({
+      client: () => ({
+        claim: async () => { throw new KeyRefused(401); },
+        heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }),
+        signInNames: async () => [{ product: 'books', role: 'admin', roleName: 'Admin', names: ['admin_email', 'admin_password'] }],
+      }),
+    });
+    t.env['HOIKE_SECRET_ADMIN_EMAIL'] = 'admin@books.test';
+    await t.run();
+    expect(t.said.filter((l) => l.startsWith('Missing'))).toEqual(['Missing: admin_password, needed by Admin (books). Run hoike-runner secrets set admin_password and type the value at the prompt.']);
+    expect(t.said.join('\n')).not.toContain('admin@books.test');
+  });
+
+  it('starts all the same when Hoʻike can’t say what the roles need', async () => {
+    const t = setup({
+      client: () => ({
+        claim: async () => { throw new KeyRefused(401); },
+        heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }),
+        signInNames: async () => { throw new Unavailable('status 404'); },
+      }),
+    });
+    expect(await t.run()).toBe(77);
+    expect(t.said.filter((l) => l.startsWith('Missing'))).toEqual([]);
+  });
+
   it('says it is connected at the first answer from Hoʻike, once', async () => {
     let claims = 0;
     const t = setup({

@@ -28,14 +28,33 @@ export class SignInFailed extends Error {
   constructor(message: string) { super(message); this.name = 'SignInFailed'; }
 }
 
-/** Why this runner cannot sign in as the job asks, said before any browser opens, or undefined. A customer's runner holds its own secrets; Hoʻike's own is given them with the job. */
-export function cannotSignIn(signIn: SignIn, keyType: RunnerKeyType, secrets: SecretStore | undefined): string | undefined {
+/**
+ * Why this runner cannot sign in as the job asks, said before any browser opens, or undefined. A customer's runner holds its own secrets; Hoʻike's own is given them with the job.
+ * On a customer's runner a recipe that visits a site besides the target's needs each secret it names to be allowed there on this computer: the recipe is Hoʻike's, and where a value
+ * is typed is the customer's to say. The answer then is the exact line that allows it. Hoʻike's own runner types only what an Admin approved in person.
+ */
+export function cannotSignIn(job: { signIn: SignIn; target: Pick<Job['target'], 'allowedOrigins'> }, keyType: RunnerKeyType, secrets: SecretStore | undefined): string | undefined {
+  const { signIn } = job;
   if (signIn.how !== 'recipe') return undefined;
   if (keyType === 'hosted' && secrets === undefined) return 'Hoʻike\'s own runner cannot sign in here: it was given no test sign-in for this job. Run this on your own runner, which keeps the secrets';
   if (secrets === undefined) return 'this runner cannot sign in with a recipe: it has no named secrets';
   const missing = secretsNamed(signIn).filter((n) => secrets.get(n) === undefined);
   if (missing.length > 0 && keyType === 'hosted') return `Hoʻike's own runner cannot sign in: it was not given ${missing.join(', ')}`;
-  return missing.length === 0 ? undefined : `this runner cannot sign in: it has no secret named ${missing.join(', ')}. Add ${missing.length === 1 ? 'it' : 'them'} to the runner's secrets file (HOIKE_SECRETS_FILE), or set ${missing.map((n) => `HOIKE_SECRET_${n.toUpperCase()}`).join(', ')}`;
+  if (missing.length > 0) return `this runner cannot sign in: it has no secret named ${missing.join(', ')}. Add ${missing.length === 1 ? 'it' : 'them'} to the runner's secrets file (HOIKE_SECRETS_FILE), or set ${missing.map((n) => `HOIKE_SECRET_${n.toUpperCase()}`).join(', ')}`;
+  if (keyType === 'hosted') return undefined;
+  const own = job.target.allowedOrigins;
+  const mayType = (name: string, origin: string): boolean => {
+    const s = secrets.get(name)!;
+    return (s.origins ?? [...own, ...(s.sites ?? [])]).includes(origin);
+  };
+  for (const origin of signIn.origins) {
+    if (own.includes(origin)) continue;
+    const not = secretsNamed(signIn).filter((n) => !mayType(n, origin));
+    if (not.length === 0) continue;
+    return `this runner may not type ${not.join(' or ')} on ${origin}, a site the sign-in recipe from Hoʻike visits. If that site is yours to sign in on, allow it on this computer: `
+      + not.map((n) => `hoike-runner secrets set ${n} --site ${origin}`).join(' and ');
+  }
+  return undefined;
 }
 
 export const newSignInKey = (): string => randomBytes(24).toString('base64url');

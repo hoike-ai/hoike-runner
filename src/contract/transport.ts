@@ -95,6 +95,19 @@ export const sessionResponseSchema = z.object({ state: leaseState, commands: z.a
 export type SessionRequest = z.infer<typeof sessionRequestSchema>;
 export type SessionResponse = z.infer<typeof sessionResponseSchema>;
 
+/**
+ * The secrets a customer's runner needs for the roles it may sign in as: names only, each with the role and product that need it, so the runner can say at start which ones it
+ * lacks. Hoʻike never learns which ones it has. A hosted key is told none: its values come with each lease.
+ */
+export const signInNamesRequestSchema = z.object({ contract }).strict();
+export const signInNeedSchema = z.object({
+  product: z.string().min(1).max(200), role: z.string().min(1).max(100), roleName: z.string().max(200),
+  names: z.array(z.string().refine((n) => SECRET_REF.test(secretRef(n)), 'a secret name')).max(50),
+}).strict();
+export const signInNamesResponseSchema = z.object({ roles: z.array(signInNeedSchema).max(500) }).strict();
+export type SignInNeed = z.infer<typeof signInNeedSchema>;
+export type SignInNamesResponse = z.infer<typeof signInNamesResponseSchema>;
+
 /** A picture to upload. There is no field for a key or a file name: Hoʻike chooses where it goes. */
 const uploadFile = z.object({
   /** The runner's own name for it in this request, to match the answer. */

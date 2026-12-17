@@ -75,7 +75,7 @@ function wrapped(o: { value?: string; origins?: string[]; driver?: FixtureDriver
   const sent: EngineEvent[] = [];
   const real = inner.dispatch.bind(inner);
   inner.dispatch = async (e) => { sent.push(e); await real(e); };
-  const driver = withNamedSecrets(inner, { secrets: secretStoreOf({ owner_password: { value: PASSWORD, ...(o.origins ? { origins: o.origins } : {}) } }), allowedOrigins: () => [SITE] });
+  const driver = withNamedSecrets(inner, { secrets: secretStoreOf({ owner_password: { value: PASSWORD, ...(o.origins ? { origins: o.origins } : {}) } }), allowedOrigins: () => [SITE], siteless: () => [SITE] });
   return { inner, sent, driver };
 }
 const fill = { event: { kind: 'fill' as const, payload: '{{secret.owner_password}}' }, targetName: 'Password' };
