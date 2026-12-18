@@ -147,6 +147,54 @@ describe('secrets list', () => {
   });
 });
 
+describe('secrets and products', () => {
+  const books = { key: 'books', id: 'prod_books' };
+  const ledger = { key: 'ledger', id: 'prod_ledger' };
+  const fileOf = (home: string): Record<string, unknown> => JSON.parse(readFileSync(join(home, '.config', 'hoike-runner', 'secrets.json'), 'utf8')) as Record<string, unknown>;
+
+  it('a secret set is for the products this computer was set up for, or those named with --product', async () => {
+    const all = deps({ products: () => [books, ledger] });
+    expect(await runSecretsCommand(['set', 'owner_password'], all.d)).toBe(0);
+    expect(fileOf(all.home)).toEqual({ owner_password: { value: VALUE, products: ['prod_books', 'prod_ledger'] } });
+    expect(all.out()).toContain('It is for books, ledger only.');
+    const one = deps({ products: () => [books, ledger] });
+    expect(await runSecretsCommand(['set', 'owner_password', '--product', 'ledger'], one.d)).toBe(0);
+    expect(fileOf(one.home)).toEqual({ owner_password: { value: VALUE, products: ['prod_ledger'] } });
+    expect(loadSecrets({ HOME: one.home }).get('owner_password')?.products).toEqual(['prod_ledger']);
+    // Named for a value already there: kept to that product, not asked for again.
+    const narrowed = deps({ env: { HOME: all.home }, products: () => [books, ledger], answers: [] });
+    expect(await runSecretsCommand(['set', 'owner_password', '--product', 'books'], narrowed.d)).toBe(0);
+    expect(narrowed.asked).toEqual([]);
+    expect(fileOf(all.home)).toEqual({ owner_password: { value: VALUE, products: ['prod_books'] } });
+  });
+
+  it('a product this computer was not set up for is refused, and nothing is saved', async () => {
+    const { d, out, home, asked } = deps({ products: () => [books] });
+    expect(await runSecretsCommand(['set', 'owner_password', '--product', 'payroll'], d)).toBe(2);
+    expect(out()).toContain('payroll is not a product this computer was set up for (books)');
+    expect(asked).toEqual([]);
+    expect(() => statSync(join(home, '.config', 'hoike-runner', 'secrets.json'))).toThrow();
+  });
+
+  it('a setup from before ids were kept: the secret is for every product, and that is said', async () => {
+    const { d, out, home } = deps({ products: () => [{ key: 'books' }] });
+    expect(await runSecretsCommand(['set', 'owner_password'], d)).toBe(0);
+    expect(fileOf(home)).toEqual({ owner_password: VALUE });
+    expect(out()).toContain('Run hoike-runner setup again for books');
+  });
+
+  it('list says which products each is for, and that one with none is for every product here', async () => {
+    const { d, out, home } = deps({ products: () => [books, ledger] });
+    setSecret(secretsFileOf(d.env)!, 'owner_password', VALUE, undefined, ['prod_ledger']);
+    setSecret(secretsFileOf(d.env)!, 'owner_email', 'owner@books.test');
+    expect(await runSecretsCommand(['list'], d)).toBe(0);
+    expect(out().replaceAll(home, '~')).toMatchInlineSnapshot(`
+      "owner_email     (file)  on your app’s own sites, for every product on this computer
+      owner_password  (file)  on your app’s own sites, for ledger only"
+    `);
+  });
+});
+
 describe('missing secrets at start', () => {
   it('names what the roles need and the runner lacks, and nothing else', () => {
     const store = loadSecrets({ HOIKE_SECRET_OWNER_EMAIL: 'owner@books.test' });

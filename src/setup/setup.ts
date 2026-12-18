@@ -165,7 +165,7 @@ async function setup(deps: SetupDeps): Promise<number> {
     agent = got.agent;
     if (needRunner) {
       place = placeOf(dir, hoike, got.product.key);
-      record = { hoike: hoike.origin, product: got.product.key, productName, folder: deps.cwd, ...(got.runner !== undefined ? { app: got.runner.appUrl } : {}) };
+      record = { hoike: hoike.origin, product: got.product.key, productId: got.product.id, productName, folder: deps.cwd, ...(got.runner !== undefined ? { app: got.runner.appUrl } : {}) };
       if (got.runner !== undefined) {
         // A new key: a runner still going with the old one is stopped first.
         const before = readKeyFile(place.keyFile);

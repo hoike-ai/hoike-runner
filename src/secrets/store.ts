@@ -13,6 +13,8 @@ import { STORE_KINDS, STORE_NAMES, SecureStoreError, storeOf, type StoreKind } f
 // With no HOIKE_SECRETS_FILE, the file `hoike-runner secrets set` writes is read, when there is one: <config>/hoike-runner/secrets.json.
 // Where the computer has a secure store, `secrets set` keeps the value there and the file says only where (PW1, `secure-store.ts`):
 //                                                {"admin_password": {"store": "keychain", "sites": ["https://login.example-idp.test"]}}
+// `secrets set` also records which products' jobs may use it (their ids, from this computer's setup): {"admin_password": {"store": "keychain", "products": ["…"]}}.
+// One with no `products` (set before they were recorded, or by hand) is for every product this computer runs jobs for.
 
 export interface NamedSecret {
   value: string;
@@ -23,6 +25,11 @@ export interface NamedSecret {
    * With neither, it is typed only on the app's own sites: a site a sign-in recipe from Hoʻike adds is never enough.
    */
   sites?: readonly string[];
+  /**
+   * The products (by id) whose jobs may use it, recorded by `hoike-runner secrets set` from this computer's setup. A job for any other product finds no secret of this name.
+   * Absent: every product this computer runs jobs for.
+   */
+  products?: readonly string[];
 }
 
 export interface SecretStore {
@@ -45,12 +52,16 @@ export interface StoredSecret {
   store: StoreKind;
   origins?: readonly string[];
   sites?: readonly string[];
+  products?: readonly string[];
 }
 /** One name of the secrets file: a value, a value with its sites, or where the value is kept. */
 export type FileEntry = string | NamedSecret | StoredSecret;
 export const isStored = (e: FileEntry | undefined): e is StoredSecret => typeof e === 'object' && 'store' in e;
 
-const sitesSchema = { origins: z.array(originSchema).min(1).max(50).optional(), sites: z.array(originSchema).min(1).max(50).optional() };
+const sitesSchema = {
+  origins: z.array(originSchema).min(1).max(50).optional(), sites: z.array(originSchema).min(1).max(50).optional(),
+  products: z.array(z.string().min(1).max(200)).min(1).max(50).optional(),
+};
 const fileSchema = z.record(z.union([
   z.string(),
   z.object({ value: z.string(), ...sitesSchema }).strict(),
@@ -85,7 +96,7 @@ export function parseSecretsFile(text: string, file: string): Record<string, Fil
   }
   const out: Record<string, FileEntry> = {};
   for (const [name, s] of Object.entries(parsed.data)) {
-    const where = typeof s === 'string' ? undefined : { ...(s.origins !== undefined ? { origins: s.origins } : {}), ...(s.sites !== undefined ? { sites: s.sites } : {}) };
+    const where = typeof s === 'string' ? undefined : placesOf(s);
     out[name] = typeof s === 'string' ? s : 'store' in s ? { store: s.store, ...where } : { value: s.value, ...where };
   }
   return out;
@@ -101,7 +112,51 @@ export function fromStore(name: string, e: StoredSecret, env: NodeJS.ProcessEnv)
     throw new SecretsError(err instanceof SecureStoreError ? `${err.message} If it is locked, unlock it and start the runner again.` : `The secret ${name} could not be read from ${where}.`);
   }
   if (value === undefined) throw new SecretsError(`The secret ${name} is not in ${where} any more. Set it again: hoike-runner secrets set ${name}`);
-  return { value, ...(e.origins !== undefined ? { origins: e.origins } : {}), ...(e.sites !== undefined ? { sites: e.sites } : {}) };
+  return { value, ...placesOf(e) };
+}
+
+/** Where a secret may be typed and for which products: everything of an entry but its value. */
+export const placesOf = (e: { origins?: readonly string[] | undefined; sites?: readonly string[] | undefined; products?: readonly string[] | undefined }): Pick<NamedSecret, 'origins' | 'sites' | 'products'> => ({
+  ...(e.origins !== undefined ? { origins: e.origins } : {}), ...(e.sites !== undefined ? { sites: e.sites } : {}), ...(e.products !== undefined ? { products: e.products } : {}),
+});
+
+/**
+ * The secrets a job for `product` may use: one bound to other products reads as not saved, through the same lookup as a name nobody saved. Every value stays in `values()`, so
+ * redaction still takes out all of them.
+ */
+export function secretsForProduct(store: SecretStore, product: string): SecretStore {
+  const mine = (name: string): boolean => { const p = store.get(name)?.products; return p === undefined || p.includes(product); };
+  return { names: () => store.names().filter(mine), get: (name) => (mine(name) ? store.get(name) : undefined), values: () => store.values() };
+}
+
+const SESSION_VALUE = 'session-value-';
+
+/** `values()` without what a job met on the way: the saved secrets' values alone. */
+export const savedValuesOf = (values: Readonly<Record<string, string>>): Record<string, string> =>
+  Object.fromEntries(Object.entries(values).filter(([k]) => !k.startsWith(SESSION_VALUE)));
+
+/** One job's secrets, and the values it met on the way that are to be taken out of everything too (a session's tokens): never typed, only redacted. */
+export interface JobSecrets extends SecretStore {
+  /** Adds values to redact for the rest of the job. Too short a value is not one redaction could tell from text, and is left. */
+  redactToo(values: Iterable<string>): void;
+}
+
+export function jobSecretsOf(store: SecretStore): JobSecrets {
+  const extra = new Set<string>();
+  let merged: Readonly<Record<string, string>> | undefined;
+  return {
+    names: () => store.names(),
+    get: (name) => store.get(name),
+    values: () => {
+      if (extra.size === 0) return store.values();
+      // Named apart from any secret (a secret's name has no dash), so nothing can take one of these for a secret to type.
+      merged ??= Object.freeze({ ...store.values(), ...Object.fromEntries([...extra].map((v, i) => [`${SESSION_VALUE}${String(i + 1)}`, v])) });
+      return merged;
+    },
+    redactToo: (values) => {
+      for (const v of values) if (typeof v === 'string' && v.length >= MIN_SECRET_LENGTH && !extra.has(v)) { extra.add(v); merged = undefined; }
+    },
+  };
 }
 
 /**

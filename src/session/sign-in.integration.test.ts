@@ -94,7 +94,7 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
   it('a job signs in, then only looks, and no event holds the password', async () => {
     const events: JobEvent[] = [];
     const job = {
-      contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 100,
+      contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 100, secrets: ['owner_email', 'owner_password'],
       target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${app.origin}/`, baseUrls: { web: `${app.origin}/` }, allowedOrigins: [app.origin], productionHosts: [] },
       signIn: { how: 'recipe', role: 'owner', steps, doneWhen, origins: [] }, safety: { writes: 'none', rules: readOnlyRules([app.origin]) }, browser: { device: 'Desktop' },
       work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [
@@ -115,7 +115,7 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
   it('a second job reuses the first one’s session: one sign-in, and the saved file holds no password (PW1)', async () => {
     const sessions = savedSessionsIn(join(dir, 'sessions'));
     const job = (id: string) => ({
-      contract: CONTRACT_VERSION, jobId: id, leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 100,
+      contract: CONTRACT_VERSION, jobId: id, leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 100, secrets: ['owner_email', 'owner_password'],
       target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${app.origin}/`, baseUrls: { web: `${app.origin}/` }, allowedOrigins: [app.origin], productionHosts: [] },
       signIn: { how: 'recipe', role: 'owner', steps, doneWhen, origins: [] }, safety: { writes: 'none', rules: readOnlyRules([app.origin]) }, browser: { device: 'Desktop' },
       work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [

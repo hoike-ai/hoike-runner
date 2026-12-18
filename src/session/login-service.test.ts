@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -12,7 +12,8 @@ import type { EngineEvent } from '../core/types.js';
 import { savedSessionsIn } from '../secrets/saved-sessions.js';
 import { secretStoreOf, type SecretStore } from '../secrets/store.js';
 import { makeExecutor, type ExecutorDeps } from '../serve/execute.js';
-import { LoginServicesError, loadLoginServices, parseLoginServices, setCookiesOf, type LoginServices } from './login-service.js';
+import { SECRET_FIELD_PROBE } from './script-fence.js';
+import { LoginServicesError, cannotUseLoginService, loadLoginServices, parseLoginServices, sessionFromLoginService, setCookiesOf, type LoginServices } from './login-service.js';
 
 // A customer's runner gets a role's session from the login service's own API (an OpenID Connect password grant, an address, or a command), puts it into the browser, and the
 // journey starts signed in with nothing typed. A wrong password is one request and a clear message, never a second try.
@@ -35,6 +36,8 @@ class App { readonly valid = new Set<string>(); }
 /** A fake login service on this computer: a token endpoint (password grant), a session address that sets a cookie, and one that redirects. */
 class LoginServer {
   readonly requests: Array<{ path: string; form: URLSearchParams }> = [];
+  /** The last token the token endpoint gave. */
+  lastToken = '';
   server!: Server;
   origin = '';
   constructor(private readonly app: App) {}
@@ -55,6 +58,7 @@ class LoginServer {
       if (form.get('username') !== EMAIL || form.get('password') !== PASSWORD) return json(401, { error: 'invalid_grant', error_description: 'Invalid user credentials' });
       const token = randomBytes(12).toString('hex');
       this.app.valid.add(token);
+      this.lastToken = token;
       return json(200, { access_token: token, token_type: 'Bearer', expires_in: 300, refresh_token: 'r', scope: form.get('scope') ?? '' });
     }
     if (req.url === '/test-only/session') {
@@ -101,19 +105,37 @@ class Browser extends FixtureDriver {
   async loadState(path: string): Promise<void> {
     const t = readFileSync(path, 'utf8');
     this.loaded.push(t);
-    this.jar.push(...(JSON.parse(t) as { cookies: Browser['jar'] }).cookies);
+    const state = JSON.parse(t) as { cookies: Browser['jar']; origins?: Array<{ localStorage: Array<{ name: string; value: string }> }> };
+    this.jar.push(...state.cookies);
+    for (const o of state.origins ?? []) for (const i of o.localStorage) this.storage[i.name] = i.value;
+  }
+  /** The page's local storage. */
+  storage: Record<string, string> = {};
+  /** What a page script wrote into the page. */
+  private shown: string[] = [];
+  /** A page script reads what a page could, every cookie (as if none were httpOnly) and local storage, and writes it into the page, where the step's read of the page sees it. */
+  override async evalScript(js: string): Promise<{ value: unknown; truncated: boolean }> {
+    const read = js === 'document.cookie' ? this.jar.map((c) => `${c.name}=${c.value}`).join('; ') : js === 'JSON.stringify(localStorage)' ? JSON.stringify(this.storage) : undefined;
+    if (read === undefined) return super.evalScript(js);
+    this.shown.push(read);
+    return { value: read, truncated: false };
+  }
+  override async snapshot(): ReturnType<FixtureDriver['snapshot']> {
+    const s = await super.snapshot();
+    return { ...s, elements: [...s.elements, ...this.shown.map((name, i) => ({ ref: `@e${String(20 + i)}`, role: 'paragraph', name }))] };
   }
   async clearCookies(): Promise<void> { this.jar = []; }
   /** The in-page guard, as Hoʻike's own runner asks it: whether the document may write now. */
   private writing = false;
   async reviewBatch(commands: readonly ReviewCommand[]): Promise<ReviewCommandResult[]> {
     for (const c of commands) if (c.kind === 'eval' && c.script.includes('signIn')) this.writing = !c.script.includes('signIn("")');
-    return commands.map(() => ({ ok: true, value: this.writing }));
+    // The script fence's look for a filled password field: there is none on these pages.
+    return commands.map((c) => ({ ok: true, value: c.kind === 'eval' && c.script === SECRET_FIELD_PROBE ? 'empty' : this.writing }));
   }
   typed(): boolean { return this.sent.some((e) => e.kind === 'fill' || e.kind === 'type'); }
 }
 
-const journey = (): Job => ({
+const journey = (extra: Array<{ id: string; event: { kind: string; payload?: unknown } }> = []): Job => ({
   contract: CONTRACT_VERSION, jobId: `job_${randomBytes(3).toString('hex')}`, leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 60,
   target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], productionHosts: [] },
   signIn: {
@@ -122,7 +144,7 @@ const journey = (): Job => ({
   },
   secrets: ['owner_email', 'owner_password'],
   safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
-  work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [{ id: 's1', event: { kind: 'navigate', payload: '/' }, checks: [{ kind: 'text', contains: 'Hello owner' }] }] },
+  work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [{ id: 's1', event: { kind: 'navigate', payload: '/' }, checks: [{ kind: 'text', contains: 'Hello owner' }] }, ...extra] },
 } as unknown as Job);
 
 const app = new App();
@@ -143,7 +165,7 @@ const grant = (over: Record<string, unknown> = {}): unknown => ({
 });
 const servicesOf = (...entries: unknown[]): LoginServices => parseLoginServices(JSON.stringify({ signIns: entries }), 'sign-in.json');
 
-function runner(over: { services?: LoginServices; secrets?: SecretStore; deps?: Partial<ExecutorDeps> } = {}) {
+function runner(over: { services?: LoginServices; secrets?: SecretStore; deps?: Partial<ExecutorDeps>; job?: () => Job } = {}) {
   const sessions = savedSessionsIn(join(scratch(), 'sessions'));
   const browsers: Browser[] = [];
   const secrets = over.secrets ?? secretsFor();
@@ -153,7 +175,7 @@ function runner(over: { services?: LoginServices; secrets?: SecretStore; deps?: 
       keyType: 'customer', version: '1', env: {}, secrets, lookup: async () => [{ address: '93.184.216.34', family: 4 }], savedSessions: sessions, reuseCheckMs: 50,
       ...(over.services !== undefined ? { loginServices: () => over.services } : {}),
       createDriver: () => { const b = new Browser(app); browsers.push(b); return b; }, ...over.deps,
-    })(journey(), { signal: new AbortController().signal, lost: false, secrets, emit: async (e: JobEvent) => { events.push(e); } } as never);
+    })((over.job ?? journey)(), { signal: new AbortController().signal, lost: false, secrets, emit: async (e: JobEvent) => { events.push(e); } } as never);
     return { events, end: events.at(-1) as Extract<JobEvent, { type: 'finished' }>, browser: browsers.at(-1) };
   };
   return { run, sessions, browsers };
@@ -318,10 +340,116 @@ describe('the sign-in file', () => {
     expect(browser!.typed()).toBe(true);
   });
 
-  it('plain http only to this computer or the app’s own sites', async () => {
-    const r = runner({ services: servicesOf(grant({ from: { ...(grant() as { from: object }).from, tokenUrl: 'http://login.books.test/token' } })), secrets: secretsFor(PASSWORD, ['http://login.books.test']) });
-    const { end } = await r.run();
-    expect((end.summary as { reason: string }).reason).toMatch(/without https/);
+  it('plain http only to this computer, or where each secret was allowed by name', async () => {
+    const http = (sites: string[]) => runner({ services: servicesOf(grant({ from: { ...(grant() as { from: object }).from, tokenUrl: 'http://login.books.test/token' } })), secrets: secretsFor(PASSWORD, sites) }).run();
+    expect(((await http([])).end.summary as { reason: string }).reason).toMatch(/without https/);
+    // Allowed by name: the request is made (and fails here, as there is nothing at that address).
+    expect(((await http(['http://login.books.test'])).end.summary as { error: string }).error).toBe('sign_in_failed');
+  });
+
+  it('is read once and judged by what was opened: a link, or a file in a folder others may change, is refused', () => {
+    if (typeof process.getuid !== 'function') return;
+    const real = write(JSON.stringify({ signIns: [] }));
+    const link = join(scratch(), 'link.json');
+    symlinkSync(real, link);
+    expect(() => loadLoginServices({ HOIKE_SIGN_IN_FILE: link })).toThrow(/is a link/);
+    const open = join(scratch(), 'shared');
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const inOpen = join(open, 'sign-in.json');
+    writeFileSync(inOpen, JSON.stringify({ signIns: [] }), { mode: 0o600 });
+    expect(() => loadLoginServices({ HOIKE_SIGN_IN_FILE: inOpen })).toThrow(/folder .* can be changed by other users/);
+    expect(loadLoginServices({ HOIKE_SIGN_IN_FILE: real })).toBeDefined();
+  });
+});
+
+describe('what the session holds stays on this computer', () => {
+  const readsBack = [{ id: 's2', event: { kind: 'script', payload: 'document.cookie' } }, { id: 's3', event: { kind: 'script', payload: 'JSON.stringify(localStorage)' } }];
+
+  it('a page script that reads the token cookie or local storage gets [redacted], in a fresh session and in one kept from before', async () => {
+    const r = runner({ services: servicesOf(grant({ put: [{ cookie: 'sid' }, { localStorage: 'token' }] })), job: () => journey(readsBack) });
+    for (const round of ['fresh', 'kept']) {
+      const before = idp.hits(TOKEN_PATH);
+      const { end, events } = await r.run();
+      expect(end.status, `${round}: ${JSON.stringify(events)}`).toBe('passed');
+      expect(idp.hits(TOKEN_PATH) - before).toBe(round === 'fresh' ? 1 : 0);
+      const said = JSON.stringify(events);
+      expect(said).not.toContain(idp.lastToken);
+      expect(said, JSON.stringify(events.filter((e) => e.type === 'step').slice(1))).toContain('sid=[redacted]');
+      expect(said).toContain('[redacted]');
+    }
+  });
+
+  it('a token cookie is httpOnly unless the entry says otherwise', async () => {
+    const cookieOf = async (put: unknown): Promise<{ httpOnly?: boolean }> => {
+      const { browser } = await runner({ services: servicesOf(grant({ put })) }).run();
+      return (JSON.parse(browser!.loaded[0]!) as { cookies: Array<{ httpOnly?: boolean }> }).cookies[0]!;
+    };
+    expect((await cookieOf([{ cookie: 'sid' }])).httpOnly).toBe(true);
+    expect((await cookieOf([{ cookie: 'sid', httpOnly: false }])).httpOnly).toBe(false);
+  });
+
+  it('every value the service answered is told to redaction, and only the entry’s site gets cookies or storage', async () => {
+    const token = `tok-${randomBytes(9).toString('hex')}`;
+    const told: string[] = [];
+    const answer = { access_token: token, id_token: `${token}-id`, refresh_token: `${token}-refresh`, expires_in: 300, cookies: [{ name: 'api', value: 'api-session-1234', domain: 'api.books.test' }], origins: [{ origin: 'https://api.books.test', localStorage: [{ name: 'k', value: 'api-storage-1234' }] }] };
+    const fakeFetch = async (): Promise<Response> => new Response(JSON.stringify(answer), { status: 200, headers: [['content-type', 'application/json'], ['set-cookie', 'KC_SSO=sso-session-value; Path=/; HttpOnly']] });
+    const entry = servicesOf(grant({ from: { ...(grant() as { from: object }).from, tokenUrl: 'https://sso.books.test/token' }, put: [{ cookie: 'access_token' }] })).find(SITE, 'owner')!;
+    const state = await sessionFromLoginService(entry, { secrets: secretsFor(PASSWORD, ['https://sso.books.test']), redactToo: (v) => told.push(...v), fetch: fakeFetch as typeof fetch });
+    expect(told).toEqual(expect.arrayContaining([token, `${token}-id`, `${token}-refresh`, 'sso-session-value', 'api-session-1234', 'api-storage-1234']));
+    expect(state.cookies.map((c) => [c.name, c.domain, c.httpOnly])).toEqual([['access_token', 'books.test', true]]);
+    expect(state.origins).toEqual([]);
+  });
+
+  it('a command that fails is quoted with every value redacted, the session’s too', async () => {
+    const script = 'process.stderr.write("refused " + process.env.HOIKE_SECRET_OWNER_TOKEN + "\\n"); process.exit(2)';
+    const entry = servicesOf({ site: SITE, role: 'owner', from: { kind: 'command', run: [process.execPath, '-e', script], secrets: ['owner_token'] }, put: [{ cookie: 'sid' }] }).find(SITE, 'owner')!;
+    const err = await sessionFromLoginService(entry, { secrets: secretsFor() }).then(() => undefined, (e: unknown) => e as Error);
+    expect(err?.message).toContain('It said: refused [redacted]');
+  });
+});
+
+describe('where secrets go is this computer’s to say, never the job’s', () => {
+  const sso = 'http://sso.corp.example';
+  const entryAt = (tokenUrl: string) => servicesOf(grant({ from: { ...(grant() as { from: object }).from, tokenUrl } })).find(SITE, 'owner')!;
+  const plain = secretStoreOf({ owner_email: EMAIL, owner_password: PASSWORD, books_client_secret: CLIENT_SECRET });
+
+  it('a job that lists the login service among its origins does not make it allowed, over http or https', () => {
+    expect(cannotUseLoginService(entryAt(`${sso}/token`), plain)).toMatch(/without https/);
+    expect(cannotUseLoginService(entryAt('https://sso.corp.example/token'), plain)).toMatch(/may not send .* to https:\/\/sso\.corp\.example/);
+  });
+
+  it('the entry’s own site, or the secret’s own sites, are', () => {
+    expect(cannotUseLoginService(entryAt(`${SITE}/token`), plain)).toBeUndefined();
+    expect(cannotUseLoginService(entryAt('https://sso.corp.example/token'), secretsFor(PASSWORD, ['https://sso.corp.example']))).toBeUndefined();
+    expect(cannotUseLoginService(entryAt(`${sso}/token`), secretsFor(PASSWORD, [sso]))).toBeUndefined();
+  });
+
+  it('a job whose allowed origins include another site gets the session put for the entry’s site only', async () => {
+    const job = (): Job => { const j = journey() as unknown as { target: { allowedOrigins: string[] }; safety: { rules: unknown } }; j.target.allowedOrigins = [SITE, EVIL]; j.safety.rules = readOnlyRules([SITE, EVIL]); return j as unknown as Job; };
+    const r = runner({ services: servicesOf({ site: SITE, role: 'owner', from: { kind: 'url', url: `${idp.origin}/test-only/session`, form: { email: '{{secret.owner_email}}', password: '{{secret.owner_password}}' } } }), job });
+    const { end, browser } = await r.run();
+    expect(end.status, JSON.stringify(end)).toBe('passed');
+    expect(browser!.loaded[0]).toContain('"sid"');
+    expect(browser!.loaded[0]).not.toContain('evil');
+  });
+});
+
+describe('an entry is for the products it names', () => {
+  it('a job for another product does not use it, and types its recipe', async () => {
+    const r = runner({ services: servicesOf(grant({ products: ['ledger'] })) });
+    const { end, browser } = await r.run();
+    expect(end.status, JSON.stringify(end)).toBe('passed');
+    expect(browser!.typed()).toBe(true);
+  });
+
+  it('a job for a product it names, by id or by the key setup recorded, uses it', async () => {
+    for (const [products, here] of [[['books'], []], [['books-key'], [{ key: 'books-key', id: 'books' }]]] as const) {
+      const r = runner({ services: servicesOf(grant({ products })), deps: { products: () => here } });
+      const { end, browser } = await r.run();
+      expect(end.status, JSON.stringify(end)).toBe('passed');
+      expect(browser!.typed()).toBe(false);
+    }
   });
 });
 

@@ -95,6 +95,27 @@ describe('the names a journey needs', () => {
   });
 });
 
+describe('a secret saved for other products', () => {
+  it('is, for this product’s job, one that is not saved: the same code and words, before any browser opens', async () => {
+    const job = jobOf(lockout, ['lockout_password']);
+    const other = await run(job, { secrets: secretStoreOf({ lockout_password: { value: PASSWORD, products: ['ledger'] } }) });
+    const none = await run(job, { secrets: secretStoreOf({ admin_password: PASSWORD }) });
+    expect(other.browsers).toBe(0);
+    expect(none.browsers).toBe(0);
+    expect(other.finished.summary).toEqual(none.finished.summary);
+    expect(other.finished).toMatchObject({ status: 'error', summary: { error: 'missing_secrets' } });
+    expect(other.typed).toEqual([]);
+  });
+
+  it('is typed by a job for a product it is saved for, and so is one saved before products were kept', async () => {
+    for (const secret of [{ value: PASSWORD, products: ['ledger', 'p'] }, PASSWORD]) {
+      const { finished, typed } = await run(jobOf(lockout, ['lockout_password']), { secrets: secretStoreOf({ lockout_password: secret }) });
+      expect(finished.status, JSON.stringify(finished)).toBe('passed');
+      expect(typed.some((e) => e.payload === PASSWORD)).toBe(true);
+    }
+  });
+});
+
 describe('a secret in a journey step, on the customer\'s runner', () => {
   it('is typed on the app\'s own site, beside a literal wrong password; nothing else holds the value', async () => {
     const { finished, typed, steps, events } = await run(jobOf(lockout, ['lockout_password']), { secrets: secretStoreOf({ lockout_password: PASSWORD }) });

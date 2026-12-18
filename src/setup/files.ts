@@ -22,6 +22,8 @@ export interface Place {
 export interface ProductRecord {
   hoike: string;
   product: string;
+  /** The product's id, as jobs name it. Absent in a record written before it was kept, until setup signs in for the product again. */
+  productId?: string;
   productName: string;
   /** Absent when the app is on a public address: Hoʻike opens it itself, and this computer runs nothing. */
   app?: string;
@@ -102,7 +104,7 @@ export function readProduct(file: string): ProductRecord | undefined {
   try {
     const r = JSON.parse(readFileSync(file, 'utf8')) as Partial<ProductRecord>;
     if (typeof r.hoike !== 'string' || typeof r.product !== 'string' || typeof r.folder !== 'string') return undefined;
-    return { hoike: r.hoike, product: r.product, productName: typeof r.productName === 'string' ? r.productName : r.product, folder: r.folder, ...(typeof r.app === 'string' ? { app: r.app } : {}) };
+    return { hoike: r.hoike, product: r.product, ...(typeof r.productId === 'string' && r.productId !== '' ? { productId: r.productId } : {}), productName: typeof r.productName === 'string' ? r.productName : r.product, folder: r.folder, ...(typeof r.app === 'string' ? { app: r.app } : {}) };
   } catch {
     return undefined;
   }

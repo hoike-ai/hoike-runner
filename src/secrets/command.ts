@@ -5,7 +5,7 @@ import type { SignInNeed } from '../contract/transport.js';
 import { ownFolder, writePrivateFile } from '../setup/files.js';
 import { savedSessionsOf, type SavedSessions } from './saved-sessions.js';
 import { STORE_NAMES, SecureStoreError, secureStoreFor, storeOf, type SecureStore, type StoreKind } from './secure-store.js';
-import { ENV_PREFIX, SECRET_NAME, SecretsError, isStored, loadSecrets, parseSecretsFile, secretStoreOf, secretsFileOf, type FileEntry, type NamedSecret, type SecretStore } from './store.js';
+import { ENV_PREFIX, SECRET_NAME, SecretsError, isStored, loadSecrets, parseSecretsFile, placesOf, secretStoreOf, secretsFileOf, type FileEntry, type NamedSecret, type SecretStore } from './store.js';
 
 export { secretsFileOf } from './store.js';
 
@@ -30,6 +30,8 @@ export interface SecretsCommandDeps {
   platform?: NodeJS.Platform;
   /** The addresses of the apps this computer runs a runner for, as setup recorded them. */
   apps?: () => readonly string[];
+  /** The products setup signed this computer in for: the key a person names, and the id jobs name (absent in a record written before it was kept). */
+  products?: () => ReadonlyArray<{ key: string; id?: string | undefined }>;
 }
 
 const PICKED_UP = 'A running runner picks this up by itself.';
@@ -41,7 +43,7 @@ function sayOwnAddressOnly(name: string, deps: SecretsCommandDeps): void {
   deps.say(`  hoike-runner secrets set ${name} --site https://login.example.com`);
 }
 
-const USAGE = 'usage: hoike-runner secrets set <name> [--site <origin>]... | secrets unset <name> | secrets list | secrets clear-sessions';
+const USAGE = 'usage: hoike-runner secrets set <name> [--site <origin>]... [--product <key>]... | secrets unset <name> | secrets list | secrets clear-sessions';
 const setHint = (name: string): string => `Run hoike-runner secrets set ${name} and type the value at the prompt.`;
 
 /** 0 done, 2 asked wrongly, 78 something to fix first (the file), 1 the value was refused. */
@@ -55,23 +57,44 @@ export async function runSecretsCommand(argv: readonly string[], deps: SecretsCo
   return sub === undefined || sub === '--help' || sub === '-h' ? 0 : 2;
 }
 
-/** `--site <origin>` pairs after the name, as origins; undefined when anything else is there (it could be a value, which is never read or repeated). */
-function sitesIn(args: readonly string[]): string[] | undefined {
+/**
+ * `--site <origin>` and `--product <key>` pairs after the name; undefined when anything else is there (it could be a value, which is never read or repeated). A site is an origin
+ * as the browser says it: no path, no user name, nothing a shell or a file could take for more. A product key is letters, digits, `-` and `_`.
+ */
+function optionsIn(args: readonly string[]): { sites: string[]; products: string[] } | undefined {
   const sites: string[] = [];
+  const products: string[] = [];
   for (let i = 0; i < args.length; i += 2) {
-    const site = args[i] === '--site' ? args[i + 1] : undefined;
-    // An origin as the browser says it: no path, no user name, nothing a shell or a file could take for more.
-    const origin = site !== undefined && /^https?:\/\/[^\s/@]+\/?$/i.test(site) ? originOf(site) : undefined;
+    const [flag, v] = [args[i], args[i + 1]];
+    if (flag === '--product' && v !== undefined && /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(v)) { if (!products.includes(v)) products.push(v); continue; }
+    const origin = flag === '--site' && v !== undefined && /^https?:\/\/[^\s/@]+\/?$/i.test(v) ? originOf(v) : undefined;
     if (origin === undefined) return undefined;
     if (!sites.includes(origin)) sites.push(origin);
   }
-  return sites;
+  return { sites, products };
+}
+
+/**
+ * The product ids a secret set now is for: the products named with `--product`, else every product setup signed this computer in for. Undefined, with what was said, when a
+ * name is no product of this computer's. An empty list: none is known by id here (a setup from before ids were kept), and the secret is for every product.
+ */
+function productsFor(named: readonly string[], deps: SecretsCommandDeps): string[] | undefined {
+  const here = deps.products?.() ?? [];
+  const unknown = named.filter((k) => !here.some((p) => p.key === k));
+  if (unknown.length > 0) {
+    deps.say(`${unknown.join(', ')} ${unknown.length === 1 ? 'is not a product' : 'are not products'} this computer was set up for${here.length > 0 ? ` (${here.map((p) => p.key).join(', ')})` : ''}. Nothing was saved.`);
+    return undefined;
+  }
+  const chosen = named.length > 0 ? here.filter((p) => named.includes(p.key)) : here;
+  if (chosen.some((p) => p.id === undefined)) deps.say(`Run hoike-runner setup again for ${chosen.filter((p) => p.id === undefined).map((p) => p.key).join(', ')} to keep secrets to that product: until then, they are for every product on this computer.`);
+  return chosen.some((p) => p.id === undefined) ? [] : chosen.map((p) => p.id!);
 }
 
 async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<number> {
   const { say } = deps;
-  const sites = sitesIn(args.slice(1));
-  if (!deps.interactive || (sites === undefined && args.slice(1).some((a) => a !== '--site' && !/^https?:\/\//i.test(a)))) {
+  const options = optionsIn(args.slice(1));
+  const sites = options?.sites;
+  if (!deps.interactive || (options === undefined && args.slice(1).some((a) => a !== '--site' && a !== '--product' && !/^https?:\/\//i.test(a)))) {
     say('hoike-runner secrets set asks for the value at a prompt that doesn’t show it. Run it in a terminal and type the value there: it never takes one from a pipe or the command line.');
     return 2;
   }
@@ -82,6 +105,10 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
     say(`"${name.slice(0, 60)}" is not a secret name: use lower-case letters, digits and _, starting with a letter, as in admin_password.`);
     return 2;
   }
+  // A secret is for the products this computer was set up for (or those named): a job for another product finds no secret of this name.
+  const products = productsFor(options!.products, deps);
+  if (products === undefined) return 2;
+  const forWhom = products.length > 0 ? ` It is for ${productKeys(products, deps).join(', ')} only.` : '';
   const where = secretsFileOf(deps.env);
   if (where === undefined) { say('There is nowhere to keep it: set HOME, or HOIKE_SECRETS_FILE to the file to use.'); return 78; }
   // Read before asking, so a file that can't be used costs nobody their typing.
@@ -97,15 +124,19 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
     if (!/^y(es)?$/i.test(answer?.trim() ?? '')) { say('Nothing was saved.'); return 1; }
   }
   // A value that is there is not asked for again.
-  if (had !== undefined && sites.length > 0) {
-    try { allowSites(where, name, sites); } catch (err) {
+  const named = options!.products.length > 0;
+  if (had !== undefined && (sites.length > 0 || named)) {
+    try {
+      if (sites.length > 0) allowSites(where, name, sites);
+      if (named) keepToProducts(where, name, products);
+    } catch (err) {
       say(err instanceof SecretsError ? `${err.message} Nothing was saved.` : 'The secrets file could not be written. Nothing was saved.');
       return err instanceof SecretsError ? 1 : 78;
     }
     const limited = typeof had === 'object' && had.origins !== undefined;
     // Where a password may be typed changed: a session signed in under the old sites is not kept.
     savedSessionsOf(deps.env)?.dropNaming([name]);
-    say(`${name} may now be typed on ${sites.join(', ')}${limited ? '' : ' too, besides your app’s own sites'}. ${PICKED_UP}`);
+    say(`${sites.length > 0 ? `${name} may now be typed on ${sites.join(', ')}${limited ? '' : ' too, besides your app’s own sites'}.` : `${name} is kept.`}${named ? forWhom : ''} ${PICKED_UP}`);
     return 0;
   }
   const value = await deps.ask(`Value for ${name} (not shown): `);
@@ -118,12 +149,12 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
   let fellBack = '';
   try {
     try {
-      held = setSecret(where, name, value, secure).held;
+      held = setSecret(where, name, value, secure, products).held;
     } catch (err) {
       if (!(err instanceof SecureStoreError)) throw err;
       // The store said no (locked, refused): the file, as on a computer with none, and the person is told.
       fellBack = `${err.message} `;
-      held = setSecret(where, name, value).held;
+      held = setSecret(where, name, value, undefined, products).held;
     }
     if (sites.length > 0) allowSites(where, name, sites);
   } catch (err) {
@@ -135,7 +166,7 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
   // A new value: the sessions signed in with the old one are not trusted again.
   savedSessionsOf(deps.env)?.dropNaming([name]);
   const at = held === 'file' ? where.path : `${STORE_NAMES[held]} (its sites in ${where.path})`;
-  say(`${fellBack}Saved ${name} in ${at}${sites.length > 0 ? `, to be typed on ${sites.join(', ')} too, besides your app’s own sites` : ''}. ${PICKED_UP}`);
+  say(`${fellBack}Saved ${name} in ${at}${sites.length > 0 ? `, to be typed on ${sites.join(', ')} too, besides your app’s own sites` : ''}.${forWhom} ${PICKED_UP}`);
   const kept = typeof had === 'object' && (had.origins !== undefined || had.sites !== undefined);
   if (sites.length === 0 && !kept) sayOwnAddressOnly(name, deps);
   return 0;
@@ -198,11 +229,12 @@ function readFileOf(path: string): Record<string, FileEntry> {
  * value goes to that store and the file says only where; else into the file. The file is written whole to a new file of mode 600 and moved into place. Throws `SecretsError`
  * (no value in it) for a value or a file that can't be used, and `SecureStoreError` when the store refused it (the file is then unchanged).
  */
-export function setSecret(where: { path: string; ownFolder: boolean }, name: string, value: string, secure?: SecureStore): { name: string; path: string; held: StoreKind | 'file' } {
+export function setSecret(where: { path: string; ownFolder: boolean }, name: string, value: string, secure?: SecureStore, products?: readonly string[]): { name: string; path: string; held: StoreKind | 'file' } {
   secretStoreOf({ [name]: value });
   const all = readFileOf(where.path);
   const was = all[name];
-  const sites = typeof was === 'object' ? { ...(was.origins !== undefined ? { origins: was.origins } : {}), ...(was.sites !== undefined ? { sites: was.sites } : {}) } : {};
+  // The sites it had stay; so do its products, unless this names them.
+  const sites = { ...(typeof was === 'object' ? placesOf(was) : {}), ...(products !== undefined && products.length > 0 ? { products } : {}) };
   if (secure !== undefined) {
     secure.set(name, value);
     all[name] = { store: secure.kind, ...sites };
@@ -223,10 +255,28 @@ export function allowSites(where: { path: string; ownFolder: boolean }, name: st
   if (was === undefined) throw new SecretsError(`There is no secret named ${name} in ${where.path}.`);
   const s: Exclude<FileEntry, string> = typeof was === 'string' ? { value: was } : was;
   const add = (to: readonly string[] | undefined): string[] => [...new Set([...(to ?? []), ...sites])];
-  const held = isStored(s) ? { store: s.store } : { value: s.value };
+  const held = { ...(isStored(s) ? { store: s.store } : { value: s.value }), ...(s.products !== undefined ? { products: s.products } : {}) } as { value: string } | { store: StoreKind };
   all[name] = s.origins !== undefined ? { ...held, origins: add(s.origins) } : { ...held, sites: add(s.sites) };
   writeAll(where, all);
 }
+
+/** Keeps the secret `name` to the products `ids`; an empty list: for every product. The value and its sites are kept as they are. Throws `SecretsError` when there is none. */
+export function keepToProducts(where: { path: string; ownFolder: boolean }, name: string, ids: readonly string[]): void {
+  const all = readFileOf(where.path);
+  const was = all[name];
+  if (was === undefined) throw new SecretsError(`There is no secret named ${name} in ${where.path}.`);
+  const s: Exclude<FileEntry, string> = typeof was === 'string' ? { value: was } : was;
+  const { products: _old, ...rest } = s;
+  const next = { ...rest, ...(ids.length > 0 ? { products: ids } : {}) } as Exclude<FileEntry, string>;
+  all[name] = !isStored(next) && next.origins === undefined && next.sites === undefined && next.products === undefined ? next.value : next;
+  writeAll(where, all);
+}
+
+/** The keys of product ids, as setup recorded them; an id it has no key for is said as it is. */
+const productKeys = (ids: readonly string[], deps: SecretsCommandDeps): string[] => {
+  const here = deps.products?.() ?? [];
+  return ids.map((id) => here.find((p) => p.id === id)?.key ?? id);
+};
 
 function writeAll(where: { path: string; ownFolder: boolean }, all: Record<string, FileEntry>): void {
   secretStoreOf(Object.fromEntries(Object.entries(all).filter((e): e is [string, string | NamedSecret] => !isStored(e[1]))));
@@ -253,7 +303,7 @@ async function list(deps: SecretsCommandDeps): Promise<number> {
   const hw = Math.max(0, ...names.map((n) => holder(n).length));
   for (const n of names) {
     const who = whoNeeds(needs, n);
-    say(`${n.padEnd(width)}  ${holder(n).padEnd(hw)}  ${sitesOf(store.get(n)!)}${who !== '' ? `  needed by ${who}` : ''}`.trimEnd());
+    say(`${n.padEnd(width)}  ${holder(n).padEnd(hw)}  ${sitesOf(store.get(n)!)}${forProducts(store.get(n)!, deps)}${who !== '' ? `  needed by ${who}` : ''}`.trimEnd());
   }
   for (const line of missingSecrets(needs, store)) say(line);
   return 0;
@@ -265,6 +315,10 @@ const HOLDERS: Record<StoreKind, string> = { keychain: 'Keychain', 'credential-m
 /** Where a secret is typed, in words. */
 const sitesOf = (s: NamedSecret): string =>
   s.origins !== undefined ? `only on ${s.origins.join(', ')}` : `on your app’s own sites${s.sites !== undefined ? ` and ${s.sites.join(', ')}` : ''}`;
+
+/** Which products' jobs may use it, in words: said once this computer was set up for a product. */
+const forProducts = (s: NamedSecret, deps: SecretsCommandDeps): string =>
+  s.products !== undefined ? `, for ${productKeys(s.products, deps).join(', ')} only` : (deps.products?.() ?? []).length > 0 ? ', for every product on this computer' : '';
 
 const whoNeeds = (needs: readonly SignInNeed[], name: string): string =>
   needs.filter((r) => r.names.includes(name)).map((r) => `${r.roleName} (${r.product})`).join(', ');

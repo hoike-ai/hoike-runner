@@ -17,7 +17,7 @@ import { deviceClassOf } from '../review/contracts/device.js';
 import { withOriginGuard } from '../screens/origin-guard.js';
 import { secretsForJob, withNamedSecrets } from '../secrets/named-secrets.js';
 import { recipeHashOf, stateForSites, type SavedSessions, type SessionKey } from '../secrets/saved-sessions.js';
-import { withoutSecrets, type SecretStore } from '../secrets/store.js';
+import { savedValuesOf, withoutSecrets, type SecretStore } from '../secrets/store.js';
 import { originOf } from '../contract/parts.js';
 import { secretsFoundIn } from '../contract/safety.js';
 import { secretsNamed } from '../contract/sign-in.js';
@@ -64,6 +64,10 @@ export interface OpenBrowserDeps {
    * session is tried first, else one is asked for, once, and the recipe's `doneWhen` must hold. Absent: the recipe is typed.
    */
   loginService?: LoginService | undefined;
+  /**
+   * Told the values of a session from the login service, the one asked for and one restored for it, to be redacted for the rest of the job as secrets are (`jobSecretsOf`).
+   */
+  redactToo?: ((values: readonly string[]) => void) | undefined;
   /** Runs a sign-in recipe. Default: a new one. */
   engine?: StepEngine | undefined;
   /** In a container: how it reaches the apps of the computer it runs on (`net/host-forwarder.ts`). */
@@ -92,20 +96,22 @@ export interface SessionBrowser {
  * Saving and loading this job's signed-in session (PW1), on the browser itself. Undefined when there is nothing to do it with. Only the sites a password may be typed on are kept
  * and loaded (`signInSites`); a state with a secret's value anywhere in it is never kept. A failure to save or load costs a sign-in, never the job.
  */
-function sessionReuse(job: Job, raw: BrowserDriver, sessions: SavedSessions | undefined, secrets: SecretStore, service: LoginService | undefined): { restore(): Promise<boolean>; forget(): Promise<void>; keep(): Promise<void> } | undefined {
+function sessionReuse(job: Job, raw: BrowserDriver, sessions: SavedSessions | undefined, secrets: SecretStore, service: LoginService | undefined, redactToo: ((values: readonly string[]) => void) | undefined): { restore(): Promise<boolean>; forget(): Promise<void>; keep(): Promise<void> } | undefined {
   const { signIn, target } = job;
   if (sessions === undefined || signIn.how !== 'recipe' || raw.saveState === undefined || raw.loadState === undefined) return undefined;
   const site = originOf(target.baseUrl);
   if (site === undefined) return undefined;
   const key: SessionKey = { product: target.product.id, role: signIn.role, site };
-  // A session from the login service is kept under its entry too: another entry gets a new one. Its cookies are the app's own sites' only.
+  // A session from the login service is kept under its entry too: another entry gets a new one. Its cookies are the entry's site's only.
   const recipe = recipeHashOf(service === undefined ? signIn : { signIn, service });
-  const sites = service === undefined ? signInSites(job, secrets) : [...target.allowedOrigins];
+  const sites = service === undefined ? signInSites(job, secrets) : [service.site];
   const names = [...new Set([...secretsNamed(signIn), ...(service !== undefined ? secretsOfLoginService(service) : [])])];
   return {
     async restore() {
       const state = sessions.read(key, recipe, sites);
       if (state === undefined) return false;
+      // The login service's tokens are as secret in a session kept from an earlier job as in a fresh one.
+      if (service !== undefined) redactToo?.([...state.cookies.map((c) => c.value), ...state.origins.flatMap((o) => o.localStorage.map((i) => i.value))]);
       try {
         await sessions.withScratch(async (path) => {
           writePrivateFile(path, JSON.stringify(state));
@@ -125,9 +131,11 @@ function sessionReuse(job: Job, raw: BrowserDriver, sessions: SavedSessions | un
       try {
         await sessions.withScratch(async (path) => {
           await raw.saveState!(path);
-          // An app that keeps a value in a cookie or in storage: that entry is never kept (`withoutSecretEntries`), and what is left is checked once more.
-          const state = withoutSecretEntries(stateForSites(JSON.parse(readFileSync(path, 'utf8')) as unknown, sites), secrets.values());
-          if (secretsFoundIn(state, secrets.values()).length > 0 || (state.cookies.length === 0 && state.origins.length === 0)) { sessions.drop(key); return; }
+          // An app that keeps a value in a cookie or in storage: that entry is never kept (`withoutSecretEntries`), and what is left is checked once more. The session's own
+          // tokens are what is kept (in this user's own folder), so they are judged by the saved secrets alone: they stay redacted in everything the job sends.
+          const saved = savedValuesOf(secrets.values());
+          const state = withoutSecretEntries(stateForSites(JSON.parse(readFileSync(path, 'utf8')) as unknown, sites), saved);
+          if (secretsFoundIn(state, saved).length > 0 || (state.cookies.length === 0 && state.origins.length === 0)) { sessions.drop(key); return; }
           sessions.write(key, { recipe, names }, state);
         });
       } catch {
@@ -200,7 +208,8 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     // On Hoʻike's own runner the values are for the sign-in alone: after it they only redact (a picture must never show one).
     let typingOpen = true;
     let here = [...allowedOrigins, ...(signIn.how === 'recipe' ? signIn.origins : [])];
-    const d = deps.secrets !== undefined && deps.secrets.names().length > 0 ? withNamedSecrets(raw, { secrets: secretsForJob(deps.secrets, jobSecrets(job)), allowedOrigins: () => here, siteless: () => (deps.secretsFromHoike === true ? here : target.allowedOrigins), typing: () => typingOpen }) : raw;
+    // A session from the login service needs the wall too, secrets or none: what it holds is taken out of everything the page says.
+    const d = deps.secrets !== undefined && (deps.secrets.names().length > 0 || deps.loginService !== undefined) ? withNamedSecrets(raw, { secrets: secretsForJob(deps.secrets, jobSecrets(job)), allowedOrigins: () => here, siteless: () => (deps.secretsFromHoike === true ? here : target.allowedOrigins), typing: () => typingOpen }) : raw;
     started({ kill });
 
     // agent-browser reads the init script and the proxy when the browser STARTS, which is this first command.
@@ -212,7 +221,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     if (signInKey !== undefined) {
       const own = deps.signInWritesOnce !== true && deps.secretsFromHoike !== true;
       const service = own ? deps.loginService : undefined;
-      const reuse = own ? sessionReuse(job, raw, deps.savedSessions, deps.secrets!, service) : undefined;
+      const reuse = own ? sessionReuse(job, raw, deps.savedSessions, deps.secrets!, service, deps.redactToo) : undefined;
       // A saved session is trusted only once the recipe's own check says it is signed in. Otherwise it is dropped, and the sign-in runs once, as with none.
       let reused = false;
       if (reuse !== undefined && await reuse.restore()) {
@@ -221,7 +230,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
       }
       if (!reused && service !== undefined) {
         // From the login service: asked once, put in, then checked as a saved one is. It never falls back to typing, so a refused password is one attempt, not two.
-        await putSession(raw, await sessionFromLoginService(service, { secrets: deps.secrets!, sites: target.allowedOrigins, signal: deps.signal }));
+        await putSession(raw, await sessionFromLoginService(service, { secrets: deps.secrets!, redactToo: deps.redactToo, signal: deps.signal }));
         if (!await signedInAlready(job, { driver: d, productionHosts, engine: deps.engine, signal: deps.signal, doneMs: deps.reuseCheckMs ?? LOGIN_SERVICE_CHECK_MS })) {
           await raw.clearCookies?.().catch(() => undefined);
           throw new SignInFailed(`The login service gave the role ${signIn.role} a session, but the app does not show it signed in: what the sign-in's doneWhen looks for did not appear at ${target.baseUrl}. Check "put" in this computer's sign-in file: the cookie or storage key must be the one the app reads.`);

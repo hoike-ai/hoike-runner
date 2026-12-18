@@ -125,7 +125,9 @@ async function runSecrets(argv: string[]): Promise<number> {
   };
   // The app's own address, for each product this computer runs a runner for.
   const apps = (): string[] => allProducts(configDirOf(env, homedir())).flatMap(({ record }) => record.app ?? []);
-  return runSecretsCommand(argv, { env: { HOME: homedir(), ...env }, say, interactive: process.stdin.isTTY === true, ask: (prompt) => askHidden(prompt), confirm: (prompt) => askShown(prompt), needs, apps });
+  // The products it was set up for: a secret set now is for those.
+  const products = (): Array<{ key: string; id?: string }> => allProducts(configDirOf(env, homedir())).map(({ record }) => ({ key: record.product, ...(record.productId !== undefined ? { id: record.productId } : {}) }));
+  return runSecretsCommand(argv, { env: { HOME: homedir(), ...env }, say, interactive: process.stdin.isTTY === true, ask: (prompt) => askHidden(prompt), confirm: (prompt) => askShown(prompt), needs, apps, products });
 }
 
 async function runStart(argv: string[]): Promise<number> {

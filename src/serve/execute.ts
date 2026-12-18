@@ -8,7 +8,8 @@ import type { RowStore } from '../core/oracle.js';
 import { runJob } from '../job/run.js';
 import type { HostAccess } from '../net/host-forwarder.js';
 import type { SavedSessions } from '../secrets/saved-sessions.js';
-import type { SecretStore } from '../secrets/store.js';
+import { jobSecretsOf, secretsForProduct, type SecretStore } from '../secrets/store.js';
+import { allProducts, configDirOf } from '../setup/files.js';
 import { Unreachable, openSessionBrowser, type SessionBrowser, type SessionDriverFactory } from '../session/browser.js';
 import { redactSecrets } from '../session/redact.js';
 import { SessionService, type SessionEnd } from '../session/service.js';
@@ -45,6 +46,19 @@ export interface ExecutorDeps {
   loginServices?: () => LoginServices | undefined;
   /** In a container: the way to apps on the computer around it. */
   hostAccess?: HostAccess;
+  /** The products this computer's setup recorded (id and key), to match a sign-in file entry's `products`. Default: read from `env`'s config folder. A seam for tests. */
+  products?: () => ReadonlyArray<{ id?: string | undefined; key: string }>;
+}
+
+/** The products setup recorded in this user's config folder. Only `env` says where it is, as for the sign-in file. */
+const setUpProducts = (env: NodeJS.ProcessEnv): Array<{ id?: string; key: string }> =>
+  !env['XDG_CONFIG_HOME']?.trim() && !env['HOME']?.trim() ? [] : allProducts(configDirOf(env, env['HOME']?.trim() ?? '')).map(({ record }) => ({ key: record.product, ...(record.productId !== undefined ? { id: record.productId } : {}) }));
+
+/** The names a job's product goes by on this computer: its id, and the key setup recorded for that id. */
+function productNamesOf(id: string, products: () => ReadonlyArray<{ id?: string | undefined; key: string }>): string[] {
+  let known: ReadonlyArray<{ id?: string | undefined; key: string }> = [];
+  try { known = products(); } catch { /* the id alone */ }
+  return [id, ...known.filter((p) => p.id === id).map((p) => p.key)];
 }
 
 const NO_USAGE: FinishedEvent['usage'] = { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 };
@@ -97,9 +111,11 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}), ...(deps.maxSessions !== undefined ? { maxSessions: deps.maxSessions } : {}),
   });
   return async (claimed: Job, run: JobRun): Promise<void> => {
-    const secrets = deps.keyType === 'customer' ? ownSecrets : run.secrets;
+    const given = deps.keyType === 'customer' ? ownSecrets : run.secrets;
+    // This job's own: every saved value, and the values of a session from the login service once it has one.
+    const held = given !== undefined ? jobSecretsOf(given) : undefined;
     // The last wall: nothing with a secret's value in it leaves this computer. The browser's own wall took it out of everything the page said already.
-    const emit = (e: JobEvent): Promise<void> => run.emit(secrets === undefined ? e : redactSecrets(e, secrets.values()));
+    const emit = (e: JobEvent): Promise<void> => run.emit(held === undefined ? e : redactSecrets(e, held.values()));
     // A session's answers are cleaned by the service; what is said of the session itself goes through `emit`.
     if (claimed.kind === 'session') return serveSession(claimed, { emit, exchange: run.exchange, signal: run.signal, get lost() { return run.lost; } }, { sessions, ends, version: deps.version, where: deps.keyType });
     // Check it again here, with this runner's own idea of what it is. The key type is the runner's configuration, never the job.
@@ -115,18 +131,20 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       return;
     }
     const job = accepted.job;
+    // A customer's secret saved for other products is, for this job, one that is not saved: the same words, the same code, before any browser opens.
+    const secrets = held !== undefined && deps.keyType === 'customer' ? secretsForProduct(held, job.target.product.id) : held;
     // A customer's runner may get this role's session from the login service instead of typing the recipe (`session/login-service.ts`). Its file is read for each job.
     let loginService: LoginService | undefined;
     if (deps.keyType === 'customer' && job.signIn.how === 'recipe') {
       try {
-        loginService = loginServiceFor(job, deps.loginServices !== undefined ? deps.loginServices() : loadLoginServices(env));
+        loginService = loginServiceFor(job, deps.loginServices !== undefined ? deps.loginServices() : loadLoginServices(env), productNamesOf(job.target.product.id, deps.products ?? (() => setUpProducts(env))));
       } catch (err) {
         await emit(failed(job, 'cannot_sign_in', err instanceof LoginServicesError ? err.message : 'This computer’s sign-in file could not be read.'));
         return;
       }
     }
     // The login service's secrets are named by this computer's own sign-in file, not by the job. A recipe sees only the secrets the job lists; every value still redacts what is sent (`emit`).
-    const unable = loginService !== undefined ? cannotUseLoginService(loginService, job, secrets) : cannotSignIn(job, deps.keyType, secrets !== undefined ? secretsForJob(secrets, jobSecrets(job)) : undefined);
+    const unable = loginService !== undefined ? cannotUseLoginService(loginService, secrets) : cannotSignIn(job, deps.keyType, secrets !== undefined ? secretsForJob(secrets, jobSecrets(job)) : undefined);
     if (unable !== undefined) {
       await emit(failed(job, 'cannot_sign_in', `${unable.charAt(0).toUpperCase()}${unable.slice(1)}.`));
       return;
@@ -158,7 +176,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       browser = await openSessionBrowser(job, {
         settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, signInWritesOnce: deps.keyType === 'hosted', secretsFromHoike: deps.keyType === 'hosted',
         ...(deps.keyType === 'customer' && deps.savedSessions !== undefined ? { savedSessions: deps.savedSessions, reuseCheckMs: deps.reuseCheckMs } : {}),
-        ...(loginService !== undefined ? { loginService } : {}),
+        ...(loginService !== undefined ? { loginService, redactToo: (values: readonly string[]) => held?.redactToo(values) } : {}),
         ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
         ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}),
       }, () => undefined);
