@@ -76,7 +76,7 @@ const recipe = {
 const journey = (): Job => ({
   contract: CONTRACT_VERSION, jobId: `job_${randomBytes(3).toString('hex')}`, leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 60,
   target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], productionHosts: [] },
-  signIn: recipe, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
+  signIn: recipe, secrets: ['owner_email', 'owner_password'], safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
   work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [
     { id: 's1', event: { kind: 'navigate', payload: '/' }, checks: [{ kind: 'text', contains: 'Your password is' }] },
   ] },
@@ -115,7 +115,7 @@ describe('a password never leaks (PW1)', () => {
     // A live session, as an agent drives it: its answers are the transcript.
     const service = new SessionService({ keyType: 'customer', env: {}, secrets, engine: createStepEngine({ pollMs: 1, env: {}, actionTimeoutMs: 200 }), createDriver });
     services.push(service);
-    await service.hold(sessionJob(SITE, (j) => { j.signIn = structuredClone(recipe); j.work.role = 'owner'; }));
+    await service.hold(sessionJob(SITE, (j) => { j.signIn = structuredClone(recipe); j.secrets = ['owner_email', 'owner_password']; j.work.role = 'owner'; }));
     const transcript = [
       await done(service, 'open'),
       await done(service, 'execute', { steps: [{ event: { kind: 'navigate', payload: '/' } }] }),
@@ -159,7 +159,7 @@ describe('a password never leaks (PW1)', () => {
     ];
     const lockout = (): Job => {
       const j = journey() as Extract<Job, { kind: 'journey' }>;
-      return { ...j, signIn: { how: 'visitor', role: 'anonymous' }, work: { ...j.work, role: 'anonymous', steps, secrets: ['lockout_password'] } } as unknown as Job;
+      return { ...j, signIn: { how: 'visitor', role: 'anonymous' }, secrets: ['lockout_password'], work: { ...j.work, role: 'anonymous', steps } } as unknown as Job;
     };
     const events: JobEvent[] = [];
     const pictures: Buffer[] = [];
@@ -176,7 +176,7 @@ describe('a password never leaks (PW1)', () => {
 
     const service = new SessionService({ keyType: 'customer', env: {}, secrets: mine, engine: createStepEngine({ pollMs: 1, env: {}, actionTimeoutMs: 200 }), createDriver });
     services.push(service);
-    await service.hold(sessionJob(SITE));
+    await service.hold(sessionJob(SITE, (j) => { j.secrets = ['lockout_password']; }));
     const transcript = [
       await done(service, 'open'),
       await done(service, 'execute', { steps: [{ event: { kind: 'navigate', payload: '/sign-in' } }, ...steps] }),

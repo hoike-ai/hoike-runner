@@ -37,7 +37,7 @@ const recipe = {
     { event: { kind: 'fill', payload: '{{secret.owner_password}}' }, targetName: 'Password' }, { event: { kind: 'click' }, targetName: 'Sign in' },
   ],
 };
-const withRecipe = (j: Record<string, any>): void => { j.signIn = structuredClone(recipe); j.work.role = 'owner'; };
+const withRecipe = (j: Record<string, any>): void => { j.signIn = structuredClone(recipe); j.secrets = ['owner_email', 'owner_password']; j.work.role = 'owner'; };
 const without = (text: string): void => { for (const s of [PASSWORD, encodeURIComponent(PASSWORD), EMAIL]) expect(text).not.toContain(s); };
 
 const services: SessionService[] = [];
@@ -91,7 +91,7 @@ const journey = (change: (j: any) => void = () => undefined): Job => {
   const j: any = {
     contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 60,
     target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], productionHosts: [] },
-    signIn: recipe, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
+    signIn: recipe, secrets: ['owner_email', 'owner_password'], safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
     work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [{ id: 's1', event: { kind: 'navigate', payload: '/' } }] },
   };
   change(j);

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { RequestGuardSpec } from '../core/driver.js';
 import type { RequestClass, WriteAllowance, WritePolicy, WriteRequestRef } from '../core/fixtures.js';
 import { isAllowedUrl } from '../net/origin.js';
+import { holdsForm } from '../secrets/match.js';
 import { bareHost, hostOf, hostSchema, originOf, originSchema, patternSchema } from './parts.js';
 
 // Safety as data. What an adapter answers with functions, a job carries as rules, and both what the in-page guard blocks and how a
@@ -192,7 +193,7 @@ export function secretsFoundIn(value: unknown, secrets: Readonly<Record<string, 
   };
   walk(value);
   return Object.entries(secrets)
-    .filter(([, s]) => s.length >= MIN_SECRET_LENGTH && secretForms(s).some((f) => texts.some((t) => t.includes(f))))
+    .filter(([, s]) => s.length >= MIN_SECRET_LENGTH && secretForms(s).some((f) => texts.some((t) => holdsForm(t, f, s))))
     .map(([name]) => name);
 }
 

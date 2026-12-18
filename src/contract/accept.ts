@@ -82,7 +82,7 @@ export async function acceptJob(raw: unknown, ctx: AcceptContext): Promise<Accep
     // An exception to "no writes" is a way to write. The hosted runner takes none.
     if (!rules.everyPath || rules.ignoredPaths.length > 0 || rules.readPaths.length > 0) return refused('writes_not_allowed', 'Hoʻike\'s own runner refuses every write on every path, and this job makes an exception.');
     // Its values are for the sign-in alone: a step of the journey that typed one would put it in a picture. The customer's own runner types them in steps.
-    if ((job.kind === 'journey' || job.kind === 'sweep') && ((job.work.secrets ?? []).length > 0 || JSON.stringify(job.work.steps).includes('{{secret.'))) return refused('invalid', `${HOSTED_STEP_SECRETS}.`);
+    if ((job.kind === 'journey' || job.kind === 'sweep') && JSON.stringify(job.work.steps).includes('{{secret.'))return refused('invalid', `${HOSTED_STEP_SECRETS}.`);
     for (const url of addresses) {
       try {
         // On the hosted runner itself (`ctx.deferWithoutDns`), behind the egress proxy, which resolves names and refuses private addresses on every

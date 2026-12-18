@@ -37,7 +37,8 @@ const jobOf = (steps: JourneyStep[], secrets?: string[]): Job => ({
   contract: CONTRACT_VERSION, jobId: 'job1', leaseId: 'lease1', kind: 'journey', capture: 'light', maxSeconds: 60,
   target: { product: { id: 'p' }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], productionHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
-  work: { journeyId: 'j', name: 'lockout', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps, ...(secrets !== undefined ? { secrets } : {}) },
+  ...(secrets !== undefined ? { secrets } : {}),
+  work: { journeyId: 'j', name: 'lockout', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps },
 } as unknown as Job);
 
 async function run(job: Job, o: { secrets?: SecretStore; keyType?: 'customer' | 'hosted' } = {}) {
@@ -75,6 +76,22 @@ describe('the names a journey needs', () => {
     expect((await acceptJob(jobOf(lockout, ['lockout_password']), { keyType: 'customer' })).ok).toBe(true);
     const short = await acceptJob(jobOf(lockout, []), { keyType: 'customer' });
     expect(short.ok).toBe(false);
+  });
+
+  it('a job without the list may type none: one whose steps type a secret is refused before a browser opens, though the runner holds it', async () => {
+    const { finished, browsers, typed } = await run(jobOf(lockout), { secrets: secretStoreOf({ lockout_password: PASSWORD }) });
+    expect(browsers).toBe(0);
+    expect(typed).toEqual([]);
+    expect(finished).toMatchObject({ status: 'error', summary: { error: 'invalid' } });
+    expect((finished.summary as { reason: string }).reason).toContain('leaves it out');
+  });
+
+  it('a name the job does not list is missing, in the same words as one the runner does not hold', () => {
+    const held = cannotTypeStepSecrets(['lockout_password'], 'customer', secretStoreOf({ lockout_password: PASSWORD }), []);
+    const notHeld = cannotTypeStepSecrets(['lockout_password'], 'customer', secretStoreOf({ admin_password: PASSWORD }), []);
+    expect(held).toBeDefined();
+    expect(held).toBe(notHeld);
+    expect(cannotTypeStepSecrets(['lockout_password'], 'customer', secretStoreOf({ lockout_password: PASSWORD }), ['lockout_password'])).toBeUndefined();
   });
 });
 
@@ -116,6 +133,6 @@ describe('Hoʻike\'s own runner', () => {
     expect(reason).toContain('that is coming');
     expect(reason).toContain('Your own runner can run this journey now');
     // Its own words, should a job come that its door let through.
-    expect(cannotTypeStepSecrets(['lockout_password'], 'hosted', secretStoreOf({ lockout_password: PASSWORD }))).toBe(HOSTED_STEP_SECRETS);
+    expect(cannotTypeStepSecrets(['lockout_password'], 'hosted', secretStoreOf({ lockout_password: PASSWORD }), ['lockout_password'])).toBe(HOSTED_STEP_SECRETS);
   });
 });

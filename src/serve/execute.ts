@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { acceptJob, type AcceptContext, type FinishedEvent, type Job, type JobEvent, type RunnerKeyType } from '../contract/index.js';
+import { acceptJob, jobSecrets, type AcceptContext, type FinishedEvent, type Job, type JobEvent, type RunnerKeyType } from '../contract/index.js';
 import { DEFAULT_RUNNER_SETTINGS, sitesWritten, type RunnerSettings } from '../contract/safety.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import type { RowStore } from '../core/oracle.js';
@@ -13,6 +13,8 @@ import { Unreachable, openSessionBrowser, type SessionBrowser, type SessionDrive
 import { redactSecrets } from '../session/redact.js';
 import { SessionService, type SessionEnd } from '../session/service.js';
 import { SignInFailed, cannotSignIn } from '../session/sign-in.js';
+import { secretsForJob } from '../secrets/named-secrets.js';
+import { LoginServicesError, cannotUseLoginService, loadLoginServices, loginServiceFor, type LoginService, type LoginServices } from '../session/login-service.js';
 import { cannotTypeStepSecrets, secretNamesOf } from '../secrets/step-secrets.js';
 import type { JobExecutor, JobRun } from './serve.js';
 import { serveSession, sessionEnds } from './session.js';
@@ -39,6 +41,8 @@ export interface ExecutorDeps {
   savedSessions?: SavedSessions;
   /** How long a reused session has to show it is signed in. A seam for tests. */
   reuseCheckMs?: number;
+  /** This computer's sign-in file. Default: read from `env` for each job (`loadLoginServices`). A customer's runner only. */
+  loginServices?: () => LoginServices | undefined;
   /** In a container: the way to apps on the computer around it. */
   hostAccess?: HostAccess;
 }
@@ -111,14 +115,25 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       return;
     }
     const job = accepted.job;
-    const unable = cannotSignIn(job, deps.keyType, secrets);
+    // A customer's runner may get this role's session from the login service instead of typing the recipe (`session/login-service.ts`). Its file is read for each job.
+    let loginService: LoginService | undefined;
+    if (deps.keyType === 'customer' && job.signIn.how === 'recipe') {
+      try {
+        loginService = loginServiceFor(job, deps.loginServices !== undefined ? deps.loginServices() : loadLoginServices(env));
+      } catch (err) {
+        await emit(failed(job, 'cannot_sign_in', err instanceof LoginServicesError ? err.message : 'This computer’s sign-in file could not be read.'));
+        return;
+      }
+    }
+    // The login service's secrets are named by this computer's own sign-in file, not by the job. A recipe sees only the secrets the job lists; every value still redacts what is sent (`emit`).
+    const unable = loginService !== undefined ? cannotUseLoginService(loginService, job, secrets) : cannotSignIn(job, deps.keyType, secrets !== undefined ? secretsForJob(secrets, jobSecrets(job)) : undefined);
     if (unable !== undefined) {
       await emit(failed(job, 'cannot_sign_in', `${unable.charAt(0).toUpperCase()}${unable.slice(1)}.`));
       return;
     }
     // A journey's own steps may type named secrets: each one is checked here, by name, before a browser opens. Hoʻike's own runner types none yet.
-    const stepSecrets = job.kind === 'journey' || job.kind === 'sweep' ? [...new Set([...(job.work.secrets ?? []), ...secretNamesOf(job.work.steps)])] : [];
-    const lacking = cannotTypeStepSecrets(stepSecrets, deps.keyType, secrets);
+    const stepSecrets = job.kind === 'journey' || job.kind === 'sweep' ? secretNamesOf(job.work.steps) : [];
+    const lacking = cannotTypeStepSecrets(stepSecrets, deps.keyType, secrets, jobSecrets(job));
     if (lacking !== undefined) {
       await emit(failed(job, 'missing_secrets', `${lacking.charAt(0).toUpperCase()}${lacking.slice(1)}.`));
       return;
@@ -143,6 +158,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       browser = await openSessionBrowser(job, {
         settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, signInWritesOnce: deps.keyType === 'hosted', secretsFromHoike: deps.keyType === 'hosted',
         ...(deps.keyType === 'customer' && deps.savedSessions !== undefined ? { savedSessions: deps.savedSessions, reuseCheckMs: deps.reuseCheckMs } : {}),
+        ...(loginService !== undefined ? { loginService } : {}),
         ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
         ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}),
       }, () => undefined);

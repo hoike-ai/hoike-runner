@@ -6,7 +6,8 @@ import { z } from 'zod';
 import { originOf, type SchemaOf } from '../contract/parts.js';
 import { directUseVerdict, liveOnSameHost, readOnlyRules, secretsFoundIn, writeModeVerdict, type RunnerSettings, type SiteMarking } from '../contract/safety.js';
 import type { SessionAnswer, SessionCommandKind, SessionDone, SessionScreen } from '../contract/session.js';
-import { recipeStepSchema, signInSchema, type SignIn } from '../contract/sign-in.js';
+import { MAX_JOB_SECRETS } from '../contract/job.js';
+import { recipeStepSchema, secretsNamed, signInSchema, type SignIn } from '../contract/sign-in.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import type { DeviceSpec, JourneyStep, Story } from '../control/types.js';
 import { conditionSchema, deviceSchema, journeyStepSchema, secretNameIn, storySchema } from '../control/step-schema.js';
@@ -202,6 +203,8 @@ export class LocalTools {
         baseUrl, baseUrls: { web: baseUrl }, allowedOrigins: [origin], productionHosts: this.loaded.settings.productionHosts,
       },
       signIn: (recipe ?? { how: 'visitor', role: 'anonymous' }) satisfies SignIn,
+      // Used directly, the person's own secrets are all for this session (their names are listed to Claude when it opens), the sign-in's first.
+      secrets: [...new Set([...(recipe !== undefined ? secretsNamed(recipe) : []), ...this.secrets.names()])].slice(0, MAX_JOB_SECRETS),
       safety: { writes: 'none', rules: readOnlyRules([origin]) },
       browser: { device: device ?? 'Desktop' },
       work: { role: recipe?.role ?? 'anonymous', idleSeconds: 900 },

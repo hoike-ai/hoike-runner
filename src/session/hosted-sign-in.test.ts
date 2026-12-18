@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTRACT_VERSION, claimResponseSchema, type Job, type JobEvent } from '../contract/index.js';
+import { CONTRACT_VERSION, claimResponseSchema, secretsTypedBy, type Job, type JobEvent } from '../contract/index.js';
 import { readOnlyRules } from '../contract/safety.js';
 import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommandResult } from '../core/driver.js';
 import { secretStoreOf, type SecretStore } from '../secrets/store.js';
@@ -33,6 +33,7 @@ const jobWith = (steps: unknown[]): Job => ({
   contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 60,
   target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], productionHosts: [] },
   signIn: { how: 'recipe', role: 'member', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }], steps },
+  secrets: secretsTypedBy({ how: 'recipe', role: 'member', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }], steps } as never),
   safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
   work: { journeyId: 'j', name: 'Look', role: 'member', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [{ id: 's1', event: { kind: 'navigate', payload: '/' } }] },
 } as unknown as Job);

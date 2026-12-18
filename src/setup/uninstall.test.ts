@@ -124,7 +124,7 @@ describe('hoike-runner uninstall', () => {
     expect(said('claude.args')).toContain('mcp remove hoike --scope local');
     expect(existsSync(join(bin, 'entry'))).toBe(false);
     expect(existsSync(join(project, '.hoike'))).toBe(false);
-    expect(w.lines.at(-1)).toContain('no way to delete a product');
+    expect(w.lines.at(-1)).toContain('can delete the product in Settings, General');
     expect(w.out()).not.toContain('--runner-only');
     expect(w.out()).not.toContain(TOKEN);
   });

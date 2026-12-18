@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { platform, arch, homedir, hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -11,14 +11,15 @@ import { loadSettings, settingsPathOf } from '../local/settings.js';
 import { hostPortsOf, inContainer, startHostForwarder, type HostAccess } from '../net/host-forwarder.js';
 import { askHidden, askShown, dropRetiredSessions, runSecretsCommand, warnMissingSecrets } from '../secrets/command.js';
 import { savedSessionsOf } from '../secrets/saved-sessions.js';
-import { loadSecrets } from '../secrets/store.js';
+import { liveSecrets } from '../secrets/live.js';
 import { CUSTOMER_KINDS, serve } from '../serve/serve.js';
 import { startRunner } from '../start/start.js';
+import { installApp, launchOf } from '../setup/app.js';
 import { claudeCode } from '../setup/claude.js';
 import { allProducts, configDirOf, readKeyFile } from '../setup/files.js';
 import type { SignInNeed } from '../contract/index.js';
 import { runnerProcesses } from '../setup/process.js';
-import { launchdServices, runCommand, SERVICE_MARK, serviceRunners, systemdServices } from '../setup/service.js';
+import { launchdServices, runCommand, SERVICE_MARK, serviceRunners, systemdServices, type Exec } from '../setup/service.js';
 import { runSetup, runStatus, runStop } from '../setup/setup.js';
 import { runUninstall } from '../setup/uninstall.js';
 
@@ -63,6 +64,16 @@ async function main(argv: string[]): Promise<number> {
   return command === undefined || command === '--help' || command === '-h' ? 0 : 2;
 }
 
+/** npm, given longer than the other commands: it copies the runner into its own folder. */
+const npmCommand: Exec = (command, args) => {
+  try {
+    return { code: 0, out: execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300_000 }) };
+  } catch (err) {
+    const e = err as { status?: number | null; stderr?: string; message: string };
+    return { code: e.status ?? 1, out: e.stderr?.trim() || e.message };
+  }
+};
+
 async function runSetupCommand(command: 'setup' | 'stop' | 'status' | 'uninstall', argv: string[]): Promise<number> {
   const say = (line: string): void => { process.stderr.write(`${line}\n`); };
   const env = process.env;
@@ -74,19 +85,21 @@ async function runSetupCommand(command: 'setup' | 'stop' | 'status' | 'uninstall
   const manager = process.platform === 'darwin' ? launchdServices({ ...managerDeps, uid: process.getuid!() })
     : process.platform === 'linux' ? systemdServices(managerDeps)
       : undefined;
-  const detached = runnerProcesses({ script, env, cwd });
+  const launch = (): { script: string; env: NodeJS.ProcessEnv } => launchOf({ env, home, script });
+  const detached = runnerProcesses({ script, env, cwd, launch });
   if (command === 'uninstall') {
     return runUninstall({
       argv, env, cwd: process.cwd(), home, say, fetch, services: manager, detached, claude: claudeCode(env, home),
       interactive: process.stdin.isTTY === true, confirm: (prompt) => askShown(prompt),
     });
   }
-  const runners = serviceRunners({ manager, detached, script, node: process.execPath, env, cwd, say, sleep });
+  const runners = serviceRunners({ manager, detached, script, node: process.execPath, env, cwd, say, sleep, launch });
   if (command === 'stop') return runStop({ argv, env, home, say, runners });
   if (command === 'status') return runStatus({ argv, env, home, say, runners });
   return runSetup({
     argv, env, cwd: process.cwd(), home, hostname: hostname(), say, fetch, runners, claude: claudeCode(env, home),
     sleep, now: () => Date.now(),
+    install: () => installApp({ home, env, script, node: process.execPath, exec: npmCommand }),
     openBrowser: (url) => {
       const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? undefined : 'xdg-open';
       if (opener === undefined) return;
@@ -110,7 +123,9 @@ async function runSecrets(argv: string[]): Promise<number> {
     }));
     return all.flat();
   };
-  return runSecretsCommand(argv, { env: { HOME: homedir(), ...env }, say, interactive: process.stdin.isTTY === true, ask: (prompt) => askHidden(prompt), confirm: (prompt) => askShown(prompt), needs });
+  // The app's own address, for each product this computer runs a runner for.
+  const apps = (): string[] => allProducts(configDirOf(env, homedir())).flatMap(({ record }) => record.app ?? []);
+  return runSecretsCommand(argv, { env: { HOME: homedir(), ...env }, say, interactive: process.stdin.isTTY === true, ask: (prompt) => askHidden(prompt), confirm: (prompt) => askShown(prompt), needs, apps });
 }
 
 async function runStart(argv: string[]): Promise<number> {
@@ -142,7 +157,7 @@ async function runServe(): Promise<number> {
       const loaded = loadSettings(settingsPathOf(process.env));
       if (loaded.problem !== undefined) throw new Error(loaded.problem); // it may name hosts that must stay refused
       settings = loaded.settings;
-      secrets = loadSecrets(process.env);
+      secrets = liveSecrets(process.env, log);
       if (inContainer(process.env)) hostAccess = await startHostForwarder({ ports: hostPortsOf(process.env), log });
     } catch (err) {
       log(err instanceof Error ? err.message : 'The runner could not read its settings.');

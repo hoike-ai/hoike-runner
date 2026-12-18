@@ -2,10 +2,11 @@
 // know is refused, never dropped, because an unknown field may be a safety rule. So ANY change of shape, an added optional field included, is a new version.
 
 /** The version this package writes and reads. 2 added a live session's commands and answers (`session.ts`). 3 added the picture mode to a journey's work. 4 lets a journey's write mode be `open`. 5 names the host of a write to another origin;
- * a runner from before it also lets a writing journey's page reach a site marked live, so none is given work. 6 says what a writing journey's pages asked for and were refused. */
-export const CONTRACT_VERSION = 6;
+ * a runner from before it also lets a writing journey's page reach a site marked live, so none is given work. 6 says what a writing journey's pages asked for and were refused.
+ * 7 lists the secrets a job may type, for every kind (it was a journey's alone): a runner from before it would type any secret it holds, so none is given work. */
+export const CONTRACT_VERSION = 7;
 /** The oldest version Hoʻike still takes from a runner. */
-export const MIN_CONTRACT_VERSION = 6;
+export const MIN_CONTRACT_VERSION = 7;
 
 export interface RunnerVersion {
   /** The contract version the runner speaks. */

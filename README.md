@@ -38,9 +38,7 @@ Running it again is safe: it keeps the key it has (unless the key file can be re
 
 In another folder, `setup` without `--product` asks you to approve the computer again, and if you pick a product it already has a working key for, it keeps that key: no new one is made. To say which keys it has, it sends Hoʻike their SHA-256 hashes, never the keys.
 
-The service gets `PATH` and the Chrome, settings, certificate and `HOIKE_SECRETS_FILE` paths from the terminal setup ran in, but not `HOIKE_SECRET_<NAME>` values: put test passwords in a secrets file (see below). The service runs the runner from where `npx` put it. If you clear npm's cache, run setup again.
-
-To run `hoike-runner stop` or `status` outside that `npx` line, put `npx -y -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main` before it.
+The service gets `PATH` and the Chrome, settings, certificate and `HOIKE_SECRETS_FILE` paths from the terminal setup ran in, but not `HOIKE_SECRET_<NAME>` values: put test passwords in a secrets file (see below). On the computer that runs a runner, setup also keeps its own copy of the runner and of agent-browser in `~/.config/hoike-runner/app`, which the service runs, and puts a `hoike-runner` command in `~/.local/bin` (or npm's global bin folder). So `hoike-runner status`, `stop`, `secrets` and `uninstall` need no `npx` line. If that folder is not on your `PATH`, setup says the line to add. Running setup again with a newer version replaces the copy.
 
 ## Uninstall
 

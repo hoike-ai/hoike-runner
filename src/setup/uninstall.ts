@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { STORE_NAMES, storeOf } from '../secrets/secure-store.js';
 import { isStored, parseSecretsFile, type StoredSecret } from '../secrets/store.js';
 import { runnerSetupCommand } from '../start/command.js';
+import { installedParts } from './app.js';
 import { configuredToken, type ClaudeRemoval } from './claude.js';
 import { plain } from './device.js';
 import { configDirOf, readProduct, type Place, type ProductRecord } from './files.js';
@@ -83,7 +84,7 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
 
   const steps: Step[] = [...runnerSteps(deps, dir, records), ...keySteps(deps, dir, records)];
   if (!keepSecrets) steps.push(...secretSteps(deps, dir));
-  steps.push(...fileSteps(deps, dir));
+  steps.push(...fileSteps(deps, dir), ...appSteps(deps));
   if (everything) steps.push(...claudeSteps(deps), ...localSteps(deps));
 
   if (steps.length === 0) {
@@ -115,7 +116,7 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
   say('');
   say(everything ? 'To set up again:' : 'To set up the runner on another computer, run this there, in your project’s folder:');
   say(setupCommand([...records.values()], !everything));
-  if (everything) say('Your product, journeys and results are still in Hoʻike. The dashboard has no way to delete a product yet.');
+  if (everything) say('Your product, journeys and results are still in Hoʻike. An admin can delete the product in Settings, General.');
   return ok ? 0 : 1;
 }
 
@@ -250,6 +251,13 @@ function fileSteps(deps: UninstallDeps, dir: string): Step[] {
     if (!there(path)) return [];
     return [{ what: `${what} (${path})`, run: () => { rmSync(path, { recursive: true, force: true }); deps.say(`Deleted ${what} (${path})`); return true; } }];
   });
+}
+
+/** The copy of the runner setup installed, and the `hoike-runner` command that runs it. */
+function appSteps(deps: UninstallDeps): Step[] {
+  const { commands, folders } = installedParts(deps.env, deps.home);
+  const gone = (path: string, what: string): Step => ({ what: `${what} (${path})`, run: () => { rmSync(path, { recursive: true, force: true }); deps.say(`Deleted ${what} (${path})`); return true; } });
+  return [...commands.map((c) => gone(c, 'the hoike-runner command')), ...folders.map((f) => gone(f, 'the installed runner'))];
 }
 
 /** This folder's Hoʻike entry in Claude Code, and the access token in it. */

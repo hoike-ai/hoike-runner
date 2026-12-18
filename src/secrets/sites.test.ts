@@ -100,7 +100,7 @@ describe('secrets set --site, and secrets list', () => {
     expect(await runSecretsCommand(['set', 'admin_password', '--site', `${IDP}/`], site.d)).toBe(0);
     expect(site.asked).toEqual([]);
     expect(site.confirmed).toEqual([`Type the password for admin_password on ${IDP}? [y/N] `]);
-    expect(site.out()).toBe(`admin_password may now be typed on ${IDP} too, besides your app’s own sites. Restart the runner to use it.`);
+    expect(site.out()).toBe(`admin_password may now be typed on ${IDP} too, besides your app’s own sites. A running runner picks this up by itself.`);
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ admin_password: { value: PASSWORD, sites: [IDP] } });
     const fresh = deps({ HOME: home }, ['admin@books.test', 'admin@books.test']);
     expect(await runSecretsCommand(['set', 'admin_email', '--site', IDP], fresh.d)).toBe(0);

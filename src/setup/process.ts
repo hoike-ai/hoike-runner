@@ -17,6 +17,8 @@ export interface Runners {
   registered?(place: Place): boolean;
   /** Whether what runs it now is what `start` would set up. False replaces it. */
   current?(place: Place, input: { hoike: string; app: string }): boolean;
+  /** False when what runs it now can't be reached from here, so it must not be started a second time. */
+  canReplace?(place: Place): boolean;
 }
 
 export interface RunnerProcessDeps {
@@ -25,6 +27,8 @@ export interface RunnerProcessDeps {
   env: NodeJS.ProcessEnv;
   /** Where the detached runner runs from: not the project, so that it doesn't hold the folder. */
   cwd: string;
+  /** Read at each start, when what to run can change while this process runs (setup installing a copy). Default: `script` and `env`. */
+  launch?: () => { script: string; env: NodeJS.ProcessEnv };
 }
 
 const readPid = (file: string): number | undefined => {
@@ -80,13 +84,14 @@ export function runnerProcesses(deps: RunnerProcessDeps): Runners {
     async start(place, { hoike, app }) {
       ownFolder(join(place.logFile, '..'));
       ownFolder(join(place.pidFile, '..'));
-      const env: NodeJS.ProcessEnv = { ...deps.env, HOIKE_RUNNER_KEY_FILE: place.keyFile };
+      const run = deps.launch?.() ?? deps;
+      const env: NodeJS.ProcessEnv = { ...run.env, HOIKE_RUNNER_KEY_FILE: place.keyFile };
       delete env['HOIKE_RUNNER_KEY'];
       const log = openSync(place.logFile, 'a', 0o600);
       writeFileSync(log, `\n--- ${new Date().toISOString()} setup started the runner for ${app}\n`);
       let child;
       try {
-        child = spawn(process.execPath, [deps.script, 'start', '--hoike', hoike, '--app', app], { detached: true, stdio: ['ignore', log, log], env, cwd: deps.cwd });
+        child = spawn(process.execPath, [run.script, 'start', '--hoike', hoike, '--app', app], { detached: true, stdio: ['ignore', log, log], env, cwd: deps.cwd });
       } finally {
         closeSync(log);
       }

@@ -139,7 +139,7 @@ describe('secrets in the macOS Keychain (PW1)', () => {
     sessions.write({ product: 'books', role: 'admin', site: 'https://books.test' }, { recipe: 'r', names: ['admin_password'] }, { cookies: [{ name: 'sid', value: 'def67890', domain: 'books.test' }], origins: [] });
     const u = deps(env);
     expect(await runSecretsCommand(['unset', 'owner_password'], u.d)).toBe(0);
-    expect(u.out()).toBe('Deleted owner_password from the macOS Keychain and 1 saved sign-in that used it. Restart the runner to stop using it.');
+    expect(u.out()).toBe('Deleted owner_password from the macOS Keychain and 1 saved sign-in that used it. A running runner picks this up by itself.');
     expect(fake.items()).toEqual({});
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({});
     expect(sessions.read({ product: 'books', role: 'owner', site: 'https://books.test' }, 'r', ['https://books.test'])).toBeUndefined();

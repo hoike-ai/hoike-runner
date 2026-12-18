@@ -225,17 +225,22 @@ export interface ServiceRunnerDeps {
   cwd: string;
   say: (line: string) => void;
   sleep: (ms: number) => Promise<void>;
+  /** Read at each use, when what to run can change while this process runs (setup installing a copy). Default: `script` and `env`. */
+  launch?: () => { script: string; env: NodeJS.ProcessEnv };
 }
 
 export function serviceRunners(deps: ServiceRunnerDeps): Runners {
   const { manager, detached } = deps;
-  const specOf = (place: Place, { hoike, app }: { hoike: string; app: string }): ServiceSpec => ({
-    id: place.name,
-    argv: [deps.node, deps.script, 'start', '--hoike', hoike, '--app', app],
-    env: { ...passedOn(deps.env), HOIKE_RUNNER_KEY_FILE: place.keyFile, [SERVICE_MARK]: '1' },
-    cwd: deps.cwd,
-    logFile: place.logFile,
-  });
+  const specOf = (place: Place, { hoike, app }: { hoike: string; app: string }): ServiceSpec => {
+    const run = deps.launch?.() ?? deps;
+    return {
+      id: place.name,
+      argv: [deps.node, run.script, 'start', '--hoike', hoike, '--app', app],
+      env: { ...passedOn(run.env), HOIKE_RUNNER_KEY_FILE: place.keyFile, [SERVICE_MARK]: '1' },
+      cwd: deps.cwd,
+      logFile: place.logFile,
+    };
+  };
   const fallBack = (place: Place, input: { hoike: string; app: string }, why: string): ReturnType<Runners['start']> => {
     deps.say(`${why} The runner runs in the background instead, and won’t come back after a restart of this computer: run setup again then.`);
     return detached.start(place, input);
@@ -244,6 +249,7 @@ export function serviceRunners(deps: ServiceRunnerDeps): Runners {
   return {
     running: (place) => (manager?.registered(place.name) === true ? manager.pid(place.name) : undefined) ?? detached.running(place),
     registered: (place) => manager?.registered(place.name) === true,
+    canReplace: (place) => manager === undefined || !manager.registered(place.name) || manager.available(),
     current: (place, input) => {
       // Where no service can be registered, a runner that is going is as good as it gets.
       if (manager === undefined || !manager.available()) return true;

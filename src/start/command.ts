@@ -3,7 +3,7 @@
 /** The one agent-browser this runner is verified against (the snapshot parser reads its output). */
 export const AGENT_BROWSER_VERSION = '0.27.0';
 // Pinned to one reviewed commit of the public runner: a later push there can't reach customers until this changes.
-export const RUNNER_PACKAGE = 'https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/53fba1b7c2ad91e8b6f96a5af86a321d3ed867f0';
+export const RUNNER_PACKAGE = 'https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/fd410f9a8ab623f030f7f5f27249121b291af644';
 
 export interface StartCommandInput {
   /** The runner key (`hoike_rnk_…`). */

@@ -10,6 +10,7 @@ import type { SecretStore } from './store.js';
 // The wall between a secret's value and everything else. It goes directly around the browser, under every other wrapper: above it a step, an
 // event, an error and a log only ever hold `{{secret.name}}`, and the value exists for the one keystroke. What the page shows comes back through here too, so a page that repeats the
 // value (a "signed in as" line, a visible password) reads `[redacted]` before anything can keep it.
+//   - It types only the secrets the job lists (`secretsForJob`): any other name reads as one that is not saved.
 //   - It types a value only where its owner said it may be typed: the secret's own sites, or else the app's sites (`siteless`) and the sites allowed on this computer.
 //   - It types none in a browser in which a script ran: a script can leave a listener behind that reads the next field.
 //   - While a field shows a value in plain text (a user name, a password made visible), no script and no raw read runs. A hidden field is the script fence's to notice.
@@ -26,6 +27,23 @@ export interface NamedSecretsOptions {
   /** False once typing is over (Hoʻike's own runner, after the sign-in): the values stay for redaction only. Absent: always open. */
   typing?: () => boolean;
 }
+
+/**
+ * The secrets one job may type: those of `store` whose names the job lists, and no other. A name the job does not list reads as one this runner does not hold, through the same
+ * lookup, so a step cannot tell "not for this job" from "not saved". Every value stays in `values()`: the wall takes any of them out of what the page shows, listed or not.
+ */
+export function secretsForJob(store: SecretStore, listed: readonly string[]): SecretStore {
+  const allowed = new Set(listed);
+  return {
+    names: () => store.names().filter((n) => allowed.has(n)),
+    get: (name) => (allowed.has(name) ? store.get(name) : undefined),
+    values: () => store.values(),
+  };
+}
+
+/** What a step that names a secret this job cannot type is told: the same words whether the runner holds it or not. */
+export const noSuchSecret = (name: string): string =>
+  `this job has no secret named ${name}: a job types only the secrets listed with it, from its steps and its sign-in, and each must be saved on the runner (hoike-runner secrets set ${name})`;
 
 /** A ref as a step writes it (`@e1`) and as a page read gives it (`e1` or `@e1`). */
 const sameRef = (a: string, b: string): boolean => a.replace(/^@/, '') === b.replace(/^@/, '');
@@ -52,7 +70,7 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
   const type = async (event: Parameters<BrowserDriver['dispatch']>[0], name: string): Promise<void> => {
     if (typing !== undefined && !typing()) throw new Error(`the secret ${name} was not typed: on Hoʻike's own runner a secret is typed only by the sign-in, and the sign-in is over`);
     const secret = secrets.get(name);
-    if (secret === undefined) throw new Error(`this runner has no secret named ${name}: add it to the secrets file (HOIKE_SECRETS_FILE) or set HOIKE_SECRET_${name.toUpperCase()}`);
+    if (secret === undefined) throw new Error(noSuchSecret(name));
     if (programRan) throw new Error(`the secret ${name} was not typed: a script or a raw command ran in this browser, and could be listening. Close it, open it again, and type the secret first`);
     // Read afresh, never a recent read: a page may have moved since. The browser checks once more in the same command as the typing (`typePrivately`'s guard).
     const snap = await inner.snapshot();

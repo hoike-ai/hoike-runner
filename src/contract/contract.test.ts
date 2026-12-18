@@ -3,7 +3,7 @@ import type { LookupAll } from '../net/public-address.js';
 import {
   CONTRACT_VERSION, DEFAULT_RUNNER_SETTINGS, NEVER_OVERRIDABLE, acceptEvent, acceptJob, addressVerdict, checkRunnerVersion, claimRequestSchema, claimResponseSchema, classifyRequest,
   directUseVerdict, eventKey, eventsRequestSchema, guardSpecOf, heartbeatRequestSchema, heartbeatResponseSchema, jobSchema, pictureFingerprintSchema, readOnlyRules, runnerSettingsSchema,
-  liveOnSameHost, secretsFoundIn, secretsNamed, siteMarking, signInSchema, uploadRequestSchema, uploadResponseSchema, writeModeVerdict, writePolicyOf, type AcceptContext, type RequestRules, type RunnerSettings,
+  MAX_JOB_SECRETS, liveOnSameHost, secretsFoundIn, secretsNamed, secretsTypedBy, siteMarking, signInSchema, uploadRequestSchema, uploadResponseSchema, writeModeVerdict, writePolicyOf, type AcceptContext, type RequestRules, type RunnerSettings,
 } from './index.js';
 
 const SITE = 'https://books.test';
@@ -16,6 +16,8 @@ const job = (change: (j: Raw) => void = () => undefined): Raw => {
     contract: CONTRACT_VERSION, jobId: 'jr_1', leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 600,
     target: { product: { id: 'books' }, environment: { id: 'books-staging', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/shop`, baseUrls: { web: `${SITE}/shop` }, allowedOrigins: [SITE], productionHosts: ['www.books.test'] },
     signIn: { how: 'visitor', role: 'anonymous' },
+    // What `recipe()` types: a list may hold a name the job does not use.
+    secrets: ['owner_email', 'owner_password'],
     safety: { writes: 'none', rules: readOnlyRules([SITE]) },
     browser: { device: 'Desktop' },
     work: {
@@ -215,6 +217,19 @@ describe('the sign-in recipe', () => {
     const signIn = signInSchema.parse(recipe());
     expect(secretsNamed(signIn)).toEqual(['owner_email', 'owner_password']);
     expect(signIn).toEqual(recipe());
+  });
+
+  it('a job lists every secret its sign-in and steps name, or is refused; a job without the list types none', async () => {
+    const signsIn = (j: Raw): void => { j.signIn = recipe(); j.work.role = 'owner'; };
+    expect(await answer(job(signsIn), { keyType: 'customer' })).toBe('ok');
+    expect(await answer(job((j) => { signsIn(j); j.secrets = ['owner_email']; }), { keyType: 'customer' })).toBe('invalid');
+    expect(await answer(job((j) => { signsIn(j); delete j.secrets; }), { keyType: 'customer' })).toBe('invalid');
+    const typesOne = (j: Raw): void => { j.work.steps.push({ event: { kind: 'fill', payload: '{{secret.reset_password}}' }, targetName: 'Password' }); };
+    expect(await answer(job(typesOne), { keyType: 'customer' })).toBe('invalid');
+    expect(await answer(job((j) => { typesOne(j); j.secrets = ['reset_password']; }), { keyType: 'customer' })).toBe('ok');
+    expect(await answer(job((j) => { j.secrets = ['Not A Name']; }), { keyType: 'customer' })).toBe('invalid');
+    expect(await answer(job((j) => { j.secrets = Array.from({ length: MAX_JOB_SECRETS + 1 }, (_, i) => `s${String(i)}`); }), { keyType: 'customer' })).toBe('invalid');
+    expect(secretsTypedBy(signInSchema.parse(recipe()), [{ event: { kind: 'type', payload: '{{secret.a_pin}}' } }])).toEqual(['a_pin', 'owner_email', 'owner_password']);
   });
 
   it.each([

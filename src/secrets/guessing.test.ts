@@ -6,7 +6,7 @@ import type { EngineEvent } from '../core/types.js';
 import { AgentBrowserDriver } from '../medium/browser/agent-browser-driver.js';
 import { assertAllowedArgs, originProbe, type BatchItem, type CliRunner } from '../medium/browser/cli.js';
 import { engine, stepCtx } from '../steps/test-kit.js';
-import { withNamedSecrets } from './named-secrets.js';
+import { secretsForJob, withNamedSecrets } from './named-secrets.js';
 import { secretStoreOf } from './store.js';
 
 // Text written in a step must not tell anyone whether it is one of this runner's saved values: not by a refusal that names one, and not by what the page shows back.
@@ -88,6 +88,62 @@ describe('guessing a saved value', () => {
     await expect(driver.dispatch({ kind: 'fill', target: { ref: '@e2' }, payload: 'password1 | Summer2026!' })).rejects.toThrow(TEXT_REFUSED);
     expect(sent).toEqual([]);
     expect(JSON.stringify(await driver.snapshot())).not.toContain('[redacted]');
+  });
+});
+
+describe('naming a secret the job does not list', () => {
+  /** A wall for a job that lists `listed`, counting every read of the page: a refusal that reads the page first would take longer than one that does not. */
+  function forJob(listed: string[]) {
+    const inner = new FixtureDriver(page());
+    const sent: EngineEvent[] = [];
+    let reads = 0;
+    const real = inner.dispatch.bind(inner);
+    const snap = inner.snapshot.bind(inner);
+    inner.dispatch = async (e) => { sent.push(e); await real(e); };
+    inner.snapshot = async () => { reads++; return snap(); };
+    const driver = withNamedSecrets(inner, { secrets: secretsForJob(secrets(), listed), allowedOrigins: () => [APP], siteless: () => [APP] });
+    return { driver, sent, reads: () => reads };
+  }
+  const step = (name: string) => ({ event: { kind: 'fill' as const, payload: `{{secret.${name}}}` }, targetName: 'Password' });
+  /** The outcome with what the name alone changes taken out, so two outcomes compare whole: message, shape and every field. */
+  const shapeOf = (o: unknown, name: string): string => JSON.stringify(o).split(name).join('<name>').replace(/"(\w*Ms)":\d+/g, '"$1":0').replace(/"takenAt":"[^"]*"/g, '"takenAt":""');
+
+  it('a saved secret the job does not list and one that is not saved fail the same way: same outcome, same reads, nothing typed', async () => {
+    const results: Array<{ shape: string; reads: number }> = [];
+    for (const name of ['other_product_pw', 'never_saved_pw']) {
+      const { driver, sent, reads } = forJob(['shop_password']);
+      const before = reads();
+      const o = await engine().execute(step(name), stepCtx(driver));
+      expect(o.status).toBe('fail');
+      expect(sent).toEqual([]);
+      expect(o.reason).toContain(`this job has no secret named ${name}`);
+      expect(JSON.stringify(o)).not.toContain('Tr0ub4dor');
+      results.push({ shape: shapeOf(o, name), reads: reads() - before });
+    }
+    expect(results[0]).toEqual(results[1]);
+  });
+
+  it('the wall itself answers both with one error, before it reads the page', async () => {
+    const errors: string[] = [];
+    for (const name of ['other_product_pw', 'never_saved_pw']) {
+      const { driver, reads } = forJob([]);
+      const err = await driver.dispatch({ kind: 'fill', target: { ref: '@e1' }, payload: `{{secret.${name}}}` }).then(() => undefined, (e: unknown) => e as Error);
+      expect(err).toBeInstanceOf(Error);
+      expect(reads()).toBe(0);
+      errors.push(err!.message.split(name).join('<name>'));
+    }
+    expect(errors[0]).toBe(errors[1]);
+  });
+
+  it('a listed secret is typed, and a value the job does not list is still taken out of what the page shows', async () => {
+    const inner = new FixtureDriver({ ...page('Tr0ub4dor&3'), states: [{ ...page('Tr0ub4dor&3').states[0]!, url: `${SHOP}/notes` }] });
+    const sent: EngineEvent[] = [];
+    const real = inner.dispatch.bind(inner);
+    inner.dispatch = async (e) => { sent.push(e); await real(e); };
+    const driver = withNamedSecrets(inner, { secrets: secretsForJob(secrets(), ['shop_password']), allowedOrigins: () => [SHOP], siteless: () => [SHOP] });
+    await driver.dispatch({ kind: 'fill', target: { ref: '@e1' }, payload: '{{secret.shop_password}}' });
+    expect(sent.map((e) => e.payload)).toEqual(['Summer2026!']);
+    expect(JSON.stringify(await driver.snapshot())).not.toContain('Tr0ub4dor');
   });
 });
 

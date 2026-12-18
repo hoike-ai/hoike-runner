@@ -37,7 +37,11 @@ describe('secrets set', () => {
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ owner_password: VALUE });
     expect(asked).toEqual(['Value for owner_password (not shown): ', 'Type it again: ']);
     expect(out()).not.toContain(VALUE);
-    expect(out().replaceAll(home, '~')).toMatchInlineSnapshot(`"Saved owner_password in ~/.config/hoike-runner/secrets.json. The runner reads it when it starts: restart it to use the new value."`);
+    expect(out().replaceAll(home, '~')).toMatchInlineSnapshot(`
+      "Saved owner_password in ~/.config/hoike-runner/secrets.json. A running runner picks this up by itself.
+      No --site was given, so owner_password will only be typed on your app’s own address. If your sign-in page is on another site, add it:
+        hoike-runner secrets set owner_password --site https://login.example.com"
+    `);
     // The runner reads what it wrote, with no variable set.
     expect(loadSecrets({ HOME: home }).get('owner_password')?.value).toBe(VALUE);
   });
@@ -51,6 +55,19 @@ describe('secrets set', () => {
     expect(readdirSync(join(file, '..'))).toEqual(['secrets.json']);
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ owner_email: 'owner@books.test', owner_password: { value: VALUE, origins: ['https://books.test'] } });
+  });
+
+  it('with no --site, names the app’s own address and the command that adds a sign-in page; with a site, or one kept from before, it does not', async () => {
+    const { d, out, home } = deps({ apps: () => ['http://localhost:3000/', 'http://localhost:3000'] });
+    expect(await runSecretsCommand(['set', 'owner_password'], d)).toBe(0);
+    expect(out()).toContain('will only be typed on your app’s own address (http://localhost:3000).');
+    expect(out()).toContain('hoike-runner secrets set owner_password --site https://login.example.com');
+    const withSite = deps({ env: { HOME: home }, apps: () => ['http://localhost:3000'] });
+    expect(await runSecretsCommand(['set', 'owner_password', '--site', 'https://login.books.test'], withSite.d)).toBe(0);
+    expect(withSite.out()).not.toContain('No --site');
+    const again = deps({ env: { HOME: home } });
+    expect(await runSecretsCommand(['set', 'owner_password'], again.d)).toBe(0);
+    expect(again.out()).not.toContain('No --site');
   });
 
   it('uses HOIKE_SECRETS_FILE when it is set', async () => {

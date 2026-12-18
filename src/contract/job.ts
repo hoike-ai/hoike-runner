@@ -4,7 +4,7 @@ import type { DeviceSpec, DialogAnswer, GuardSettings, JourneyStep, Story } from
 import { hostSchema, httpUrlSchema, idSchema, originOf, originSchema, refuseWith, type SchemaOf } from './parts.js';
 import { jobWriteModeSchema, requestRulesSchema } from './safety.js';
 import { lastPictureSchema, runnerTestSchema } from './shared.js';
-import { signInSchema } from './sign-in.js';
+import { secretsNamed, signInSchema, type SignIn } from './sign-in.js';
 import { CONTRACT_VERSION } from './version.js';
 
 // The job: everything a runner needs for one piece of work, so that it never asks Hoʻike a question while it works. It holds no secret
@@ -16,6 +16,16 @@ export type JobKind = (typeof JOB_KINDS)[number];
 const roleSchema = z.string().min(1).max(100);
 /** A secret's name, as `{{secret.<name>}}` holds it (`SECRET_REF`). */
 const SECRET_NAME_IN_JOB = /^[a-z][a-z0-9_]{0,59}$/;
+/** The most secret names one job may list. */
+export const MAX_JOB_SECRETS = 200;
+
+/** The secret names a job with this sign-in and these steps types, once each and sorted: what it lists as `secrets`. */
+export function secretsTypedBy(signIn: SignIn, steps: readonly { event: { kind: string; payload?: unknown } }[] = []): string[] {
+  return [...new Set([...secretsNamed(signIn), ...secretNamesOf(steps)])].sort();
+}
+
+/** The secrets a job may type. A job without the list may type none. */
+export const jobSecrets = (job: Pick<Job, 'secrets'>): readonly string[] => job.secrets ?? [];
 
 const targetSchema = z.object({
   product: z.object({ id: idSchema }).strict(),
@@ -64,11 +74,6 @@ const journeyWorkSchema = z.object({
   pictures: z.array(lastPictureSchema).max(2000),
   /** M2: how the runner keeps pictures (the product's mode). Absent: every picture is kept, as before M2. `pictures` is what it compares with. */
   pictureMode: z.enum(['off', 'shadow', 'on']).optional(),
-  /**
-   * The names of the secrets the steps type (`{{secret.<name>}}`), never a value. The runner checks it has each one before it opens a browser. Absent: the runner reads them
-   * from the steps.
-   */
-  secrets: z.array(z.string().regex(SECRET_NAME_IN_JOB)).max(100).optional(),
 }).strict();
 export type JourneyWork = z.infer<typeof journeyWorkSchema>;
 
@@ -97,6 +102,11 @@ const common = {
   leaseId: idSchema,
   target: targetSchema,
   signIn: signInSchema,
+  /**
+   * The names of the only secrets this job may type, never a value: the ones its sign-in and its steps name. A step that names any other is told the secret does not exist,
+   * whether this runner holds it or not. Absent: none.
+   */
+  secrets: z.array(z.string().regex(SECRET_NAME_IN_JOB)).max(MAX_JOB_SECRETS).optional(),
   safety: z.object({ writes: jobWriteModeSchema, rules: requestRulesSchema }).strict(),
   browser: z.object({ device: deviceSchema as unknown as SchemaOf<DeviceSpec>, userAgent: z.string().min(1).max(500).optional() }).strict(),
   /** For a job whose capture is `review`. */
@@ -154,12 +164,11 @@ export const jobSchema = z.discriminatedUnion('kind', [
     }
     pictures.forEach((p, i) => within(p.step, ['work', 'pictures', i, 'step']));
     if (new Set(pictures.map((p) => p.step)).size !== pictures.length) bad('a step has two last pictures', ['work', 'pictures']);
-    const listed = job.work.secrets;
-    if (listed !== undefined) {
-      const left = secretNamesOf(steps).filter((n) => !listed.includes(n));
-      if (left.length > 0) bad(`the steps type ${left.join(', ')}, and the job's list of secrets leaves ${left.length === 1 ? 'it' : 'them'} out`, ['work', 'secrets']);
-    }
   }
+  // Whatever the job itself types must be listed: a list that leaves one out would fail the job later, at the keystroke.
+  const listed = job.secrets ?? [];
+  const left = secretsTypedBy(signIn, job.kind === 'journey' || job.kind === 'sweep' ? job.work.steps : []).filter((n) => !listed.includes(n));
+  if (left.length > 0) bad(`the job types ${left.join(', ')}, and its list of secrets leaves ${left.length === 1 ? 'it' : 'them'} out`, ['secrets']);
 });
 
 /** A job as it was checked. */

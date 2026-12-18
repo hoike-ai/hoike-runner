@@ -2,7 +2,8 @@ import { platform, arch } from 'node:os';
 import { loadSettings, settingsPathOf } from '../local/settings.js';
 import { dropRetiredSessions, warnMissingSecrets } from '../secrets/command.js';
 import { savedSessionsOf, type SavedSessions } from '../secrets/saved-sessions.js';
-import { loadSecrets, type SecretStore } from '../secrets/store.js';
+import { liveSecrets } from '../secrets/live.js';
+import type { SecretStore } from '../secrets/store.js';
 import { KeyRefused, RequestRefused, RunnerClient } from '../serve/client.js';
 import { ConfigError } from '../serve/config.js';
 import { makeExecutor } from '../serve/execute.js';
@@ -53,7 +54,7 @@ export async function startRunner(deps: StartDeps): Promise<number> {
   if (loaded.problem !== undefined) { log(loaded.problem); return 78; }
   let secrets: SecretStore;
   try {
-    secrets = loadSecrets(env);
+    secrets = liveSecrets(env, log);
   } catch (err) {
     log(err instanceof Error ? err.message : 'The runner could not read its secrets.');
     return 78;

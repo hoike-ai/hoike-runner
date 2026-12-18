@@ -28,6 +28,17 @@ export interface SecretsCommandDeps {
   needs?: () => Promise<readonly SignInNeed[]>;
   /** Which system's secure store to use. Default: this one. A seam for tests. */
   platform?: NodeJS.Platform;
+  /** The addresses of the apps this computer runs a runner for, as setup recorded them. */
+  apps?: () => readonly string[];
+}
+
+const PICKED_UP = 'A running runner picks this up by itself.';
+
+/** For a password that may be typed on the app's own address only: names it, and gives the line that allows a sign-in page elsewhere. */
+function sayOwnAddressOnly(name: string, deps: SecretsCommandDeps): void {
+  const apps = [...new Set((deps.apps?.() ?? []).flatMap((a) => originOf(a) ?? []))];
+  deps.say(`No --site was given, so ${name} will only be typed on your app’s own address${apps.length > 0 ? ` (${apps.join(', ')})` : ''}. If your sign-in page is on another site, add it:`);
+  deps.say(`  hoike-runner secrets set ${name} --site https://login.example.com`);
 }
 
 const USAGE = 'usage: hoike-runner secrets set <name> [--site <origin>]... | secrets unset <name> | secrets list | secrets clear-sessions';
@@ -94,7 +105,7 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
     const limited = typeof had === 'object' && had.origins !== undefined;
     // Where a password may be typed changed: a session signed in under the old sites is not kept.
     savedSessionsOf(deps.env)?.dropNaming([name]);
-    say(`${name} may now be typed on ${sites.join(', ')}${limited ? '' : ' too, besides your app’s own sites'}. Restart the runner to use it.`);
+    say(`${name} may now be typed on ${sites.join(', ')}${limited ? '' : ' too, besides your app’s own sites'}. ${PICKED_UP}`);
     return 0;
   }
   const value = await deps.ask(`Value for ${name} (not shown): `);
@@ -124,7 +135,9 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
   // A new value: the sessions signed in with the old one are not trusted again.
   savedSessionsOf(deps.env)?.dropNaming([name]);
   const at = held === 'file' ? where.path : `${STORE_NAMES[held]} (its sites in ${where.path})`;
-  say(`${fellBack}Saved ${name} in ${at}${sites.length > 0 ? `, to be typed on ${sites.join(', ')} too, besides your app’s own sites` : ''}. The runner reads it when it starts: restart it to use the new value.`);
+  say(`${fellBack}Saved ${name} in ${at}${sites.length > 0 ? `, to be typed on ${sites.join(', ')} too, besides your app’s own sites` : ''}. ${PICKED_UP}`);
+  const kept = typeof had === 'object' && (had.origins !== undefined || had.sites !== undefined);
+  if (sites.length === 0 && !kept) sayOwnAddressOnly(name, deps);
   return 0;
 }
 
@@ -150,7 +163,7 @@ async function unset(name: string, deps: SecretsCommandDeps): Promise<number> {
     say(err instanceof SecretsError || err instanceof SecureStoreError ? err.message : 'The secrets file could not be written.');
     return 78;
   }
-  say(`Deleted ${name}${isStored(had) ? ` from ${STORE_NAMES[had.store]}` : ''}${gone}. Restart the runner to stop using it.`);
+  say(`Deleted ${name}${isStored(had) ? ` from ${STORE_NAMES[had.store]}` : ''}${gone}. ${PICKED_UP}`);
   return 0;
 }
 

@@ -1,11 +1,12 @@
 import { MIN_SECRET_LENGTH, secretForms, secretsFoundIn } from '../contract/safety.js';
+import { takeOutForm } from '../secrets/match.js';
 import type { SavedState } from '../secrets/saved-sessions.js';
 
 /** `value` with every secret's value taken out of its text, in each way a page or a log may write it (`secretForms`). */
 export function redactSecrets<T>(value: T, secrets: Readonly<Record<string, string>>): T {
-  const forms = [...new Set(Object.values(secrets).filter((s) => s.length >= MIN_SECRET_LENGTH).flatMap(secretForms))].sort((a, b) => b.length - a.length);
+  const forms = [...new Map(Object.values(secrets).filter((s) => s.length >= MIN_SECRET_LENGTH).flatMap((s) => secretForms(s).map((f) => [f, s] as const)))].sort(([a], [b]) => b.length - a.length);
   if (forms.length === 0) return value;
-  const clean = (text: string): string => forms.reduce((t, f) => (t.includes(f) ? t.split(f).join('[redacted]') : t), text);
+  const clean = (text: string): string => forms.reduce((t, [f, s]) => takeOutForm(t, f, s, '[redacted]'), text);
   const plain = (v: object): boolean => { const p = Object.getPrototypeOf(v) as unknown; return p === Object.prototype || p === null; };
   // Bytes, dates and the like are passed as they are: they hold no text.
   const walk = (v: unknown): unknown => {

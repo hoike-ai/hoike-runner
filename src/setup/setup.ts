@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { KeyRefused, RunnerClient } from '../serve/client.js';
+import type { Installed } from './app.js';
 import { join } from 'node:path';
 import { mcpAddByHandLine, mcpEntryJson, type ClaudeCode } from './claude.js';
 import { deviceSignIn, plain, SetupProblem, type DeviceDeps, type SignedIn } from './device.js';
@@ -41,6 +42,8 @@ export interface SetupDeps {
   claude: ClaudeCode;
   /** Whether Hoʻike still takes a stored key. A seam for tests; by default it asks Hoʻike. */
   keyWorks?: (hoike: URL, key: string) => Promise<boolean | undefined>;
+  /** Puts the runner's own copy and the `hoike-runner` command on this computer. Absent: nothing is copied. */
+  install?: () => Installed;
 }
 
 /** `runner`: set up the runner here (not with --agent-only). `agent`: set up Claude Code here (not with --runner-only). */
@@ -186,8 +189,13 @@ async function setup(deps: SetupDeps): Promise<number> {
       say(`${record.productName} is on a public address, so Hoʻike opens it itself. Nothing needs to run on this computer.`);
     } else if (key !== undefined) {
       const input = { hoike: hoike.origin, app: record.app };
+      const installed = deps.install?.() ?? { kind: 'none' as const };
+      const replaced = installed.kind === 'installed' && installed.changed;
+      sayInstalled(say, installed);
+      // Other products' runners on this computer still run the replaced copy.
+      if (replaced) await restartOthers(deps, dir, here);
       const pid = deps.runners.running(here);
-      if (pid !== undefined && deps.runners.current?.(here, input) !== false) {
+      if (pid !== undefined && !(replaced && deps.runners.canReplace?.(here) !== false) && deps.runners.current?.(here, input) !== false) {
         say(`The runner is already running (process ${String(pid)}), testing ${record.app}.`);
       } else {
         const started = await deps.runners.start(here, input);
@@ -244,6 +252,26 @@ async function setup(deps: SetupDeps): Promise<number> {
   }
   say('Starting Claude Code…');
   return deps.claude.launch(bin, firstPrompt(productKey ?? ''), deps.cwd);
+}
+
+function sayInstalled(say: (line: string) => void, installed: Installed): void {
+  if (installed.kind === 'failed') {
+    say(`The runner couldn’t be installed on this computer (${installed.why}). ${installed.kept ? 'The copy installed before is kept.' : 'It runs from where this command downloaded it.'} Run setup again to try again.`);
+    return;
+  }
+  if (installed.kind !== 'installed') return;
+  if (installed.notWritten !== undefined) say(`${installed.notWritten} Run the runner as: node ${installed.command}`);
+  else if (installed.pathLine !== undefined) say(`The hoike-runner command is ${installed.command}, in a folder that isn’t on your PATH. Add this line to your shell’s startup file: ${installed.pathLine}`);
+  else say(`The hoike-runner command is installed (${installed.command}).`);
+}
+
+/** Starts again every other runner that is going, so that none keeps running a copy that was replaced. */
+async function restartOthers(deps: SetupDeps, dir: string, here: Place): Promise<void> {
+  for (const { place, record } of allProducts(dir)) {
+    if (place.name === here.name || record.app === undefined || deps.runners.running(place) === undefined || deps.runners.canReplace?.(place) === false) continue;
+    const started = await deps.runners.start(place, { hoike: record.hoike, app: record.app });
+    deps.say(started.ok ? `Restarted the runner for ${record.productName} with the new version.` : `The runner for ${record.productName} didn’t start again. Run setup in ${record.folder}.`);
+  }
 }
 
 // ---- stop and status

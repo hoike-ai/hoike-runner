@@ -100,7 +100,7 @@ const journey = (site = SITE, change: (j: any) => void = () => undefined): Job =
   const j: any = {
     contract: CONTRACT_VERSION, jobId: `job_${randomBytes(3).toString('hex')}`, leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 60,
     target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${site}/`, baseUrls: { web: `${site}/` }, allowedOrigins: [site], productionHosts: [] },
-    signIn: recipe(), safety: { writes: 'none', rules: readOnlyRules([site]) }, browser: { device: 'Desktop' },
+    signIn: recipe(), secrets: ['owner_email', 'owner_password'], safety: { writes: 'none', rules: readOnlyRules([site]) }, browser: { device: 'Desktop' },
     work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [{ id: 's1', event: { kind: 'navigate', payload: '/' }, checks: [{ kind: 'text', contains: 'Hello owner' }] }] },
   };
   change(j);
