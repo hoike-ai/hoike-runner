@@ -219,11 +219,40 @@ describe('when a saved sign-in is deleted (PW1)', () => {
     const env = { HOME: scratch() };
     const { sessions, has } = fill(env);
     const said: string[] = [];
-    dropRetiredSessions(sessions, undefined, (l) => said.push(l));
+    const books = { id: 'books', key: 'books' };
+    dropRetiredSessions(sessions, books, undefined, (l) => said.push(l));
     expect([has('owner'), has('admin'), has('editor')]).toEqual([true, true, true]);
-    dropRetiredSessions(sessions, [{ product: 'books', role: 'owner', roleName: 'Owner', names: ['owner_password'] }, { product: 'books', role: 'admin', roleName: 'Admin', names: ['admin_password'] }], (l) => said.push(l));
+    dropRetiredSessions(sessions, books, [{ product: 'books', role: 'owner', roleName: 'Owner', names: ['owner_password'] }, { product: 'books', role: 'admin', roleName: 'Admin', names: ['admin_password'] }], (l) => said.push(l));
     expect([has('owner'), has('admin'), has('editor')]).toEqual([true, true, false]);
     expect(said).toEqual(['Deleted 1 saved sign-in of roles that no longer sign in here.']);
+  });
+
+  it('one product’s start keeps every other product’s sessions: it drops only its own retired roles', () => {
+    const env = { HOME: scratch() };
+    const sessions = savedSessionsIn(sessionsDirOf(env)!);
+    const state = { cookies: [{ name: 'sid', value: 'v', domain: 'books.test' }], origins: [] };
+    // Product A (id prd_a, key shop) and product B (id prd_b, key blog), each with an owner signed in.
+    const a = { product: 'prd_a', role: 'owner', site: 'https://books.test' };
+    const b = { product: 'prd_b', role: 'owner', site: 'https://books.test' };
+    const bEditor = { product: 'prd_b', role: 'editor', site: 'https://books.test' };
+    sessions.write(a, { recipe: 'r', names: ['a_password'] }, state);
+    sessions.write(b, { recipe: 'r', names: ['b_password'] }, state);
+    sessions.write(bEditor, { recipe: 'r', names: ['b_password'] }, state);
+    const said: string[] = [];
+    // A's Hoʻike lists A's owner only, and says nothing of B's roles.
+    dropRetiredSessions(sessions, { id: 'prd_a', key: 'shop' }, [{ product: 'shop', role: 'owner', roleName: 'Owner', names: ['a_password'] }], (l) => said.push(l));
+    expect(sessions.read(a, 'r', ['https://books.test'])).toBeDefined();
+    expect(sessions.read(b, 'r', ['https://books.test'])).toBeDefined();
+    expect(sessions.read(bEditor, 'r', ['https://books.test'])).toBeDefined();
+    expect(said).toEqual([]);
+    // B's Hoʻike lists B's owner only: B's editor goes, and nothing of A's.
+    dropRetiredSessions(sessions, { id: 'prd_b', key: 'blog' }, [{ product: 'blog', role: 'owner', roleName: 'Owner', names: ['b_password'] }, { product: 'shop', role: 'editor', roleName: 'Editor', names: [] }], (l) => said.push(l));
+    expect(sessions.read(bEditor, 'r', ['https://books.test'])).toBeUndefined();
+    expect(sessions.read(b, 'r', ['https://books.test'])).toBeDefined();
+    expect(sessions.read(a, 'r', ['https://books.test'])).toBeDefined();
+    // Without the product's id (a record from before it was kept), nothing is dropped.
+    dropRetiredSessions(sessions, undefined, [], (l) => said.push(l));
+    expect(sessions.read(a, 'r', ['https://books.test'])).toBeDefined();
   });
 });
 

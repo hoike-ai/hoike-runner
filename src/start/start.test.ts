@@ -131,6 +131,35 @@ describe('hoike-runner start', () => {
   it('a revoked key: the same', async () => {
     expect(await setup().run()).toBe(77);
   });
+  it('a runner that installed a new release ends with 75, for whoever started it to start the new one', async () => {
+    const offer = { package: `https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/${'c'.repeat(40)}`, source: 'b'.repeat(40) };
+    const t = setup({
+      source: 'a'.repeat(40),
+      updates: { auto: () => true, manual: 'hoike-runner update', install: async (o) => ({ kind: 'installed', source: o.source }) },
+      client: () => ({ claim: async () => ({ status: 'none', update: offer }), heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }) }),
+    });
+    expect(await t.run()).toBe(75);
+    expect(t.said).toContain(`updating to ${offer.source}`);
+  });
+  it('a runner too old that can’t update itself stops for good, with the command', async () => {
+    const offer = { package: `https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/${'c'.repeat(40)}`, source: 'b'.repeat(40) };
+    const t = setup({
+      source: 'a'.repeat(40),
+      updates: { auto: () => true, manual: "hoike-runner update --product 'shop'", install: async () => ({ kind: 'failed', why: 'npm error ENOSPC' }) },
+      client: () => ({ claim: async () => ({ status: 'refused', code: 'runner_too_old', message: 'This runner is too old.', update: offer }), heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }) }),
+    });
+    expect(await t.run()).toBe(78);
+    expect(t.said.at(-1)).toContain("hoike-runner update --product 'shop'");
+  });
+  it('says it is up to date when Hoʻike offers nothing newer', async () => {
+    let n = 0;
+    const t = setup({
+      source: 'a'.repeat(40),
+      client: () => ({ claim: async () => { if (++n > 1) throw new KeyRefused(401); return { status: 'none' }; }, heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }) }),
+    });
+    await t.run();
+    expect(t.said).toContain('This runner is up to date (release aaaaaaaaaaaa).');
+  });
   it('a runner that is too old: says to copy the command again', async () => {
     const t = setup({ client: () => ({ claim: async () => ({ status: 'refused', code: 'runner_too_old', message: 'This runner is too old.' }), heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }) }) });
     const code = await Promise.race([t.run(), new Promise((r) => setTimeout(() => r('still going'), 2000))]);

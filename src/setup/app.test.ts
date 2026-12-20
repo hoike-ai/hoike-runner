@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AGENT_BROWSER_VERSION } from '../start/command.js';
-import { appDirOf, installApp, installedParts, launchOf, type AppDeps } from './app.js';
+import { appDirOf, installApp, installedParts, launchOf, stagedCopy, switchToStaged, type AppDeps } from './app.js';
 import type { Exec } from './service.js';
 import { runUninstall } from './uninstall.js';
 
@@ -29,6 +29,8 @@ function download(name: string, code: string): string {
 function npm(opts: { fails?: boolean } = {}) {
   const calls: string[][] = [];
   const exec: Exec = (_command, args) => {
+    // The new copy, run once: one whose code says "crash" stops at once, as a copy missing a dependency does.
+    if (args.at(-1) === '--version') return readFileSync(args[0]!, 'utf8').includes('crash') ? { code: 1, out: 'Error [ERR_MODULE_NOT_FOUND]: Cannot find package \'zod\'' } : { code: 0, out: '0.2.0' };
     calls.push(args);
     if (opts.fails === true) return { code: 1, out: 'npm error ENOSPC' };
     const to = args[args.indexOf('--prefix') + 1]!;
@@ -109,12 +111,66 @@ describe('the runner’s installed copy', () => {
     const lines: string[] = [];
     const code = await runUninstall({
       argv: ['--yes'], env: { PATH: local() }, cwd: home, home, say: (l) => lines.push(l), interactive: false, confirm: async () => undefined, fetch, services: undefined,
-      detached: { running: () => undefined, start: async () => ({ ok: false, said: '' }), stop: async () => false }, claude: { find: () => undefined, localEntry: () => undefined, removeMcp: () => ({ ok: true }) } as never,
+      claude:{ find: () => undefined, localEntry: () => undefined, removeMcp: () => ({ ok: true }) } as never,
     });
     expect(code).toBe(0);
     expect(existsSync(command())).toBe(false);
     expect(existsSync(appDirOf({}, home))).toBe(false);
     expect(installedParts({}, home)).toEqual({ commands: [], folders: [] });
     expect(lines.join('\n')).toContain('Deleted the hoike-runner command');
+  });
+
+  it('runs the new copy in its own folder with none of Hoʻike’s settings in its environment', () => {
+    const n = npm();
+    const seen: Array<{ env?: NodeJS.ProcessEnv; cwd?: string }> = [];
+    const exec: Exec = (c, a, how) => { if (a.at(-1) === '--version') seen.push(how ?? {}); return n.exec(c, a, how); };
+    const secret = `made-up-${String(Date.now())}`;
+    installApp(deps(download('npx1', 'one'), exec, { env: { PATH: `${local()}:/usr/bin`, HOIKE_RUNNER_KEY: secret, HOIKE_SECRET_PASSWORD: secret } }));
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.env).toEqual({ PATH: `${local()}:/usr/bin` });
+    expect(seen[0]!.cwd).toBe(`${appDirOf({}, home)}.new`);
+  });
+
+  it('runs the new copy once before it is put in place, and keeps the one before when it doesn’t start', () => {
+    installApp(deps(download('npx1', 'one'), npm().exec));
+    const got = installApp(deps(download('npx2', 'crash'), npm().exec));
+    expect(got).toEqual({ kind: 'failed', why: 'the new copy didn’t start (Error [ERR_MODULE_NOT_FOUND]: Cannot find package \'zod\')', kept: true });
+    expect(readFileSync(copied(), 'utf8')).toBe('one');
+    expect(existsSync(`${appDirOf({}, home)}.new`)).toBe(false);
+    expect(existsSync(`${appDirOf({}, home)}.previous`)).toBe(false);
+  });
+
+  it('staged, leaves the copy in use alone until it is switched, between jobs', () => {
+    installApp(deps(download('npx1', 'one'), npm().exec));
+    const n = npm();
+    expect(installApp(deps(download('npx2', 'two'), n.exec, { stage: true }))).toMatchObject({ kind: 'installed', changed: true, staged: true });
+    expect(readFileSync(copied(), 'utf8')).toBe('one');
+    expect(stagedCopy({}, home)).toBe(true);
+    // Staged again: nothing is made again.
+    expect(installApp(deps(download('npx3', 'two'), n.exec, { stage: true }))).toMatchObject({ staged: true });
+    expect(n.calls).toHaveLength(1);
+    expect(switchToStaged({}, home)).toBe(true);
+    expect(readFileSync(copied(), 'utf8')).toBe('two');
+    expect(readFileSync(join(`${appDirOf({}, home)}.previous`, 'node_modules', '@hoike', 'runner', 'bin', 'hoike-runner.mjs'), 'utf8')).toBe('one');
+    expect(stagedCopy({}, home)).toBe(false);
+    expect(switchToStaged({}, home)).toBe(false);
+    // The command still runs the copy in place.
+    expect(readFileSync(command(), 'utf8')).toContain(copied());
+  });
+
+  it('an install in place drops a copy left waiting in app.next: it is older', () => {
+    installApp(deps(download('npx1', 'one'), npm().exec));
+    installApp(deps(download('npx2', 'two'), npm().exec, { stage: true }));
+    installApp(deps(download('npx3', 'three'), npm().exec));
+    expect(stagedCopy({}, home)).toBe(false);
+    expect(readFileSync(copied(), 'utf8')).toBe('three');
+  });
+
+  it('installs an update with the agent-browser the new package pins, from npm when none of that version is beside it', () => {
+    const n = npm();
+    const script = download('update1', 'new');
+    expect(installApp(deps(script, n.exec, { agentBrowser: '0.99.1' }))).toMatchObject({ kind: 'installed', changed: true });
+    expect(n.calls[0]!.at(-1)).toBe('agent-browser@0.99.1');
+    expect(readFileSync(copied(), 'utf8')).toBe('new');
   });
 });

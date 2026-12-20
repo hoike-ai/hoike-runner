@@ -30,10 +30,42 @@ export const RUNNER_LIMITS = {
 const contract = z.literal(CONTRACT_VERSION);
 const lease = { jobId: idSchema, leaseId: idSchema };
 
+/** The commit of Hoʻike's source a runner release was exported from: 40 lower-case hex characters. */
+export const RUNNER_SOURCE_PATTERN = /^[0-9a-f]{40}$/;
+
+/**
+ * What a runner says about itself. `source` is the source commit stamped into its release, absent when it has none (run from source, or older than the stamp); `autoUpdate` whether it
+ * installs a new release by itself. Both are optional and additive: a runner that sends `source` reads `update` in the answers, and one that does not is never sent it.
+ */
+export const runnerInfoSchema = z.object({
+  version: z.string().min(1).max(100), platform: z.string().max(100).optional(),
+  source: z.string().regex(RUNNER_SOURCE_PATTERN).optional(), autoUpdate: z.boolean().optional(),
+  /**
+   * Optional and additive, like `source`. `release`: the release number stamped into it (UTC yyyymmddhhmmss), so that a Hoʻike pinned to an older release counts it as current
+   * rather than offering it a step back. `updateWait`: why the update it was offered isn't installed yet, while it waits: `limited` (GitHub is limiting it), `busy` (another
+   * update of its computer's runner is under way) or `job` (it updates between jobs, and one is running). A Hoʻike from before them refuses a request that has them; the runner
+   * then asks again without.
+   */
+  release: z.number().int().min(0).max(99_999_999_999_999).optional(),
+  updateWait: z.enum(['limited', 'busy', 'job']).optional(),
+}).strict();
+export type RunnerInfo = z.infer<typeof runnerInfoSchema>;
+
+/**
+ * Hoʻike's current runner release, offered when it differs from the runner's `source`: the public package to install and the source commit it must carry. The runner checks both itself
+ * before it installs anything (`update/release.ts`); this is a hint, never an authority.
+ * `release` (optional and additive): the release number stamped into it, sent only to a runner that reports its own `release` (one that reads it), so that a runner can refuse an
+ * older release before it waits for its jobs to end. The number in what it downloads is still checked.
+ */
+export const runnerUpdateSchema = z.object({
+  package: z.string().min(1).max(300), source: z.string().regex(RUNNER_SOURCE_PATTERN), release: z.number().int().min(0).max(99_999_999_999_999).optional(),
+}).strict();
+export type RunnerUpdate = z.infer<typeof runnerUpdateSchema>;
+
 /** `contract` is any number here, so that an old runner is told how to update instead of that its message is malformed (`checkRunnerVersion`). */
 export const claimRequestSchema = z.object({
   contract: z.number().int().min(0),
-  runner: z.object({ version: z.string().min(1).max(100), platform: z.string().max(100).optional() }).strict(),
+  runner: runnerInfoSchema,
   /** The kinds it can do, and how many more jobs it has room for. */
   kinds: z.array(z.enum(JOB_KINDS)).min(1),
   free: z.number().int().min(1).max(100),
@@ -45,8 +77,10 @@ export type ClaimRequest = z.infer<typeof claimRequestSchema>;
 export const MAX_SECRET_LENGTH = 1000;
 const leasedSecretsSchema = z.record(z.string().refine((n) => SECRET_REF.test(secretRef(n)), { message: 'not a secret name' }), z.string().min(MIN_SECRET_LENGTH).max(MAX_SECRET_LENGTH));
 
+/** Every answer may carry `update`, and only to a runner that sent its `source`: an older runner reads answers strictly and would refuse one with a field it doesn't know. */
+const update = runnerUpdateSchema.optional();
 export const claimResponseSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('none') }).strict(),
+  z.object({ status: z.literal('none'), update }).strict(),
   z.object({
     status: z.literal('job'),
     job: jobSchema,
@@ -58,10 +92,17 @@ export const claimResponseSchema = z.discriminatedUnion('status', [
      * job is checked, logged by id and kept; nothing keeps these.
      */
     secrets: leasedSecretsSchema.optional(),
+    update,
   }).strict(),
-  z.object({ status: z.literal('refused'), code: z.enum(['runner_too_old', 'runner_too_new', 'key_revoked']), message: z.string() }).strict(),
+  z.object({ status: z.literal('refused'), code: z.enum(['runner_too_old', 'runner_too_new', 'key_revoked']), message: z.string(), update }).strict(),
 ]);
 export type ClaimResponse = z.infer<typeof claimResponseSchema>;
+
+/** `hoike-runner update` asks which release is current, without asking for work. `update` is absent when the runner's `source` is the current one. */
+export const releaseRequestSchema = z.object({ contract: z.number().int().min(0), runner: runnerInfoSchema }).strict();
+export const releaseResponseSchema = z.object({ update }).strict();
+export type ReleaseRequest = z.infer<typeof releaseRequestSchema>;
+export type ReleaseResponse = z.infer<typeof releaseResponseSchema>;
 
 /** `active`: go on. `cancel`: stop, and send `finished`. `lost`: the lease is gone, so close the browser and send nothing more. */
 export const LEASE_STATES = ['active', 'cancel', 'lost'] as const;

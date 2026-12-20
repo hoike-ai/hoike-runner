@@ -56,8 +56,8 @@ export interface SavedSessions {
   drop(key: SessionKey): void;
   /** Deletes every session whose recipe names one of `names`. How many. */
   dropNaming(names: readonly string[]): number;
-  /** Deletes every session whose role is not in `roles`. How many. */
-  keepRoles(roles: ReadonlySet<string>): number;
+  /** Deletes every session of the product `product` (its id) whose role is not in `roles`; every other product's are kept. How many. */
+  keepRoles(product: string, roles: ReadonlySet<string>): number;
   /** Deletes them all. How many. */
   clear(): number;
   /** A file of mode 600 in this folder, for the browser to read or write, deleted when `use` ends. */
@@ -144,9 +144,9 @@ export function savedSessionsIn(dir: string): SavedSessions {
       for (const s of all()) if (s.file === undefined || s.file.names.some((x) => names.includes(x))) { remove(s.path); n++; }
       return n;
     },
-    keepRoles(roles) {
+    keepRoles(product, roles) {
       let n = 0;
-      for (const s of all()) if (s.file === undefined || !roles.has(s.file.role)) { remove(s.path); n++; }
+      for (const s of all()) if (s.file !== undefined && s.file.product === product && !roles.has(s.file.role)) { remove(s.path); n++; }
       return n;
     },
     clear() {

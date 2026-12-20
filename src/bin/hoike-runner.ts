@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { platform, arch, homedir, hostname } from 'node:os';
+import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RunnerClient, KeyRefused } from '../serve/client.js';
 import { ConfigError, readServeConfig } from '../serve/config.js';
@@ -13,18 +14,26 @@ import { askHidden, askShown, dropRetiredSessions, runSecretsCommand, warnMissin
 import { savedSessionsOf } from '../secrets/saved-sessions.js';
 import { liveSecrets } from '../secrets/live.js';
 import { CUSTOMER_KINDS, serve } from '../serve/serve.js';
-import { startRunner } from '../start/start.js';
-import { installApp, launchOf } from '../setup/app.js';
+import { startRunner, UPDATED, type Served } from '../start/start.js';
+import { appDirOf, installApp, launchOf, stagedCopy, switchToStaged } from '../setup/app.js';
 import { claudeCode } from '../setup/claude.js';
-import { allProducts, configDirOf, readKeyFile } from '../setup/files.js';
-import type { SignInNeed } from '../contract/index.js';
-import { runnerProcesses } from '../setup/process.js';
-import { launchdServices, runCommand, SERVICE_MARK, serviceRunners, systemdServices, type Exec } from '../setup/service.js';
-import { runSetup, runStatus, runStop } from '../setup/setup.js';
+import { allProducts, configDirOf, foldOldProducts, noteClaim, readKeyFile } from '../setup/files.js';
+import type { RunnerUpdate, SignInNeed } from '../contract/index.js';
+import { crashed, endOf, markPending, markWorking, readInstalls, skip, skippedWhy, startOf, stopAsked, unskip } from '../update/installs.js';
+import { LockBusy, lockFileOf, takeLock, unlock, waitForLock, withLockSync } from '../update/lock.js';
+import { heldJobs, take, writeJobs, type HeldJob } from '../start/requests.js';
+import { numberOf, releaseOf } from '../update/release.js';
+import { autoUpdateOf, manualUpdateOf, runUpdate, setupDirOf, startInPlace } from '../update/run.js';
+import { installedReleaseOf, installedSourceOf, installUpdate, npmStage, refusedOffer, type UpdateOutcome } from '../update/update.js';
+import { moveToOneRunner, oldRunnersOf } from '../setup/migrate.js';
+import { runnerProcess, stopFrom, type Started } from '../setup/process.js';
+import { launchdServices, runCommand, SERVICE_MARK, serviceRunner, systemdServices, type Exec } from '../setup/service.js';
+import { runSetup, runStatus, runStop, servedOf } from '../setup/setup.js';
 import { runUninstall } from '../setup/uninstall.js';
 
 // hoike-runner setup   on your own computer, in your project: signs in through the browser, keeps the key, starts the runner in the background, adds Hoʻike to Claude Code
-// hoike-runner stop | status   the runner setup started
+// hoike-runner stop [--product <key>] | status   the runner setup started: one per computer, serving every product set up on it
+// hoike-runner start   with no arguments and no key: the one runner, serving every product in its config (what setup's service runs)
 // hoike-runner uninstall [--everything] [--keep-secrets] [--yes]   takes off this computer what setup put on it
 // hoike-runner start   on your own computer, next to your app: checks Chrome, agent-browser and the app, then serves
 // hoike-runner secrets set <name> [--site <origin>]... | unset <name> | list | clear-sessions   a test password typed at a prompt that doesn't show it, kept in the computer's secure
@@ -49,57 +58,180 @@ const VERSION = ((): string => {
 
 const log = (line: string): void => { process.stderr.write(`${new Date().toISOString()} ${line}\n`); };
 
+/** This program, and the source commit its release was exported from (none when run from source). */
+const SCRIPT = fileURLToPath(import.meta.url);
+const SOURCE = releaseOf(SCRIPT).source;
+const RELEASE = numberOf(releaseOf(SCRIPT));
+
 async function main(argv: string[]): Promise<number> {
   const [command] = argv;
-  if (command === 'setup' || command === 'stop' || command === 'status' || command === 'uninstall') return runSetupCommand(command, argv.slice(1));
+  // What a new copy is asked before it is put in place (`setup/app.ts`): answering at all says it loads.
+  if (command === '--version') { process.stdout.write(`hoike-runner ${VERSION}${SOURCE !== undefined ? ` (source ${SOURCE}, release ${String(RELEASE)})` : ''}\n`); return 0; }
+  if (command === 'setup' || command === 'stop' || command === 'status' || command === 'uninstall' || command === 'update') return runSetupCommand(command, argv.slice(1));
   if (command === 'start') return runStart(argv.slice(1));
+  if (command === 'unlock') return runUnlock();
   if (command === 'secrets') return runSecrets(argv.slice(1));
   if (command === 'serve') return runServe();
   // Only this command needs the MCP server's library: it is read when it is used.
   if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log);
-  process.stderr.write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch] | stop | status | uninstall [--everything] [--keep-secrets] [--yes] | start --hoike <address> --app <address> | secrets set <name> [--site <origin>] | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>]\n'
-    + '\n  uninstall                removes the runner from this computer (services, keys, settings, saved sessions, secrets), to move it elsewhere.\n'
+  process.stderr.write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set <name> [--site <origin>] | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>]\n'
+    + '\n  setup                    adds the product to this computer’s one runner, which serves every product set up here, and starts it.\n'
+    + '  setup --no-auto-update   the runner doesn’t install Hoʻike’s new releases by itself; it says when one is available. --auto-update turns it on again.\n'
+    + '  stop --product <key>     the runner stops serving that product and goes on for the others. Without --product it stops.\n'
+    + '  update                   installs Hoʻike’s current runner release now and starts the runner again.\n'
+    + '  unlock                   removes the lock an update left behind, when no update of the runner is running on this computer.\n'
+    + '  uninstall --product      takes that product off the runner and revokes its key; the runner goes on for the others.\n'
+    + '  uninstall                removes the runner from this computer (services, keys, settings, saved sessions, secrets), to move it elsewhere.\n'
     + '                           Hoʻike keeps your product and results. Claude Code is left as it is.\n'
     + '  uninstall --everything   also removes Claude Code’s hoike entry for this folder, revokes its token and deletes ./.hoike/, to start over.\n');
   return command === undefined || command === '--help' || command === '-h' ? 0 : 2;
 }
 
 /** npm, given longer than the other commands: it copies the runner into its own folder. */
-const npmCommand: Exec = (command, args) => {
+const npmCommand: Exec = (command, args, how) => {
   try {
-    return { code: 0, out: execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300_000 }) };
+    return { code: 0, out: execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300_000, ...how }) };
   } catch (err) {
     const e = err as { status?: number | null; stderr?: string; message: string };
     return { code: e.status ?? 1, out: e.stderr?.trim() || e.message };
   }
 };
 
-async function runSetupCommand(command: 'setup' | 'stop' | 'status' | 'uninstall', argv: string[]): Promise<number> {
+/**
+ * Installs an offered release as setup installs the runner, after the checks in update/release.ts: with this computer's update lock held, never a release numbered lower than
+ * the one running or installed, and never one this computer skips unless a person asked for it (`manual`). `stage`: into `app.next`, for a runner that is going to put in
+ * place between jobs. `env` is the environment the runner was started with.
+ */
+const installer = (env: NodeJS.ProcessEnv, home: string, how: { manual?: boolean; stage?: boolean } = {}) => {
+  const dir = configDirOf(env, home);
+  return async (offer: RunnerUpdate): Promise<UpdateOutcome> => {
+    const out = await installUpdate(offer, {
+      fetch,
+      stage: npmStage({ env, home, exec: npmCommand }),
+      install: (script, agentBrowser, again) => installApp({
+        home, env, script, node: process.execPath, exec: npmCommand, agentBrowser, ...(how.stage === true ? { stage: true } : {}), ...(again?.again === true ? { again: true } : {}),
+      }),
+      installedSource: installedSourceOf(env, home),
+      floor: () => Math.max(RELEASE, numberOf(installedReleaseOf(env, home)())),
+      lock: () => takeLock(dir),
+      skipped: (source) => skippedWhy(dir, source),
+      skip: (source, why) => { skip(dir, source, why); },
+      unskip: (source) => { unskip(dir, source); },
+    }, { manual: how.manual === true });
+    // Not known to work until it has asked for work: one that crashes twice before that is switched back (installs.ts).
+    if (out.kind === 'installed' && (out.source !== SOURCE || out.again === true)) markPending(dir, out.source);
+    return out;
+  };
+};
+
+/** Puts the copy waiting in `app.next` in place, holding the computer's lock: for a command a person runs. */
+const switchStaged = (env: NodeJS.ProcessEnv, home: string): boolean => withLockSync(configDirOf(env, home), () => switchToStaged(env, home));
+
+/**
+ * The same, for the runner: the lock is waited for without stopping anything else it does (its claims, its requests, a SIGTERM), at most `ms`. Throws `LockBusy` when it stays
+ * held, or the runner is stopping.
+ */
+async function switchStagedWaiting(env: NodeJS.ProcessEnv, home: string, ms: number, signal: AbortSignal): Promise<boolean> {
+  const lock = await waitForLock(configDirOf(env, home), ms, pause, {}, signal);
+  if (!lock.ok) throw new LockBusy(lock.holder);
+  try { return switchToStaged(env, home); } finally { lock.release(); }
+}
+
+/** Whether `pid` is a hoike-runner process: one that may hold the lock for an update. */
+const isRunnerProcess = (pid: number): boolean => {
+  try {
+    return /hoike-runner/.test(execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+  } catch {
+    return false;
+  }
+};
+
+/** `hoike-runner unlock`: removes the update lock when no runner process holds it. */
+function runUnlock(): number {
   const say = (line: string): void => { process.stderr.write(`${line}\n`); };
-  const env = process.env;
-  const home = homedir();
-  const script = fileURLToPath(import.meta.url);
-  const cwd = configDirOf(env, home);
-  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-  const managerDeps = { home, env, exec: runCommand, sleep };
-  const manager = process.platform === 'darwin' ? launchdServices({ ...managerDeps, uid: process.getuid!() })
+  const dir = configDirOf(process.env, homedir());
+  const done = unlock(dir, { isRunner: isRunnerProcess });
+  if (done.kind === 'none') { say('There is no update lock on this computer: nothing to do.'); return 0; }
+  if (done.kind === 'held') {
+    say(`An update of the runner is under way (process ${String(done.holder)}), and holds the lock: it is left. If it seems stuck, stop that process first, then run this again.`);
+    return 1;
+  }
+  say(`Removed the update lock ${lockFileOf(dir)}${done.holder > 0 ? `, left by process ${String(done.holder)}, which no longer runs an update` : ''}. Updates and setup can go on now.`);
+  return 0;
+}
+
+const real = (path: string): string => { try { return realpathSync(path); } catch { return path; } };
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** This computer's kind of per-user service, when it has one. */
+function managerOf(env: NodeJS.ProcessEnv, home: string) {
+  const managerDeps = { home, env, exec: runCommand, sleep: pause };
+  return process.platform === 'darwin' ? launchdServices({ ...managerDeps, uid: process.getuid!() })
     : process.platform === 'linux' ? systemdServices(managerDeps)
       : undefined;
-  const launch = (): { script: string; env: NodeJS.ProcessEnv } => launchOf({ env, home, script });
-  const detached = runnerProcesses({ script, env, cwd, launch });
+}
+
+/** This computer's one runner, as setup starts it. */
+function oneRunner(env: NodeJS.ProcessEnv, home: string, say: (line: string) => void) {
+  const dir = configDirOf(env, home);
+  const manager = managerOf(env, home);
+  const launch = (): { script: string; env: NodeJS.ProcessEnv } => launchOf({ env, home, script: SCRIPT });
+  const detached = runnerProcess({ script: SCRIPT, env, cwd: dir, dir, launch });
+  const runner = serviceRunner({ manager, detached, script: SCRIPT, node: process.execPath, env, cwd: dir, dir, say, sleep: pause, launch });
+  /** Moves a computer set up with one runner per product to this one, with the update lock held. `last`: the old service doing it. */
+  const moveOld = async (last?: string): Promise<{ moved: boolean; started?: Started }> => {
+    if (!oldRunnersOf({ dir, manager })) return { moved: false };
+    const lock = await waitForLock(dir, 3 * 60_000, pause);
+    if (!lock.ok) { say('The runners from before one runner served every product are left for now: another update of this runner is under way. Run this again in a minute.'); return { moved: false }; }
+    try {
+      return await moveToOneRunner({ dir, manager, start: () => runner.start(), stop: stopFrom, say, ...(last !== undefined ? { last } : {}) });
+    } finally {
+      lock.release();
+    }
+  };
+  return { dir, manager, detached, runner, moveOld };
+}
+
+async function runSetupCommand(command: 'setup' | 'stop' | 'status' | 'uninstall' | 'update', argv: string[]): Promise<number> {
+  const say = (line: string): void => { process.stderr.write(`${line}\n`); };
+  try {
+    return await setupCommand(command, argv, say);
+  } catch (err) {
+    // A change of runner.json or of the installed copy waits for the computer's lock; held for too long by another, nothing was changed.
+    if (err instanceof LockBusy) { say(err.message); return 1; }
+    throw err;
+  }
+}
+
+async function setupCommand(command: 'setup' | 'stop' | 'status' | 'uninstall' | 'update', argv: string[], say: (line: string) => void): Promise<number> {
+  const env = process.env;
+  const home = homedir();
+  const { dir, manager, runner, moveOld } = oneRunner(env, home, say);
   if (command === 'uninstall') {
     return runUninstall({
-      argv, env, cwd: process.cwd(), home, say, fetch, services: manager, detached, claude: claudeCode(env, home),
+      argv, env, cwd: process.cwd(), home, say, fetch, services: manager, runner, claude: claudeCode(env, home),
       interactive: process.stdin.isTTY === true, confirm: (prompt) => askShown(prompt),
     });
   }
-  const runners = serviceRunners({ manager, detached, script, node: process.execPath, env, cwd, say, sleep, launch });
-  if (command === 'stop') return runStop({ argv, env, home, say, runners });
-  if (command === 'status') return runStatus({ argv, env, home, say, runners });
+  if (command === 'stop') return runStop({ argv, env, home, say, runner });
+  if (command === 'status') return runStatus({ argv, env, home, say, runner });
+  if (command === 'update') {
+    return runUpdate({
+      argv, env, home, say, runner, moveOld: () => moveOld(),
+      install: (offer, { stage }) => installer(env, home, { manual: true, stage })(offer),
+      switchStaged: () => { switchStaged(env, home); },
+      held: () => heldJobs(dir),
+      release: async (record, key) => (await new RunnerClient({ baseUrl: record.hoike, key }).release({
+        version: VERSION, ...(SOURCE !== undefined ? { source: SOURCE, ...(RELEASE > 0 ? { release: RELEASE } : {}) } : {}),
+      })).update,
+    });
+  }
   return runSetup({
-    argv, env, cwd: process.cwd(), home, hostname: hostname(), say, fetch, runners, claude: claudeCode(env, home),
-    sleep, now: () => Date.now(),
-    install: () => installApp({ home, env, script, node: process.execPath, exec: npmCommand }),
+    argv, env, cwd: process.cwd(), home, hostname: hostname(), say, fetch, runner, moveOld: () => moveOld(), claude: claudeCode(env, home),
+    sleep: pause, now: () => Date.now(),
+    // Holding the computer's lock: an update, or another setup, may be installing a copy too.
+    install: ({ stage }) => withLockSync(dir, () => installApp({ home, env, script: SCRIPT, node: process.execPath, exec: npmCommand, stage })),
+    switchStaged: () => { switchStaged(env, home); },
     openBrowser: (url) => {
       const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? undefined : 'xdg-open';
       if (opener === undefined) return;
@@ -130,14 +262,127 @@ async function runSecrets(argv: string[]): Promise<number> {
   return runSecretsCommand(argv, { env: { HOME: homedir(), ...env }, say, interactive: process.stdin.isTTY === true, ask: (prompt) => askHidden(prompt), confirm: (prompt) => askShown(prompt), needs, apps, products });
 }
 
+/** A release that has run this long without stopping works, whether or not its app has let it ask for work yet. */
+const WORKS_AFTER_MS = 10 * 60_000;
+
 async function runStart(argv: string[]): Promise<number> {
-  const abort = new AbortController();
-  for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { abort.abort(); });
   // Plain lines, no timestamps: a person is reading them as they appear.
   const say = (line: string): void => { process.stderr.write(`${line}\n`); };
-  // Read before the start takes things out of the environment.
+  // Read before the start takes things out of the environment. `started` is the environment as it was, key and all: it is given only to the new release after an update, in its
+  // environment, the way this one got it.
   const asService = process.env[SERVICE_MARK] !== undefined;
-  const code = await startRunner({ argv, env: process.env, version: VERSION, nodeVersion: process.versions.node, log: say, signal: abort.signal });
+  const started = { ...process.env };
+  const home = homedir();
+  // No arguments and no key given: the one runner, serving every product in its config.
+  const configMode = argv.length === 0 && (started['HOIKE_RUNNER_KEY'] ?? '').trim() === '' && (started['HOIKE_RUNNER_KEY_FILE'] ?? '').trim() === '';
+  const dir = setupDirOf(started, home, configMode);
+  const one = oneRunner(started, home, say);
+  const abort = new AbortController();
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+    process.once(sig, () => {
+      // Asked to stop: it winds down as asked, and being killed before its jobs are over is no crash of this release.
+      if (dir !== undefined) try { stopAsked(dir, SOURCE); } catch { /* only for going back after a bad update */ }
+      abort.abort();
+    });
+  }
+
+  // A runner from before one runner served every product, started by its own service: it moves this computer to the one runner, which serves its product too. Taking its own
+  // service away ends this process. When the one runner doesn't start, it goes on as it was.
+  const keyFile = started['HOIKE_RUNNER_KEY_FILE']?.trim();
+  if (!configMode && asService && dir !== undefined && keyFile !== undefined) {
+    const moved = await one.moveOld(basename(keyFile, '.key'));
+    if (moved.started?.ok === true) return 0;
+  }
+
+  const app = appDirOf(started, home);
+  const again = (): Promise<number> | number => (asService ? UPDATED
+    : startInPlace({ argv: ['start', ...argv], env: started, node: process.execPath, launch: launchOf({ env: started, home, script: SCRIPT }), log: say, spawn: (c, a, o) => spawn(c, a, o) }));
+  if (configMode && stagedCopy(started, home)) {
+    // A new copy was left waiting for this runner to be between jobs, and it stopped first: it goes in place now, and starts.
+    let switched = false;
+    try { switched = await switchStagedWaiting(started, home, 60_000, abort.signal); } catch (err) { if (!(err instanceof LockBusy)) throw err; }
+    if (abort.signal.aborted) return 0;
+    if (switched) { say('Starting as the copy of the runner installed while it was going.'); return again(); }
+  }
+  if (dir !== undefined) {
+    // A release an update installed that crashed twice before it ever asked for work: the copy before it goes back, and starts in its place.
+    const back = startOf(dir, app, SOURCE);
+    if (back.kind === 'rolledBack') {
+      say(`The runner release ${back.source} crashed twice before it asked Hoʻike for work, so this computer went back to the release it had before. It won’t install ${back.source} again by itself; a newer release will be installed when Hoʻike offers one, and hoike-runner update installs this one again.`);
+      return again();
+    }
+    if (back.kind === 'stuck') say(`The runner release ${back.source} crashed twice before it asked Hoʻike for work, and there is no release before it on this computer to go back to. Its log says why. To install Hoʻike’s current release again: hoike-runner update`);
+  }
+  // Known to work once it has asked for work, or run for a while.
+  let works = false;
+  const working = (): void => { if (!works && dir !== undefined) { works = true; markWorking(dir, SOURCE); } };
+  const worksTimer = setTimeout(working, WORKS_AFTER_MS);
+  worksTimer.unref();
+
+  let products: Served[] | undefined;
+  const fromConfig = (): Served[] => servedOf(one.dir).map(({ place, record }) => ({
+    name: record.product, ...(record.productId !== undefined ? { productId: record.productId } : {}), hoike: record.hoike, app: record.app!, keyFile: place.keyFile, place: place.name,
+  }));
+  if (configMode) {
+    // The config, with anything from before one runner served every product folded into it. The services from then are taken away by setup or the update, under the lock.
+    try { foldOldProducts(one.dir); } catch (err) { if (!(err instanceof LockBusy)) throw err; }
+    products = fromConfig();
+  }
+  // When each product last got an answer to a claim, for `hoike-runner status`: written at most once a minute each.
+  const lastNoted = new Map<string, number>();
+  const claimed = (p: Served | undefined): void => {
+    working();
+    if (p?.place === undefined) return;
+    const at = Date.now();
+    if (at - (lastNoted.get(p.place) ?? 0) < 60_000) return;
+    lastNoted.set(p.place, at);
+    try { noteClaim(one.dir, p.place, new Date(at)); } catch { /* only for status */ }
+  };
+
+  // Only a release updates itself: run from source, it is not one.
+  const installs = dir ?? configDirOf(started, home);
+  const updates = SOURCE === undefined ? undefined : {
+    auto: autoUpdateOf(started, dir), manual: manualUpdateOf(dir), install: installer(started, home),
+    // A release this computer skips, or one Hoʻike says is older than this one, is refused before any product's jobs are let finish for it.
+    refuses: (offer: RunnerUpdate) => refusedOffer(offer, {
+      skipped: (source) => skippedWhy(installs, source), floor: () => Math.max(RELEASE, numberOf(installedReleaseOf(started, home)())),
+    }),
+  };
+  const code = await startRunner({
+    argv, env: process.env, version: VERSION, nodeVersion: process.versions.node, log: configMode ? log : say, signal: abort.signal, claimed,
+    ...(products !== undefined ? { products } : {}),
+    ...(SOURCE !== undefined ? { source: SOURCE, release: RELEASE } : {}), ...(updates !== undefined ? { updates } : {}),
+    // The one runner is asked, through files in its config folder, to serve what its config says now, and to start again as a new copy between jobs.
+    ...(configMode ? {
+      reread: fromConfig,
+      requests: { take: () => take(one.dir) },
+      held: (jobs: HeldJob[]) => { try { writeJobs(one.dir, jobs); } catch { /* only for `update --now` */ } },
+      restartWanted: () => stagedCopy(started, home),
+      // The lock is waited for a while without stopping the runner; held longer, it says so and the restart is tried again later.
+      beforeRestart: async (signal: AbortSignal) => {
+        try {
+          await switchStagedWaiting(started, home, 30_000, signal);
+          return true;
+        } catch (err) {
+          if (!signal.aborted) log(`Not starting again now: ${err instanceof Error ? err.message : 'the new copy could not be put in place'}`);
+          return false;
+        }
+      },
+    } : {}),
+  });
+  clearTimeout(worksTimer);
+  if (configMode) try { writeJobs(one.dir, []); } catch { /* only for `update --now` */ }
+  // How this run ended, for a release not yet known to work: a crash counts towards going back to the release before it (installs.ts).
+  if (dir !== undefined) endOf(dir, SOURCE, code);
+  if (code === UPDATED) {
+    const launch = launchOf({ env: started, home, script: SCRIPT });
+    // A service that runs the installed copy ends here, and its manager starts it again as the new release (not a successful exit, so launchd's KeepAlive and systemd's
+    // Restart=on-failure both do). Anything else runs the new release in its place.
+    if (asService && real(launch.script) === real(SCRIPT)) return UPDATED;
+    return startInPlace({ argv: ['start', ...argv], env: started, node: process.execPath, launch, log: say, spawn: (c, a, o) => spawn(c, a, o) });
+  }
+  // A release not yet known to work that crashes: its service starts it again, so that a second crash switches back to the release before it.
+  if (asService && !works && dir !== undefined && readInstalls(dir).pending?.source === SOURCE && SOURCE !== undefined && crashed(code)) return 1;
   // A refused key or something to fix (77, 78) is for a person: starting again every minute would not help.
   return asService && (code === 77 || code === 78) ? 0 : code;
 }
@@ -174,12 +419,13 @@ async function runServe(): Promise<number> {
   const client = new RunnerClient({ baseUrl: config.url, key: config.key, behindProxy: config.egressProxy !== undefined, ...(config.egressProxy !== undefined ? { egressProxy: config.egressProxy } : {}) });
   // A customer's runner signs in once per role and site, and keeps the session beside its secrets (PW1).
   const savedSessions = config.keyType === 'customer' ? savedSessionsOf({ HOME: homedir(), ...process.env }) : undefined;
-  if (secrets !== undefined) dropRetiredSessions(savedSessions, await warnMissingSecrets(client, secrets, log), log);
+  // Its key's product isn't known here (it may serve a workspace): no session is deleted for a retired role, and none of another product's ever is.
+  if (secrets !== undefined) dropRetiredSessions(savedSessions, undefined, await warnMissingSecrets(client, secrets, log), log);
   try {
     await serve({
       hoikeUrl: config.url,
       client,
-      config, version: VERSION, platform: `${platform()}-${arch()}`, kinds: config.keyType === 'customer' ? CUSTOMER_KINDS : ['journey', 'sweep', 'sign_in_check', 'session'],
+      config, version: VERSION, platform: `${platform()}-${arch()}`, ...(SOURCE !== undefined ? { source: SOURCE } : {}), kinds: config.keyType === 'customer' ? CUSTOMER_KINDS : ['journey', 'sweep', 'sign_in_check', 'session'],
       execute: makeExecutor({ keyType: config.keyType, version: VERSION, settings, maxSessions: config.concurrency, ...(secrets !== undefined ? { secrets } : {}), ...(savedSessions !== undefined ? { savedSessions } : {}), ...(hostAccess !== undefined ? { hostAccess } : {}) }), signal: abort.signal, log,
     });
     return 0;

@@ -343,12 +343,13 @@ export async function warnMissingSecrets(client: { signInNames?: () => Promise<r
 }
 
 /**
- * The saved sessions of roles Hoʻike no longer lists for this runner (retired, or no longer signing in) are deleted (PW1). Hoʻike names roles by key, and a job names its product
- * by id, so the match is on the role's key: a role of the same key in another product keeps its session.
+ * The saved sessions of `product`'s roles that its Hoʻike no longer lists (retired, or no longer signing in) are deleted (PW1). Only that product's: one runner serves several,
+ * each asking its own Hoʻike, which says nothing of the others' roles. Hoʻike names a role's product by key and a session names it by id, so both are given. Without the id
+ * (a product set up before it was kept), nothing is deleted.
  */
-export function dropRetiredSessions(sessions: SavedSessions | undefined, needs: readonly SignInNeed[] | undefined, log: (line: string) => void): void {
-  if (sessions === undefined || needs === undefined) return;
-  const n = sessions.keepRoles(new Set(needs.map((r) => r.role)));
+export function dropRetiredSessions(sessions: SavedSessions | undefined, product: { id: string; key: string } | undefined, needs: readonly SignInNeed[] | undefined, log: (line: string) => void): void {
+  if (sessions === undefined || product === undefined || needs === undefined) return;
+  const n = sessions.keepRoles(product.id, new Set(needs.filter((r) => r.product === product.key).map((r) => r.role)));
   if (n > 0) log(`Deleted ${String(n)} saved sign-in${n === 1 ? '' : 's'} of roles that no longer sign in here.`);
 }
 

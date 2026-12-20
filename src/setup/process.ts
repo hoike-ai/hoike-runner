@@ -1,24 +1,43 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ownFolder, type Place } from './files.js';
+import { askRunner, type Ask } from '../start/requests.js';
+import { ownFolder, runnerLogOf, runnerPidOf } from './files.js';
 
-// The runner that setup leaves running: `hoike-runner start`, detached in its own process group (so closing the terminal, or Claude Code exiting, doesn't stop it), with its
-// process id in a pidfile. `hoike-runner stop` and `hoike-runner status` read that file.
+// The runner that setup leaves running, where no service can be registered: `hoike-runner start`, detached in its own process group (so closing the terminal, or Claude Code
+// exiting, doesn't stop it), with its process id in a pidfile. `hoike-runner stop` and `hoike-runner status` read that file. One runner serves every product set up here.
 
-export interface Runners {
-  /** The process id, while the runner for this place runs. */
-  running(place: Place): number | undefined;
-  /** Starts it. Resolves once it has either kept running for a moment (ok), or stopped, with what it said last. */
-  start(place: Place, input: { hoike: string; app: string }): Promise<{ ok: true; pid: number } | { ok: false; said: string }>;
+export type Started = { ok: true; pid: number } | { ok: false; said: string };
+
+/** This computer's one runner. */
+export interface Runner {
+  /** Its log. */
+  readonly logFile: string;
+  /** The process id, while it runs. */
+  running(): number | undefined;
+  /** Starts it, or starts it again so it serves what the config says now. Resolves once it has either kept running for a moment (ok), or stopped, with what it said last. */
+  start(): Promise<Started>;
   /** Stops it and waits for it, and unregisters its service. False when there was nothing to stop. */
-  stop(place: Place): Promise<boolean>;
+  stop(): Promise<boolean>;
   /** Whether a service is registered that starts it again after a restart. */
-  registered?(place: Place): boolean;
+  registered?(): boolean;
   /** Whether what runs it now is what `start` would set up. False replaces it. */
-  current?(place: Place, input: { hoike: string; app: string }): boolean;
+  current?(): boolean;
   /** False when what runs it now can't be reached from here, so it must not be started a second time. */
-  canReplace?(place: Place): boolean;
+  canReplace?(): boolean;
+  /**
+   * Asks the runner that is going to serve what its config says now, without stopping it: every other product's jobs go on (`start/requests.ts`). False when none is going, or
+   * it didn't take the request (a runner from before it could be asked): then it is started again instead.
+   */
+  reload?(): Promise<boolean>;
+  /** Asks the runner that is going to start again as the copy installed, once no product holds a job. False as for `reload`. */
+  restartWhenIdle?(): Promise<boolean>;
+}
+
+/** `reload` and `restartWhenIdle` for the runner whose config folder is `dir`. */
+export function askingRunner(dir: string, running: () => number | undefined, sleep: (ms: number) => Promise<void>): Pick<Runner, 'reload' | 'restartWhenIdle'> {
+  const asking = (what: Ask) => async (): Promise<boolean> => running() !== undefined && askRunner(dir, what, { sleep });
+  return { reload: asking('reload'), restartWhenIdle: asking('restart') };
 }
 
 export interface RunnerProcessDeps {
@@ -27,6 +46,8 @@ export interface RunnerProcessDeps {
   env: NodeJS.ProcessEnv;
   /** Where the detached runner runs from: not the project, so that it doesn't hold the folder. */
   cwd: string;
+  /** The config folder: its pidfile and log are there. */
+  dir: string;
   /** Read at each start, when what to run can change while this process runs (setup installing a copy). Default: `script` and `env`. */
   launch?: () => { script: string; env: NodeJS.ProcessEnv };
 }
@@ -69,35 +90,57 @@ const tail = (file: string): string => {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-export function runnerProcesses(deps: RunnerProcessDeps): Runners {
-  const running = (place: Place): number | undefined => {
-    const pid = readPid(place.pidFile);
-    if (pid === undefined) return undefined;
-    if (alive(pid) && isRunner(pid)) return pid;
-    rmSync(place.pidFile, { force: true });
-    return undefined;
+/** The runner whose process id is in `pidFile`, while it runs. */
+export function runningFrom(pidFile: string): number | undefined {
+  const pid = readPid(pidFile);
+  if (pid === undefined) return undefined;
+  if (alive(pid) && isRunner(pid)) return pid;
+  rmSync(pidFile, { force: true });
+  return undefined;
+}
+
+/** Stops the runner whose process id is in `pidFile` and waits for it: this one, or one product's from before one runner served them all. */
+export async function stopFrom(pidFile: string): Promise<boolean> {
+  const pid = runningFrom(pidFile);
+  if (pid === undefined) return false;
+  const signal = (s: NodeJS.Signals): void => {
+    try { process.kill(-pid, s); } catch { try { process.kill(pid, s); } catch { /* gone */ } }
   };
+  signal('SIGTERM');
+  for (let i = 0; i < 100 && alive(pid); i++) await sleep(100);
+  if (alive(pid)) signal('SIGKILL');
+  rmSync(pidFile, { force: true });
+  return true;
+}
 
+export function runnerProcess(deps: RunnerProcessDeps): Runner {
+  const pidFile = runnerPidOf(deps.dir);
+  const logFile = runnerLogOf(deps.dir);
   return {
-    running,
+    logFile,
+    running: () => runningFrom(pidFile),
+    ...askingRunner(deps.dir, () => runningFrom(pidFile), sleep),
 
-    async start(place, { hoike, app }) {
-      ownFolder(join(place.logFile, '..'));
-      ownFolder(join(place.pidFile, '..'));
+    async start() {
+      await stopFrom(pidFile);
+      ownFolder(join(logFile, '..'));
+      ownFolder(join(pidFile, '..'));
       const run = deps.launch?.() ?? deps;
-      const env: NodeJS.ProcessEnv = { ...run.env, HOIKE_RUNNER_KEY_FILE: place.keyFile };
+      // It reads every product's key from its file: none is in its environment.
+      const env: NodeJS.ProcessEnv = { ...run.env };
       delete env['HOIKE_RUNNER_KEY'];
-      const log = openSync(place.logFile, 'a', 0o600);
-      writeFileSync(log, `\n--- ${new Date().toISOString()} setup started the runner for ${app}\n`);
+      delete env['HOIKE_RUNNER_KEY_FILE'];
+      const log = openSync(logFile, 'a', 0o600);
+      writeFileSync(log, `\n--- ${new Date().toISOString()} setup started the runner\n`);
       let child;
       try {
-        child = spawn(process.execPath, [run.script, 'start', '--hoike', hoike, '--app', app], { detached: true, stdio: ['ignore', log, log], env, cwd: deps.cwd });
+        child = spawn(process.execPath, [run.script, 'start'], { detached: true, stdio: ['ignore', log, log], env, cwd: deps.cwd });
       } finally {
         closeSync(log);
       }
       const pid = child.pid;
       if (pid === undefined) return { ok: false, said: 'The runner could not be started.' };
-      writeFileSync(place.pidFile, `${String(pid)}\n`, { mode: 0o600 });
+      writeFileSync(pidFile, `${String(pid)}\n`, { mode: 0o600 });
       // A runner with something to fix (no Chrome, an old Node) says so and stops within a second or two. One that is fine keeps going.
       const stopped = await Promise.race([
         new Promise<boolean>((resolve) => { child.once('exit', () => { resolve(true); }); }),
@@ -105,21 +148,10 @@ export function runnerProcesses(deps: RunnerProcessDeps): Runners {
       ]);
       child.unref();
       if (!stopped) return { ok: true, pid };
-      rmSync(place.pidFile, { force: true });
-      return { ok: false, said: tail(place.logFile) };
+      rmSync(pidFile, { force: true });
+      return { ok: false, said: tail(logFile) };
     },
 
-    async stop(place) {
-      const pid = running(place);
-      if (pid === undefined) return false;
-      const signal = (s: NodeJS.Signals): void => {
-        try { process.kill(-pid, s); } catch { try { process.kill(pid, s); } catch { /* gone */ } }
-      };
-      signal('SIGTERM');
-      for (let i = 0; i < 100 && alive(pid); i++) await sleep(100);
-      if (alive(pid)) signal('SIGKILL');
-      rmSync(place.pidFile, { force: true });
-      return true;
-    },
+    stop: () => stopFrom(pidFile),
   };
 }

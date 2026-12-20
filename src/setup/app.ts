@@ -9,6 +9,7 @@ import type { Exec } from './service.js';
 //
 //   <config>/hoike-runner/app/                 the runner and the agent-browser it is verified against, copied from the run of setup
 //   <config>/hoike-runner/app/installed.json   which build that is, and where the command was put
+//   <config>/hoike-runner/app.previous/        the copy it replaced, kept for going back to
 //   ~/.local/bin/hoike-runner                  a few lines of sh that run the copy (or in npm's global bin folder, when that is the one on PATH)
 
 const MARK = '# hoike-runner command, written by hoike-runner setup';
@@ -22,6 +23,15 @@ export interface AppDeps {
   node: string;
   exec: Exec;
   platform?: NodeJS.Platform;
+  /** The agent-browser the package at `script` is verified against. Default: this runner's own. An update gives the new package's, read from its package.json. */
+  agentBrowser?: string;
+  /**
+   * True: the new copy is made in `app.next` and the copy in use is left as it is, for a runner that is running jobs from it now. `switchToStaged` puts it in place, when the
+   * runner is between jobs.
+   */
+  stage?: boolean;
+  /** True: a new copy is made even when the same build is installed already (that copy stopped twice before it asked for work: what is in place may be what is broken). */
+  again?: boolean;
 }
 
 export type Installed =
@@ -32,6 +42,8 @@ export type Installed =
     kind: 'installed';
     /** The copy was made or replaced by this call: runners already going still run the old code. */
     changed: boolean;
+    /** Made in `app.next`, not in place yet (`stage`). */
+    staged?: boolean;
     command: string;
     /** Set when the command was not written: something else has that name. */
     notWritten?: string;
@@ -39,13 +51,13 @@ export type Installed =
     pathLine?: string;
   };
 
-interface Package { root: string; name: string; bin: string; manifest: string }
+export interface Package { root: string; name: string; bin: string; manifest: string }
 
 const real = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } };
 const textOf = (path: string): string | undefined => { try { return readFileSync(path, 'utf8'); } catch { return undefined; } };
 
 /** The package whose `hoike-runner` program `script` is. */
-function packageOf(script: string): Package | undefined {
+export function packageOf(script: string): Package | undefined {
   const at = real(script);
   for (let dir = dirname(at); dir !== dirname(dir); dir = dirname(dir)) {
     const manifest = textOf(join(dir, 'package.json'));
@@ -111,40 +123,69 @@ function writeCommand(deps: AppDeps, app: string, pkg: Package, before: string |
   return { command, ...(onPath ? {} : { pathLine: `export PATH="${shown}:$PATH"` }) };
 }
 
+/** A one-line version of what a program said, for a person. */
+const said = (out: string, otherwise: string): string => out.replace(/\p{C}+/gu, ' ').slice(-300).trim() || otherwise;
+
+/**
+ * Runs the copy in `folder` once, with `--version`, the way the runner will run it (its agent-browser first on PATH). A copy that can't even do that (a dependency missing, a
+ * broken install) is never put in place: it would stop at every start, before it could go back by itself. Undefined when it answered; else what it said.
+ */
+export function selfCheck(deps: Pick<AppDeps, 'exec' | 'node' | 'env'>, folder: string, pkg: Pick<Package, 'name' | 'bin'>): string | undefined {
+  // Run in the new folder, with none of Hoʻike's settings, keys or secrets in its environment: it is asked only whether it loads.
+  const env = Object.fromEntries(Object.entries(deps.env).filter(([name]) => !name.startsWith('HOIKE_')));
+  const done = deps.exec(deps.node, [join(folder, 'node_modules', pkg.name, pkg.bin), '--version'], { env, cwd: folder });
+  return done.code === 0 ? undefined : said(done.out, `it ended with code ${String(done.code)}`);
+}
+
 /**
  * Copies the running package, and the agent-browser beside it, into the app folder, and writes the `hoike-runner` command. The same build again is left as it is; another one
- * replaces it. The new copy is made beside the old one and moved into place, so a failed install leaves what was there.
+ * replaces it. The new copy is made beside the old one, run once (`selfCheck`) and moved into place, so a failed install leaves what was there. With `stage`, it is left in
+ * `app.next` for `switchToStaged`.
  */
 export function installApp(deps: AppDeps): Installed {
   if ((deps.platform ?? process.platform) === 'win32') return { kind: 'none' };
   const pkg = packageOf(deps.script);
   if (pkg === undefined) return { kind: 'none' };
   const app = appDirOf(deps.env, deps.home);
+  const next = `${app}.next`;
   const script = join(app, 'node_modules', pkg.name, pkg.bin);
   const had = recordOf(app);
-  const stamp = createHash('sha256').update(pkg.manifest).update(readFileSync(deps.script)).update(AGENT_BROWSER_VERSION).digest('hex');
+  const agentBrowser = deps.agentBrowser ?? AGENT_BROWSER_VERSION;
+  const stamp = createHash('sha256').update(pkg.manifest).update(readFileSync(deps.script)).update(agentBrowser).digest('hex');
   const fromCopy = real(deps.script) === real(script);
-  const current = fromCopy || (had.stamp === stamp && existsSync(script) && existsSync(join(app, 'node_modules', '.bin', 'agent-browser')));
+  const current = fromCopy || (deps.again !== true && had.stamp === stamp && existsSync(script) && existsSync(join(app, 'node_modules', '.bin', 'agent-browser')));
 
   try {
     if (!current) {
+      if (deps.stage === true && deps.again !== true && recordOf(next).stamp === stamp) {
+        // Made already, and waiting to be put in place.
+        return { kind: 'installed', changed: true, staged: true, ...writeCommand(deps, app, pkg, had.command) };
+      }
       const fresh = `${app}.new`;
-      const old = `${app}.old`;
       rmSync(fresh, { recursive: true, force: true });
       ownFolder(fresh);
       // The agent-browser that came with this run, when it is the right one: then nothing is downloaded again.
       const beside = [join(pkg.root, 'node_modules', 'agent-browser'), join(pkg.root, '..', 'agent-browser'), join(pkg.root, '..', '..', 'agent-browser')]
-        .find((dir) => (textOf(join(dir, 'package.json')) ?? '').includes(`"version": "${AGENT_BROWSER_VERSION}"`));
-      const done = deps.exec('npm', ['install', '--prefix', fresh, '--install-links', '--omit=dev', '--no-audit', '--no-fund', '--prefer-offline', pkg.root, beside ?? `agent-browser@${AGENT_BROWSER_VERSION}`]);
+        .find((dir) => (textOf(join(dir, 'package.json')) ?? '').includes(`"version": "${agentBrowser}"`));
+      const done = deps.exec('npm', ['install', '--prefix', fresh, '--install-links', '--omit=dev', '--no-audit', '--no-fund', '--prefer-offline', pkg.root, beside ?? `agent-browser@${agentBrowser}`]);
       const made = done.code === 0 && existsSync(join(fresh, 'node_modules', pkg.name, pkg.bin));
       if (!made) {
         rmSync(fresh, { recursive: true, force: true });
-        return { kind: 'failed', why: done.out.replace(/\p{C}+/gu, ' ').slice(-300).trim() || 'npm installed nothing', kept: existsSync(script) };
+        return { kind: 'failed', why: said(done.out, 'npm installed nothing'), kept: existsSync(script) };
       }
-      rmSync(old, { recursive: true, force: true });
-      if (existsSync(app)) renameSync(app, old);
-      renameSync(fresh, app);
-      rmSync(old, { recursive: true, force: true });
+      const broken = selfCheck(deps, fresh, pkg);
+      if (broken !== undefined) {
+        rmSync(fresh, { recursive: true, force: true });
+        return { kind: 'failed', why: `the new copy didn’t start (${broken})`, kept: existsSync(script) };
+      }
+      // Whatever was waiting in app.next is older than this: it goes.
+      rmSync(next, { recursive: true, force: true });
+      if (deps.stage === true) {
+        writeFileSync(join(fresh, 'installed.json'), `${JSON.stringify({ stamp }, null, 2)}\n`, { mode: 0o600 });
+        renameSync(fresh, next);
+        return { kind: 'installed', changed: true, staged: true, ...writeCommand(deps, app, pkg, had.command) };
+      }
+      putInPlace(app, fresh);
     }
     const written = writeCommand(deps, app, pkg, had.command);
     writeFileSync(join(app, 'installed.json'), `${JSON.stringify({ stamp: fromCopy ? had.stamp : stamp, command: written.command }, null, 2)}\n`, { mode: 0o600 });
@@ -154,10 +195,39 @@ export function installApp(deps: AppDeps): Installed {
   }
 }
 
+/** Moves `fresh` into place as `app`. The copy it replaces is kept as app.previous: an update that doesn't start goes back to it (`update/installs.ts`). */
+function putInPlace(app: string, fresh: string): void {
+  const old = `${app}.old`;
+  const previous = `${app}.previous`;
+  rmSync(old, { recursive: true, force: true });
+  if (existsSync(previous)) renameSync(previous, old);
+  if (existsSync(app)) renameSync(app, previous);
+  renameSync(fresh, app);
+  rmSync(old, { recursive: true, force: true });
+}
+
+/** Whether a copy is waiting in `app.next` to be put in place. */
+export const stagedCopy = (env: NodeJS.ProcessEnv, home: string): boolean => recordOf(`${appDirOf(env, home)}.next`).stamp !== undefined;
+
+/**
+ * Puts the copy waiting in `app.next` in place, for the runner to start as it: called between jobs, holding the computer's lock. Keeps the command's record. False when there
+ * was none.
+ */
+export function switchToStaged(env: NodeJS.ProcessEnv, home: string): boolean {
+  const app = appDirOf(env, home);
+  const next = `${app}.next`;
+  const { stamp } = recordOf(next);
+  if (stamp === undefined) return false;
+  const { command } = recordOf(app);
+  putInPlace(app, next);
+  writeFileSync(join(app, 'installed.json'), `${JSON.stringify({ stamp, ...(command !== undefined ? { command } : {}) }, null, 2)}\n`, { mode: 0o600 });
+  return true;
+}
+
 /** The command files setup wrote for this app folder, and the folders of the copy that are there. */
 export function installedParts(env: NodeJS.ProcessEnv, home: string): { commands: string[]; folders: string[] } {
   const app = appDirOf(env, home);
   const commands = [...new Set([recordOf(app).command, join(home, '.local', 'bin', 'hoike-runner')])]
     .filter((c): c is string => c !== undefined && isOurs(c) && (textOf(c) ?? '').includes(shellQuoted(join(app, 'node_modules', '.bin'))));
-  return { commands, folders: [app, `${app}.new`, `${app}.old`].filter(there) };
+  return { commands, folders: [app, `${app}.new`, `${app}.next`, `${app}.old`, `${app}.previous`, `${app}.bad`].filter(there) };
 }

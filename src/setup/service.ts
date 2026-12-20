@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { ownFolder, type Place } from './files.js';
-import type { Runners } from './process.js';
+import { ownFolder, runnerLogOf } from './files.js';
+import { askingRunner, type Runner, type Started } from './process.js';
 
 // The runner as a per-user service, so that it comes back after a restart of the computer: a LaunchAgent on macOS, a systemd user unit on Linux.
 // The service file names the key file and never holds the key. Where neither can be used, the runner is started as a detached process, as before.
@@ -31,22 +31,39 @@ export interface ServiceManager {
   pid(id: string): number | undefined;
   /** Writes the service file, registers it and starts it. */
   install(spec: ServiceSpec): Promise<{ ok: true } | { ok: false; why: string }>;
-  /** Stops it and unregisters it. False when nothing was registered. */
-  uninstall(id: string): Promise<boolean>;
+  /**
+   * Stops it and unregisters it. False when nothing was registered. `fileFirst`: its file is removed before it is stopped, for the service whose own process asks (stopping it
+   * ends that process, and the file must not outlive it). `self`: that process asks, so the stop is asked for and not waited for: waiting, it would hold up its own end until
+   * the service manager killed it.
+   */
+  uninstall(id: string, opts?: { fileFirst?: boolean; self?: boolean }): Promise<boolean>;
 }
 
-export type Exec = (command: string, args: string[]) => { code: number; out: string };
+/** Runs a command and waits for it. `how`: its environment and folder, when not this process's. */
+export type Exec = (command: string, args: string[], how?: { env?: NodeJS.ProcessEnv; cwd?: string }) => { code: number; out: string };
 
-export const runCommand: Exec = (command, args) => {
+export const runCommand: Exec = (command, args, how) => {
   try {
-    return { code: 0, out: execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }) };
+    return { code: 0, out: execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, ...how }) };
   } catch (err) {
     const e = err as { status?: number | null; stdout?: string; stderr?: string; message: string };
     return { code: e.status ?? 1, out: `${e.stderr ?? ''}${e.stdout ?? ''}`.trim() || e.message };
   }
 };
 
-export interface ManagerDeps { home: string; env: NodeJS.ProcessEnv; exec: Exec; sleep: (ms: number) => Promise<void> }
+export interface ManagerDeps {
+  home: string; env: NodeJS.ProcessEnv; exec: Exec; sleep: (ms: number) => Promise<void>;
+  /** Runs a command in a process of its own, not waited for. Default: spawned detached, in its own session. */
+  detached?: (command: string, args: string[]) => void;
+}
+
+const spawnDetached = (command: string, args: string[]): void => {
+  try {
+    const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+    child.on('error', () => undefined);
+    child.unref();
+  } catch { /* the service manager stops it all the same once its file is gone */ }
+};
 
 const read = (file: string): string | undefined => {
   try { return readFileSync(file, 'utf8'); } catch { return undefined; }
@@ -69,7 +86,10 @@ const writeService =(file: string, text: string): void => {
 
 // ---- macOS
 
-export const LABEL_PREFIX = 'ai.hoike.runner.';
+/** The one runner's service. Before one runner served every product, each had its own: `ai.hoike.runner.<place>` and `hoike-runner-<place>.service`. */
+export const ONE = 'runner';
+export const LABEL = 'ai.hoike.runner';
+export const LABEL_PREFIX = `${LABEL}.`;
 
 const xml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const str = (s: string): string => `<string>${xml(s)}</string>`;
@@ -96,8 +116,10 @@ export const plistOf = (label: string, spec: ServiceSpec): string => `<?xml vers
 
 export function launchdServices(deps: ManagerDeps & { uid: number; labelPrefix?: string }): ServiceManager {
   const domain = `gui/${String(deps.uid)}`;
-  const label = (id: string): string => `${deps.labelPrefix ?? LABEL_PREFIX}${id}`;
+  const prefix = deps.labelPrefix ?? LABEL_PREFIX;
+  const label = (id: string): string => (id === ONE ? prefix.replace(/\.$/, '') : `${prefix}${id}`);
   const file = (id: string): string => join(deps.home, 'Library', 'LaunchAgents', `${label(id)}.plist`);
+  const agents = join(deps.home, 'Library', 'LaunchAgents');
   const print = (id: string): { code: number; out: string } => deps.exec('launchctl', ['print', `${domain}/${label(id)}`]);
 
   /** Takes it out of launchd and waits until it is gone: registering again too soon fails. */
@@ -111,7 +133,7 @@ export function launchdServices(deps: ManagerDeps & { uid: number; labelPrefix?:
   return {
     available: () => deps.exec('launchctl', ['print', domain]).code === 0,
     registered: (id) => existsSync(file(id)),
-    installed: () => idsIn(join(deps.home, 'Library', 'LaunchAgents'), label(''), '.plist').map((id) => ({ id, file: file(id) })),
+    installed: () => [...(existsSync(file(ONE)) ? [ONE] : []), ...idsIn(agents, prefix, '.plist').filter((id) => id !== '' && id !== ONE)].map((id) => ({ id, file: file(id) })),
     runs: (spec) => read(file(spec.id))?.includes(programArguments(spec.argv)) === true,
     pid: (id) => {
       const got = print(id);
@@ -127,9 +149,16 @@ export function launchdServices(deps: ManagerDeps & { uid: number; labelPrefix?:
       rmSync(file(spec.id), { force: true });
       return { ok: false, why: done.out };
     },
-    async uninstall(id) {
-      const loaded = await bootout(id);
+    async uninstall(id, opts) {
       const had = existsSync(file(id));
+      if (opts?.fileFirst === true || opts?.self === true) rmSync(file(id), { force: true });
+      if (opts?.self === true) {
+        // launchctl bootout waits until the process has ended, and the process is this one: a process of its own asks, and this one goes on to end.
+        const loaded = print(id).code === 0;
+        if (loaded) (deps.detached ?? spawnDetached)('launchctl', ['bootout', `${domain}/${label(id)}`]);
+        return loaded || had;
+      }
+      const loaded = await bootout(id);
       rmSync(file(id), { force: true });
       return loaded || had;
     },
@@ -151,7 +180,7 @@ const quoted = (s: string, command: boolean): string => {
 const execStart = (argv: string[]): string => `ExecStart=${argv.map((a) => quoted(a, true)).join(' ')}`;
 
 export const unitOf = (spec: ServiceSpec): string => `[Unit]
-Description=Hoike runner (${spec.id})
+Description=Hoike runner${spec.id === ONE ? '' : ` (${spec.id})`}
 
 [Service]
 ${execStart(spec.argv)}
@@ -167,12 +196,17 @@ WantedBy=default.target
 `;
 
 export function systemdServices(deps: ManagerDeps): ServiceManager {
-  const name = (id: string): string => `hoike-runner-${id}.service`;
+  const name = (id: string): string => (id === ONE ? 'hoike-runner.service' : `hoike-runner-${id}.service`);
   const file = (id: string): string => join(deps.env['XDG_CONFIG_HOME']?.trim() || join(deps.home, '.config'), 'systemd', 'user', name(id));
   const ctl = (...args: string[]): { code: number; out: string } => deps.exec('systemctl', ['--user', ...args]);
-  const uninstall = async (id: string): Promise<boolean> => {
+  const uninstall = async (id: string, opts?: { fileFirst?: boolean; self?: boolean }): Promise<boolean> => {
     if (!existsSync(file(id))) return false;
-    ctl('disable', '--now', name(id));
+    // Disabled first either way: that takes its link out of default.target, so it doesn't start at the next login.
+    ctl('disable', name(id));
+    if (opts?.fileFirst === true || opts?.self === true) { rmSync(file(id), { force: true }); ctl('daemon-reload'); }
+    // Its own process asks: the stop is queued and not waited for, and this process ends meanwhile.
+    if (opts?.self === true) ctl('stop', '--no-block', name(id));
+    else ctl('stop', name(id));
     rmSync(file(id), { force: true });
     ctl('daemon-reload');
     return true;
@@ -181,7 +215,7 @@ export function systemdServices(deps: ManagerDeps): ServiceManager {
   return {
     available: () => ctl('show-environment').code === 0,
     registered: (id) => existsSync(file(id)),
-    installed: () => idsIn(dirname(file('x')), 'hoike-runner-', '.service').map((id) => ({ id, file: file(id) })),
+    installed: () => [...(existsSync(file(ONE)) ? [ONE] : []), ...idsIn(dirname(file(ONE)), 'hoike-runner-', '.service').filter((id) => id !== ONE)].map((id) => ({ id, file: file(id) })),
     runs: (spec) => read(file(spec.id))?.includes(`${execStart(spec.argv)}\n`) === true,
     pid: (id) => {
       const got = ctl('show', '--property=MainPID', '--value', name(id));
@@ -217,71 +251,88 @@ const passedOn = (env: NodeJS.ProcessEnv): Record<string, string> => Object.from
 export interface ServiceRunnerDeps {
   /** Absent where there is no kind of service to register (Windows). */
   manager: ServiceManager | undefined;
-  detached: Runners;
+  /** The same runner, started without a service. */
+  detached: Runner;
   /** The runner's own entry point, run with this Node. */
   script: string;
   node: string;
   env: NodeJS.ProcessEnv;
   cwd: string;
+  /** The config folder: its log is there. */
+  dir: string;
   say: (line: string) => void;
   sleep: (ms: number) => Promise<void>;
   /** Read at each use, when what to run can change while this process runs (setup installing a copy). Default: `script` and `env`. */
   launch?: () => { script: string; env: NodeJS.ProcessEnv };
 }
 
-export function serviceRunners(deps: ServiceRunnerDeps): Runners {
+/** This computer's one runner, as a service: `hoike-runner start` with no arguments, which serves every product in the config and reads each key from its file. */
+export function serviceRunner(deps: ServiceRunnerDeps): Runner {
   const { manager, detached } = deps;
-  const specOf = (place: Place, { hoike, app }: { hoike: string; app: string }): ServiceSpec => {
+  const logFile = runnerLogOf(deps.dir);
+  const specOf = (): ServiceSpec => {
     const run = deps.launch?.() ?? deps;
-    return {
-      id: place.name,
-      argv: [deps.node, run.script, 'start', '--hoike', hoike, '--app', app],
-      env: { ...passedOn(run.env), HOIKE_RUNNER_KEY_FILE: place.keyFile, [SERVICE_MARK]: '1' },
-      cwd: deps.cwd,
-      logFile: place.logFile,
-    };
+    return { id: ONE, argv: [deps.node, run.script, 'start'], env: { ...passedOn(run.env), [SERVICE_MARK]: '1' }, cwd: deps.cwd, logFile };
   };
-  const fallBack = (place: Place, input: { hoike: string; app: string }, why: string): ReturnType<Runners['start']> => {
+  const fallBack = (why: string): Promise<Started> => {
     deps.say(`${why} The runner runs in the background instead, and won’t come back after a restart of this computer: run setup again then.`);
-    return detached.start(place, input);
+    return detached.start();
   };
 
+  const running = (): number | undefined => (manager?.registered(ONE) === true ? manager.pid(ONE) : undefined) ?? detached.running();
   return {
-    running: (place) => (manager?.registered(place.name) === true ? manager.pid(place.name) : undefined) ?? detached.running(place),
-    registered: (place) => manager?.registered(place.name) === true,
-    canReplace: (place) => manager === undefined || !manager.registered(place.name) || manager.available(),
-    current: (place, input) => {
+    logFile,
+    running,
+    ...askingRunner(deps.dir, running, deps.sleep),
+    registered: () => manager?.registered(ONE) === true,
+    canReplace: () => manager === undefined || !manager.registered(ONE) || manager.available(),
+    current: () => {
       // Where no service can be registered, a runner that is going is as good as it gets.
       if (manager === undefined || !manager.available()) return true;
-      return manager.runs(specOf(place, input));
+      return manager.runs(specOf());
     },
 
-    async start(place, input) {
-      // One runner for a place: whatever runs it now goes first.
-      await detached.stop(place);
-      if (manager === undefined) return fallBack(place, input, 'This system has no per-user service that setup knows how to register.');
+    async start() {
+      // One runner: whatever runs it now goes first. Registering the service again restarts it.
+      await detached.stop();
+      if (manager === undefined) return fallBack('This system has no per-user service that setup knows how to register.');
       if (!manager.available()) {
-        return fallBack(place, input, process.platform === 'linux' ? 'systemctl --user isn’t available here, so no service was registered.' : 'No service could be registered from this session.');
+        return fallBack(process.platform === 'linux' ? 'systemctl --user isn’t available here, so no service was registered.' : 'No service could be registered from this session.');
       }
-      ownFolder(join(place.logFile, '..'));
-      const log = openSync(place.logFile, 'a', 0o600);
-      writeFileSync(log, `\n--- ${new Date().toISOString()} setup registered the runner for ${input.app}\n`);
+      ownFolder(join(logFile, '..'));
+      const log = openSync(logFile, 'a', 0o600);
+      writeFileSync(log, `\n--- ${new Date().toISOString()} setup registered the runner\n`);
       closeSync(log);
-      const done = await manager.install(specOf(place, input));
-      if (!done.ok) return fallBack(place, input, `The service couldn’t be registered (${done.why.replace(/\p{C}+/gu, ' ').slice(0, 200)}).`);
+      const done = await manager.install(specOf());
+      if (!done.ok) return fallBack(`The service couldn’t be registered (${done.why.replace(/\p{C}+/gu, ' ').slice(0, 200)}).`);
       // A runner with something to fix says so and stops within a second or two. One that is fine keeps going.
       await deps.sleep(4000);
-      const pid = manager.pid(place.name);
+      const pid = manager.pid(ONE);
       if (pid !== undefined) return { ok: true, pid };
-      const said = read(place.logFile)?.trim().split('\n').slice(-3).join('\n') ?? '';
-      await manager.uninstall(place.name);
+      const said = read(logFile)?.trim().split('\n').slice(-3).join('\n') ?? '';
+      await manager.uninstall(ONE);
       return { ok: false, said };
     },
 
-    async stop(place) {
-      const unregistered = manager === undefined ? false : await manager.uninstall(place.name);
-      const stopped = await detached.stop(place);
+    async stop() {
+      const unregistered = manager === undefined ? false : await manager.uninstall(ONE);
+      const stopped = await detached.stop();
       return unregistered || stopped;
     },
   };
+}
+
+/**
+ * The runners from before one runner served every product: their services (unregistered and their files removed) and the ones started without a service (stopped). `last`: a
+ * service to take away after all the others, the one whose process is doing this (taking it away ends this process). Answers what was taken away, in words.
+ */
+export async function retireOldRunners(deps: { manager: ServiceManager | undefined; dir: string; stop: (pidFile: string) => Promise<boolean>; last?: string }): Promise<string[]> {
+  const gone: string[] = [];
+  const pidFiles = (() => { try { return readdirSync(join(deps.dir, 'run')).filter((n) => n.endsWith('.pid') && n !== 'runner.pid'); } catch { return []; } })();
+  for (const n of pidFiles) if (await deps.stop(join(deps.dir, 'run', n))) gone.push(`the runner for ${n.slice(0, -'.pid'.length)} started without a service`);
+  const old = (deps.manager?.installed() ?? []).filter((s) => s.id !== ONE);
+  for (const s of [...old.filter((o) => o.id !== deps.last), ...old.filter((o) => o.id === deps.last)]) {
+    if (await deps.manager!.uninstall(s.id, s.id === deps.last ? { fileFirst: true, self: true } : {})) gone.push(`the service ${s.file}`);
+  }
+  return gone;
 }

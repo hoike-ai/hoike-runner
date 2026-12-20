@@ -1,9 +1,13 @@
-import { RUNNER_LIMITS, type ClaimResponse, type FinishedEvent, type Job, type JobEvent, type SessionAnswer, type SessionResponse } from '../contract/index.js';
+import { RUNNER_LIMITS, type ClaimResponse, type FinishedEvent, type Job, type JobEvent, type RunnerInfo, type RunnerUpdate, type SessionAnswer, type SessionResponse } from '../contract/index.js';
+import type { UpdateOutcome } from '../update/update.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import type { PictureSink } from '../picture/keeper.js';
 import { secretStoreOf, type SecretStore } from '../secrets/store.js';
 import { KeyRefused, PictureNotSent, RequestRefused, Unavailable, type RunnerClient } from './client.js';
 import type { ServeConfig } from './config.js';
+import { Pool } from './pool.js';
+
+export { Pool };
 
 // `hoike-runner serve`: ask for work, hold each job on its lease, say what happened. Everything about a job's rules is in the job and in `execute`; this file only moves messages.
 
@@ -27,7 +31,7 @@ export type JobExecutor = (job: Job, run: JobRun) => Promise<void>;
 export const CUSTOMER_KINDS = ['journey', 'sweep', 'crawl', 'sign_in_check', 'session'] as const;
 
 export interface ServeOptions {
-  client: Pick<RunnerClient, 'claim' | 'heartbeat' | 'events'> & Partial<Pick<RunnerClient, 'session' | 'sendPicture'>>;
+  client: Pick<RunnerClient, 'claim' | 'heartbeat' | 'events'> & Partial<Pick<RunnerClient, 'session' | 'sendPicture' | 'release'>>;
   config: Pick<ServeConfig, 'concurrency'>;
   version: string;
   platform?: string;
@@ -44,7 +48,59 @@ export interface ServeOptions {
   /** Where Hoʻike is, to name it when it can't be reached. */
   hoikeUrl?: string;
   retry?: { attempts: number; baseMs: number };
+  /** The source commit stamped into this release. Sent with each claim; without it, Hoʻike offers no update. */
+  source?: string;
+  /** How this runner updates itself. Absent: it never does, and says when one is available. */
+  updates?: Updates;
+  /** The places for jobs, shared by every product one runner serves. Default: one of its own, `config.concurrency` places. */
+  pool?: Pool;
+  /** Called at each answer to a claim that isn't a refusal: Hoʻike took this runner. */
+  claimed?: () => void;
+  /** The release number stamped into this release (`release.ts`). Sent with each claim, so that a Hoʻike pinned to an older one doesn't offer it a step back. */
+  release?: number;
+  /** Aborted: ask for no more work, let the jobs held finish, and end (the product is no longer served, or is served again otherwise). `signal` still stops them. */
+  drain?: AbortSignal;
 }
+
+export interface Updates {
+  /** Read at each offer, so a change of the setting counts without a restart. */
+  auto(): boolean;
+  /** Installs the offered release. Called only when no job is held by any product, and nothing is claimed meanwhile. */
+  install(offer: RunnerUpdate): Promise<UpdateOutcome>;
+  /**
+   * Why this computer won't install the offered release, when it won't (`installs.ts`: an older release than the one running, or one that stopped here before), asked before
+   * anything waits for it: a release that is refused drains no product's jobs.
+   */
+  refuses?(offer: RunnerUpdate): string | undefined;
+  /** The line a person runs to update by hand. */
+  manual: string;
+  /** How long to wait before trying again after an update that failed or couldn't be checked. Default 15 minutes. */
+  retryMs?: number;
+  /** How long to wait before trying again when another update is under way on this computer. Default 1 minute. */
+  busyMs?: number;
+  /** How long to wait before starting an update: a moment between 0 and 60 seconds, so that the runners Hoʻike offers a release to don't all ask GitHub at once. */
+  jitterMs?: () => number;
+  now?: () => number;
+}
+
+/** The longest a runner waits for GitHub to take its requests again. */
+export const LIMITED_MAX_MS = 60 * 60_000;
+
+/** How long to wait after GitHub limited this computer for the `times`-th time running: a minute, doubling, at most an hour, or when GitHub said if later; a little more at random. */
+export function limitedDelay(times: number, saidUntil: number | undefined, now: number, random: () => number = Math.random): number {
+  const doubling = Math.min(LIMITED_MAX_MS, 60_000 * 2 ** Math.max(0, times - 1));
+  const said = saidUntil !== undefined ? Math.max(0, saidUntil - now) : 0;
+  const base = Math.min(LIMITED_MAX_MS, Math.max(doubling, said));
+  return Math.min(LIMITED_MAX_MS, Math.round(base * (1 + 0.1 * random())));
+}
+
+const clock = (t: number): string => new Date(t).toTimeString().slice(0, 5);
+
+/** A claim is a long poll. When products wait for a place behind it, it is kept short, so that each one is asked for in turn. */
+const SHARED_CLAIM_WAIT_MS = 5_000;
+
+/** How `serve` ended: `updated` names the release now installed, which the caller starts in place of this one. */
+export interface Served { jobs: number; updated?: string }
 
 /** A picture is evidence: it is tried again, but a storage that is down does not hold up the run. */
 const PICTURE_ATTEMPTS = 3;
@@ -58,7 +114,7 @@ const defaultSleep = (ms: number, signal: AbortSignal): Promise<void> => new Pro
 interface Held { jobId: string; leaseId: string; abort: AbortController; lost: boolean; done: Promise<void> }
 
 /** Runs until `signal` aborts, a key is refused, or `stopAfterJobs` jobs have finished. Resolves when every held job is over. A refused key throws `KeyRefused`. */
-export async function serve(opts: ServeOptions): Promise<{ jobs: number }> {
+export async function serve(opts: ServeOptions): Promise<Served> {
   const log = opts.log ?? ((): void => undefined);
   const sleep = opts.sleep ?? defaultSleep;
   const held = new Map<string, Held>();
@@ -71,7 +127,11 @@ export async function serve(opts: ServeOptions): Promise<{ jobs: number }> {
   const stop = new AbortController();
   opts.signal.addEventListener('abort', () => stop.abort(), { once: true });
 
-  const stopping = (): boolean => opts.signal.aborted || fatal !== undefined || (opts.stopAfterJobs !== undefined && finishedJobs >= opts.stopAfterJobs);
+  const stopping = (): boolean => opts.signal.aborted || opts.drain?.aborted === true || fatal !== undefined || (opts.stopAfterJobs !== undefined && finishedJobs >= opts.stopAfterJobs);
+  // What the claim loop waits on: a drain ends its waits too, but never a job's.
+  const looping = opts.drain !== undefined ? AbortSignal.any([opts.signal, opts.drain]) : opts.signal;
+  const pool = opts.pool ?? new Pool(opts.config.concurrency);
+  pool.loops++;
 
   const heartbeats = (async (): Promise<void> => {
     while (!stop.signal.aborted) {
@@ -175,37 +235,151 @@ export async function serve(opts: ServeOptions): Promise<{ jobs: number }> {
       }
       held.delete(job.jobId);
       finishedJobs++;
+      pool.release();
       log(`job ${job.jobId}: over`);
     })();
   };
 
   // Why the last claim failed: said once, and again only when the reason changes.
   let problem: string | undefined;
+  // The release Hoʻike offers, from its latest answer; whether that answer refused this one as too old; and what was last said about updating, said once.
+  const { updates } = opts;
+  const now = updates?.now ?? Date.now;
+  let offer: RunnerUpdate | undefined;
+  let tooOld = false;
+  let notTryingBefore = 0;
+  let updateSaid: string | undefined;
+  let updated: string | undefined;
+  // Whether the wait before this update is over, and how many times running GitHub has limited this computer.
+  let waited = false;
+  let limitedTimes = 0;
+  // Why the update offered isn't installed yet, while it waits: said to Hoʻike with each claim.
+  let updateWait: 'limited' | 'busy' | 'job' | undefined;
+  const sayOnce = (line: string): void => { if (line !== updateSaid) log(line); updateSaid = line; };
+  const runnerInfo = (auto: boolean | undefined): RunnerInfo => ({
+    version: opts.version, ...(opts.platform !== undefined ? { platform: opts.platform } : {}),
+    ...(opts.source !== undefined ? { source: opts.source, autoUpdate: auto === true } : {}),
+    ...(opts.source !== undefined && opts.release !== undefined && opts.release > 0 ? { release: opts.release } : {}),
+    ...(opts.source !== undefined && updateWait !== undefined ? { updateWait } : {}),
+  });
+  try {
   while (!stopping()) {
-    const free = opts.config.concurrency - held.size;
-    if (free < 1) { await Promise.race([...held.values()].map((h) => h.done)); continue; }
+    if (offer !== undefined && updates !== undefined && updates.auto() && now() >= notTryingBefore) {
+      // A release this computer won't install is refused here, before anything waits for it.
+      const refused = updates.refuses?.(offer);
+      if (refused !== undefined) {
+        notTryingBefore = now() + (updates.retryMs ?? 15 * 60_000);
+        updateWait = undefined;
+        sayOnce(`Not installing ${offer.source}, which a Hoʻike offers: ${refused}. This runner goes on as it is.`);
+        if (tooOld) {
+          log(`This runner is too old for Hoʻike, and it can’t install the release Hoʻike offers. Update it by hand: ${updates.manual}`);
+          fatal = new RequestRefused(426, 'runner_too_old');
+          break;
+        }
+        continue;
+      }
+      if (!waited) {
+        // A moment first, so that every runner offered this release doesn't ask GitHub at once. Jobs go on meanwhile.
+        waited = true;
+        await sleep(Math.max(0, Math.min(60_000, updates.jitterMs?.() ?? Math.random() * 60_000)), looping);
+        continue;
+      }
+      waited = false;
+      const wanted = offer;
+      // While it waits for a job to finish, Hoʻike is told so now and then, without asking for work (nothing is claimed meanwhile).
+      let telling: NodeJS.Timeout | undefined;
+      const { release } = opts.client;
+      if (!pool.idle && release !== undefined && opts.source !== undefined) {
+        updateWait = 'job';
+        const info = runnerInfo(true);
+        const tell = (): void => { void release.call(opts.client, info, stop.signal).catch(() => undefined); };
+        tell();
+        telling = setInterval(tell, 5 * 60_000);
+        telling.unref?.();
+      }
+      // Between jobs only, for every product this runner serves: nothing more is claimed, and the update starts once every job is over.
+      const out = await pool.alone(async () => {
+        clearInterval(telling);
+        if (opts.signal.aborted) return undefined;
+        log(`updating to ${wanted.source}`);
+        return updates.install(wanted);
+      }).finally(() => { clearInterval(telling); });
+      if (out === undefined) break;
+      if (out.kind === 'installed') { updated = out.source; break; }
+      if (out.kind === 'busy') {
+        // Another update is under way here (`hoike-runner update`, say): it will do. Not a failure, even when this one is too old.
+        notTryingBefore = now() + (updates.busyMs ?? 60_000);
+        updateWait = 'busy';
+        sayOnce(`Not updating now: ${out.why}. I’ll try again in a minute.`);
+        continue;
+      }
+      if (out.kind === 'limited') {
+        limitedTimes++;
+        updateWait = 'limited';
+        notTryingBefore = now() + limitedDelay(limitedTimes, out.until, now());
+        // Said once, when it starts: the waits after that grow, up to an hour.
+        if (limitedTimes === 1) sayOnce(`GitHub is limiting how often this computer may ask it, so the update to ${wanted.source} waits. I’ll try again at ${clock(notTryingBefore)}.`);
+        continue;
+      }
+      limitedTimes = 0;
+      updateWait = undefined;
+      notTryingBefore = now() + (updates.retryMs ?? 15 * 60_000);
+      const why = out.kind === 'unreachable' ? `Not updating now: ${out.why}. I’ll try again later.` : `The update to ${wanted.source} didn’t install: ${out.why}.`;
+      if (tooOld && out.kind !== 'unreachable') {
+        // Hoʻike takes this version no more, and trying again won't change what was refused.
+        log(why);
+        log(`This runner is too old for Hoʻike, and it couldn’t update itself. Update it by hand: ${updates.manual}`);
+        fatal = new RequestRefused(426, 'runner_too_old');
+        break;
+      }
+      sayOnce(tooOld || out.kind === 'unreachable' ? why : `${why} This version keeps working meanwhile. To update by hand: ${updates.manual}`);
+      continue;
+    }
+    if (tooOld) {
+      // Refused, with an update that can't be tried yet: wait, then ask again.
+      await sleep(Math.max(1_000, notTryingBefore - now()), looping);
+      tooOld = false;
+    }
+    // A place for the job this claim may bring: given back when it brings none.
+    if (!(await pool.acquire(looping))) break;
+    // The job that gave this place back may have been the last one wanted.
+    if (stopping()) { pool.release(); break; }
+    let placeTaken = true;
     try {
-      const answer = await opts.client.claim({
-        runner: { version: opts.version, ...(opts.platform !== undefined ? { platform: opts.platform } : {}) },
-        kinds: [...opts.kinds], free: Math.min(free, 100), waitMs: opts.claimWaitMs ?? RUNNER_LIMITS.claimWaitMs,
-      }, opts.signal);
+      const auto = updates?.auto();
+      const waitMs = opts.claimWaitMs ?? (pool.loops > pool.size ? SHARED_CLAIM_WAIT_MS : RUNNER_LIMITS.claimWaitMs);
+      const answer = await opts.client.claim({ runner: runnerInfo(auto), kinds: [...opts.kinds], free: Math.min(pool.free + 1, 100), waitMs }, looping);
       backoff = 1_000;
       problem = undefined;
-      if (answer.status === 'job') start(answer);
+      offer = answer.update;
+      if (offer === undefined) updateWait = undefined;
+      if (answer.status !== 'refused') opts.claimed?.();
+      if (offer !== undefined && auto !== true) {
+        sayOnce(`Update available: Hoʻike’s current runner is ${offer.source}, and this one is ${opts.source ?? opts.version}. ${updates !== undefined ? `Auto-update is off; to update: ${updates.manual}` : 'Get the newest runner release and start it again.'}`);
+      }
+      if (answer.status === 'job') { placeTaken = false; start(answer); }
       else if (answer.status === 'refused') {
+        if (answer.code === 'runner_too_old' && offer !== undefined && auto === true) { tooOld = true; log(answer.message); continue; }
         // Too old, too new or revoked: waiting won't change it.
         fatal = answer.code === 'key_revoked' ? new KeyRefused(401) : new RequestRefused(426, answer.code);
         log(answer.message);
+        if (answer.code === 'runner_too_old' && updates !== undefined) log(`To update: ${updates.manual}`);
       }
     } catch (err) {
-      if (opts.signal.aborted) break;
+      if (placeTaken) { placeTaken = false; pool.release(); }
+      if (looping.aborted) break;
       if (err instanceof KeyRefused) { fatal = err; break; }
       const why = claimProblem(err, opts.hoikeUrl);
       if (why !== problem) log(why);
       problem = why;
-      await sleep(backoff, opts.signal);
+      await sleep(backoff, looping);
       backoff = Math.min(backoff * 2, 30_000);
+    } finally {
+      if (placeTaken) pool.release();
     }
+  }
+  } finally {
+    pool.loops--;
   }
 
   // Stopping: let held jobs finish, unless this is a shutdown (then ask them to stop).
@@ -214,7 +388,7 @@ export async function serve(opts: ServeOptions): Promise<{ jobs: number }> {
   stop.abort();
   await heartbeats;
   if (fatal !== undefined) throw fatal;
-  return { jobs: finishedJobs };
+  return { jobs: finishedJobs, ...(updated !== undefined ? { updated } : {}) };
 }
 
 /** In words for whoever is watching the runner. A refused key is not here: that ends the runner. */

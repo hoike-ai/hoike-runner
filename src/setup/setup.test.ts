@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ClaudeCode } from './claude.js';
-import { placeOf } from './files.js';
-import type { Runners } from './process.js';
-import { RESTART_LINE, runSetup, runStatus, runStop, type SetupDeps } from './setup.js';
+import { autoUpdateOn, noteClaim, placeOf, productOf, readConfig } from './files.js';
+import type { Runner } from './process.js';
+import { RESTART_LINE, runSetup, runStatus, runStop, servedOf, type SetupDeps } from './setup.js';
 
 const KEY = `hoike_rnk_${'first'}Key0123456789`; // made up; built here so no key-shaped text is in the file
 const KEY2 = `hoike_rnk_${'second'}Key0123456789`; // made up
@@ -38,9 +38,10 @@ function hoike(opts: { keys?: string[]; app?: string | null; name?: string; hold
     }
     if (path === '/device/token') {
       if (++polls < 2) return Response.json({ error: 'authorization_pending' }, { status: 400 });
-      const product = { id: 'prd_1', key: 'shop', name: opts.name ?? 'Shop' };
-      held.push(body['held'] ?? '');
       const want = asked.at(-1)!;
+      // The product asked for: shop unless another is named.
+      const product = want['product'] === undefined || want['product'] === 'shop' ? { id: 'prd_1', key: 'shop', name: opts.name ?? 'Shop' } : { id: `prd_${want['product']}`, key: want['product'], name: want['product'].toUpperCase() };
+      held.push(body['held'] ?? '');
       let agent = {};
       if (want['agent'] === '1') {
         if (opts.refuseAgent !== undefined) agent = { mcp_refused: opts.refuseAgent };
@@ -48,27 +49,44 @@ function hoike(opts: { keys?: string[]; app?: string | null; name?: string; hold
       }
       if (want['runner'] === '0') return Response.json({ product, ...agent });
       if (opts.holds === true && body['held']) return Response.json({ product, ...agent, held_key: body['held'].split(' ')[0], app_url: 'http://localhost:3000' });
-      return opts.app === null ? Response.json({ product, ...agent }) : Response.json({ product, ...agent, access_token: keys.shift(), token_type: 'Bearer', app_url: opts.app ?? 'http://localhost:3000' });
+      const app = opts.app ?? (product.key === 'shop' ? 'http://localhost:3000' : 'http://localhost:4000');
+      return opts.app === null ? Response.json({ product, ...agent }) : Response.json({ product, ...agent, access_token: keys.shift(), token_type: 'Bearer', app_url: app });
     }
     return new Response('', { status: 404 });
   }) as typeof fetch;
   return { fetchFn, calls, held, asked, tokens, signIns: () => calls.filter((c) => c === '/device/code').length };
 }
 
-function fakeRunners() {
+/**
+ * The one runner. Each start reads the config as the runner would: `starts` has what each start served, and `started` every product of every start. `pids` is empty while it
+ * is stopped.
+ */
+function fakeRunners(opts: { takesRequests?: boolean } = {}) {
   const pids = new Map<string, number>();
   const started: Array<{ name: string; app: string; key: string }> = [];
+  const starts: Array<Array<{ name: string; app: string; key: string }>> = [];
+  // What the runner that is going served after each reload it was asked for, and each restart between jobs it was asked for.
+  const reloads: Array<Array<{ name: string; app: string; key: string }>> = [];
+  let restarts = 0;
   let next = 100;
-  const runners: Runners = {
-    running: (p) => pids.get(p.name),
-    start: async (p, input) => {
-      started.push({ name: p.name, app: input.app, key: readFileSync(p.keyFile, 'utf8').trim() });
-      pids.set(p.name, ++next);
+  const dir = (): string => join(home, 'config', 'hoike-runner');
+  const served = () => servedOf(dir()).map(({ place, record }) => ({ name: place.name, app: record.app!, key: readFileSync(place.keyFile, 'utf8').trim() }));
+  const takes = opts.takesRequests !== false;
+  const runners: Runner = {
+    logFile: join(home, 'config', 'hoike-runner', 'logs', 'runner.log'),
+    running: () => pids.get('runner'),
+    start: async () => {
+      const now = served();
+      starts.push(now);
+      started.push(...now);
+      pids.set('runner', ++next);
       return { ok: true, pid: next };
     },
-    stop: async (p) => pids.delete(p.name),
+    stop: async () => pids.delete('runner'),
+    reload: async () => { if (!takes || !pids.has('runner')) return false; reloads.push(served()); return true; },
+    restartWhenIdle: async () => { if (!takes || !pids.has('runner')) return false; restarts++; return true; },
   };
-  return { runners, started, pids };
+  return { runners, started, starts, pids, reloads, restarts: () => restarts };
 }
 
 /** Claude Code's Hoʻike entries by folder. `refused`: tokens Hoʻike now turns away (revoked or expired). */
@@ -89,15 +107,17 @@ function fakeClaude(installed = true) {
   return { claude, servers, launched, refused };
 }
 
-function deps(over: Partial<SetupDeps> & Pick<SetupDeps, 'fetch' | 'runners' | 'claude'>): { d: SetupDeps; said: string[] } {
+function deps(over: Partial<SetupDeps> & Pick<SetupDeps, 'fetch' | 'claude'> & { runners: Runner }): { d: SetupDeps; said: string[] } {
   const said: string[] = [];
   let t = 0;
+  const { runners, ...rest } = over;
   return {
     said,
     d: {
       argv: ['--hoike', HOIKE, '--product', 'shop'], env: { XDG_CONFIG_HOME: join(home, 'config') }, cwd: join(home, 'project'), home, hostname: 'laptop',
       say: (l) => said.push(l), sleep: async (ms) => { t += ms; }, now: () => t, openBrowser: () => undefined, keyWorks: async () => true,
-      ...over,
+      runner: runners,
+      ...rest,
     },
   };
 }
@@ -129,10 +149,13 @@ describe('hoike-runner setup', () => {
     expect(said.join('\n')).not.toContain('hoike_pat_');
   });
 
-  it('installs the command before it starts the runner, and starts again a runner still on a replaced copy', async () => {
+  it('installs the command before it starts the runner; a new copy for a runner that is going waits beside it, and the runner starts again as it between jobs', async () => {
     const r = fakeRunners();
     const order: string[] = [];
-    const install = (changed: boolean) => () => { order.push(`install after ${String(r.started.length)} starts`); return { kind: 'installed' as const, changed, command: '/h/.local/bin/hoike-runner' }; };
+    const install = (changed: boolean) => ({ stage }: { stage: boolean }) => {
+      order.push(`install after ${String(r.started.length)} starts${stage ? ', staged' : ''}`);
+      return { kind: 'installed' as const, changed, ...(changed && stage ? { staged: true } : {}), command: '/h/.local/bin/hoike-runner' };
+    };
     const c = fakeClaude();
     const h = hoike();
     const first = deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, install: install(true) });
@@ -141,8 +164,19 @@ describe('hoike-runner setup', () => {
     expect(first.said.join('\n')).toContain('The hoike-runner command is installed');
     expect(await runSetup(deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, install: install(false) }).d)).toBe(0);
     expect(r.started).toHaveLength(1);
-    expect(await runSetup(deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, install: install(true) }).d)).toBe(0);
-    expect(r.started).toHaveLength(2);
+    const third = deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, install: install(true) });
+    expect(await runSetup(third.d)).toBe(0);
+    expect(order.at(-1)).toBe('install after 1 starts, staged');
+    expect(r.started).toHaveLength(1);
+    expect(r.restarts()).toBe(1);
+    expect(third.said.join('\n')).toContain('It starts again as the copy just installed once no product holds a job.');
+    // A runner from before it could be asked: the copy goes in place, and it is started again.
+    const old = fakeRunners({ takesRequests: false });
+    await runSetup(deps({ fetch: h.fetchFn, runners: old.runners, claude: c.claude, install: install(false) }).d);
+    let switched = 0;
+    expect(await runSetup(deps({ fetch: h.fetchFn, runners: old.runners, claude: c.claude, install: install(true), switchStaged: () => { switched++; } }).d)).toBe(0);
+    expect(switched).toBe(1);
+    expect(old.started).toHaveLength(2);
   });
 
   it('S1 N2: the first prompt names the product by its key, and never carries the name an Admin typed', async () => {
@@ -234,8 +268,8 @@ describe('hoike-runner setup', () => {
     expect(again.said.join('\n')).toMatch(/Not using the stored runner key: .*mode 644/);
     expect(readFileSync(place.keyFile, 'utf8').trim()).toBe(KEY2);
     expect(statSync(place.keyFile).mode & 0o777).toBe(0o600);
-    // The runner that had the exposed key is stopped and started with the new one.
-    expect(r.started.map((s) => s.key)).toEqual([KEY, KEY2]);
+    // The runner that had the exposed key serves the product with the new one from now on.
+    expect([...r.started, ...r.reloads.flat()].map((s) => s.key)).toEqual([KEY, KEY2]);
     expect(again.said.join('\n')).not.toContain('hoike_rnk_');
   });
 
@@ -248,7 +282,7 @@ describe('hoike-runner setup', () => {
     expect(await runSetup(again.d)).toBe(0);
     expect(h.signIns()).toBe(2);
     expect(readFileSync(placeFor().keyFile, 'utf8').trim()).toBe(KEY2);
-    expect(r.started.map((s) => s.key)).toEqual([KEY, KEY2]);
+    expect([...r.started, ...r.reloads.flat()].map((s) => s.key)).toEqual([KEY, KEY2]);
   });
 
   it('with --no-launch, says how to go on instead of starting Claude Code', async () => {
@@ -381,20 +415,155 @@ describe('hoike-runner setup', () => {
   });
 });
 
+describe('a second product, on the same runner', () => {
+  const LOCAL = 'http://localhost:8080'; // another Hoʻike: a local one, say
+
+  it('adds the product and its key to the one runner, which is asked to serve both without stopping: shop’s jobs go on; no second runner', async () => {
+    const h = hoike();
+    const r = fakeRunners();
+    const c = fakeClaude();
+    expect(await runSetup(deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude }).d)).toBe(0);
+    const second = deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, argv: ['--hoike', LOCAL, '--product', 'blog', '--no-launch'], cwd: join(home, 'blog') });
+    expect(await runSetup(second.d)).toBe(0);
+    const blog = placeOf(join(home, 'config', 'hoike-runner'), new URL(LOCAL), 'blog');
+    // One start of the one runner, for shop; then a reload that serves both, each with its own key and app.
+    expect(r.starts).toEqual([[{ name: placeFor().name, app: 'http://localhost:3000/', key: KEY }]]);
+    expect(r.reloads).toEqual([[{ name: placeFor().name, app: 'http://localhost:3000/', key: KEY }, { name: blog.name, app: 'http://localhost:4000/', key: KEY2 }]]);
+    expect(readConfig(join(home, 'config', 'hoike-runner'))!.products.map((p) => [p.record.hoike, p.record.product])).toEqual([[HOIKE, 'shop'], [LOCAL, 'blog']]);
+    expect(second.said.join('\n')).toContain('serves BLOG now, testing http://localhost:4000/. Any job it was running for another product goes on.');
+    expect(second.said.join('\n')).not.toContain('hoike_rnk_');
+    // Setup for it again, with nothing changed: nothing asked.
+    expect(await runSetup(deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, argv: ['--hoike', LOCAL, '--product', 'blog', '--no-launch'], cwd: join(home, 'blog') }).d)).toBe(0);
+    expect(r.starts).toHaveLength(1);
+    expect(r.reloads).toHaveLength(1);
+  });
+
+  it('a runner from before it could be asked is started again once, serving both', async () => {
+    const h = hoike();
+    const r = fakeRunners({ takesRequests: false });
+    const c = fakeClaude();
+    expect(await runSetup(deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude }).d)).toBe(0);
+    const second = deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, argv: ['--hoike', LOCAL, '--product', 'blog', '--no-launch'], cwd: join(home, 'blog') });
+    expect(await runSetup(second.d)).toBe(0);
+    expect(r.starts).toHaveLength(2);
+    expect(r.starts[1]).toHaveLength(2);
+    expect(second.said.join('\n')).toContain('serving Shop as before');
+  });
+
+  it('status lists every product with its Hoʻike, app and last claim; stop --product stops serving that one alone; setup for it serves it again', async () => {
+    const h = hoike();
+    const r = fakeRunners();
+    const c = fakeClaude();
+    await runSetup(deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude }).d);
+    const blogSetup = deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, argv: ['--hoike', LOCAL, '--product', 'blog', '--no-launch'], cwd: join(home, 'blog') });
+    await runSetup(blogSetup.d);
+    const dir = join(home, 'config', 'hoike-runner');
+    noteClaim(dir, placeFor().name, new Date(Date.parse('2026-12-20T10:00:00Z')));
+    const said: string[] = [];
+    const io = { argv: [] as string[], env: blogSetup.d.env, home, say: (l: string) => said.push(l), runner: r.runners, now: () => Date.parse('2026-12-20T10:05:00Z') };
+    expect(runStatus(io)).toBe(0);
+    expect(said[0]).toMatch(/^The runner is running, process \d+\. Not registered to start after a restart\. Log: .*runner\.log$/);
+    expect(said).toContain(`  Shop (shop): ${HOIKE}, testing http://localhost:3000/. Last asked for work 5 minutes ago.`);
+    expect(said).toContain(`  BLOG (blog): ${LOCAL}, testing http://localhost:4000/. Hasn’t asked for work yet.`);
+    expect(said.at(-1)).toBe('Auto-update: on.');
+
+    said.length = 0;
+    expect(await runStop({ ...io, argv: ['--product', 'blog'] })).toBe(0);
+    expect(said.at(-1)).toBe('Stopped serving BLOG once the job it holds for it, if any, is over. The runner goes on for Shop. To serve BLOG again, run setup for it again.');
+    expect(r.reloads.at(-1)!.map((s) => s.name)).toEqual([placeFor().name]);
+    expect(r.starts).toHaveLength(1);
+    // Its key and its place in the config are kept.
+    expect(productOf(placeOf(dir, new URL(LOCAL), 'blog'))?.paused).toBe(true);
+    said.length = 0;
+    runStatus(io);
+    expect(said.join('\n')).toContain('BLOG (blog): http://localhost:8080, testing http://localhost:4000/. Not served now');
+
+    const reloads = r.reloads.length;
+    expect(await runSetup(deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, argv: ['--hoike', LOCAL, '--product', 'blog', '--no-launch'], cwd: join(home, 'blog') }).d)).toBe(0);
+    expect(r.reloads).toHaveLength(reloads + 1);
+    expect(r.reloads.at(-1)!.map((s) => s.app)).toEqual(['http://localhost:3000/', 'http://localhost:4000/']);
+    expect(r.starts).toHaveLength(1);
+    expect(servedOf(dir)).toHaveLength(2);
+
+    // stop with no product: the whole runner.
+    said.length = 0;
+    expect(await runStop(io)).toBe(0);
+    expect(said.pop()).toBe('Stopped the runner.');
+    expect(r.runners.running()).toBeUndefined();
+  });
+
+  it('stop --product for the only product it serves stops the runner', async () => {
+    const r = fakeRunners();
+    const base = deps({ fetch: hoike().fetchFn, runners: r.runners, claude: fakeClaude().claude });
+    await runSetup(base.d);
+    const said: string[] = [];
+    expect(await runStop({ argv: ['--product', 'shop'], env: base.d.env, home, say: (l) => said.push(l), runner: r.runners })).toBe(0);
+    expect(said.pop()).toBe('Stopped the runner: Shop was all it served. To serve it again, run setup for it again.');
+    expect(r.runners.running()).toBeUndefined();
+  });
+});
+
 describe('hoike-runner stop and status', () => {
   it('lists and stops what setup started', async () => {
     const r = fakeRunners();
     const base = deps({ fetch: hoike().fetchFn, runners: r.runners, claude: fakeClaude().claude });
     await runSetup(base.d);
     const said: string[] = [];
-    const io = { argv: [], env: base.d.env, home, say: (l: string) => said.push(l), runners: r.runners };
+    const io = { argv: [], env: base.d.env, home, say: (l: string) => said.push(l), runner: r.runners };
     expect(runStatus(io)).toBe(0);
-    expect(said.pop()).toMatch(/^Shop \(shop\): running, process \d+, testing http:\/\/localhost:3000/);
+    expect(said[0]).toMatch(/^The runner is running, process \d+/);
+    expect(said[1]).toMatch(/^ {2}Shop \(shop\): https:\/\/hoike\.example\.com, testing http:\/\/localhost:3000/);
     expect(await runStop(io)).toBe(0);
-    expect(said.pop()).toBe('Stopped the runner for Shop.');
+    expect(said.pop()).toBe('Stopped the runner.');
+    said.length = 0;
     runStatus(io);
-    expect(said.pop()).toMatch(/not running/);
+    expect(said[0]).toMatch(/not running/);
     await runStop(io);
     expect(said.pop()).toBe('No runner is running.');
+  });
+});
+
+describe('auto-update, in setup and status', () => {
+  const status = (env: NodeJS.ProcessEnv, runner: Runner): string => {
+    const said: string[] = [];
+    runStatus({ argv: [], env, home, say: (l) => said.push(l), runner });
+    return said.join('\n');
+  };
+  const dir = (): string => join(home, 'config', 'hoike-runner');
+
+  it('is on by default, and setup says how to turn it off', async () => {
+    const r = fakeRunners();
+    const { d, said } = deps({ fetch: hoike().fetchFn, runners: r.runners, claude: fakeClaude().claude });
+    expect(await runSetup(d)).toBe(0);
+    expect(said.join('\n')).toContain('hoike-runner setup --product shop --no-auto-update');
+    expect(readConfig(dir())?.autoUpdate).toBeUndefined();
+    expect(status(d.env, r.runners)).toContain('Auto-update: on.');
+  });
+
+  it('--no-auto-update turns it off for the computer, a later setup keeps it so, and --auto-update turns it on', async () => {
+    const r = fakeRunners();
+    const h = hoike();
+    const c = fakeClaude();
+    const off = deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, argv: ['--hoike', HOIKE, '--product', 'shop', '--no-auto-update'] });
+    expect(await runSetup(off.d)).toBe(0);
+    expect(autoUpdateOn(dir())).toBe(false);
+    expect(off.said.join('\n')).toContain('Update it with: hoike-runner update.');
+    expect(status(off.d.env, r.runners)).toContain('Auto-update: off.');
+
+    // Another product set up later: the runner's setting stays as it is.
+    const again = deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, argv: ['--hoike', HOIKE, '--product', 'blog', '--no-launch'] });
+    expect(await runSetup(again.d)).toBe(0);
+    expect(autoUpdateOn(dir())).toBe(false);
+
+    const on = deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, argv: ['--hoike', HOIKE, '--product', 'shop', '--auto-update'] });
+    expect(await runSetup(on.d)).toBe(0);
+    expect(autoUpdateOn(dir())).toBe(true);
+    expect(status(on.d.env, r.runners)).toContain('Auto-update: on.');
+  });
+
+  it('refuses both flags at once, and is in the usage', async () => {
+    const { d, said } = deps({ fetch: hoike().fetchFn, runners: fakeRunners().runners, claude: fakeClaude().claude, argv: ['--no-auto-update', '--auto-update'] });
+    expect(await runSetup(d)).toBe(1);
+    expect(said.at(-1)).toContain('[--no-auto-update | --auto-update]');
   });
 });

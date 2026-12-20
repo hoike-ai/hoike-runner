@@ -6,13 +6,15 @@ import { runnerSetupCommand } from '../start/command.js';
 import { installedParts } from './app.js';
 import { configuredToken, type ClaudeRemoval } from './claude.js';
 import { plain } from './device.js';
-import { configDirOf, readProduct, type Place, type ProductRecord } from './files.js';
-import type { Runners } from './process.js';
+import { allProducts, configDirOf, removeProduct, type ProductRecord } from './files.js';
+import { runningFrom, stopFrom, type Runner } from './process.js';
 import type { ServiceManager } from './service.js';
-import { DEFAULT_HOIKE } from './setup.js';
+import { DEFAULT_HOIKE, reloadRunner } from './setup.js';
+import { heldJobs } from '../start/requests.js';
 
 // hoike-runner uninstall [--everything] [--keep-secrets] [--yes]
 // Takes off this computer what setup put on it, and says each thing it removed. Hoʻike keeps the product, environments, journeys and results.
+// --product <key> takes away that product alone: the runner goes on for the others.
 // --everything also removes Claude Code's Hoʻike entry for this folder (and revokes its token) and ./.hoike/, to start again from nothing.
 
 export interface UninstallDeps {
@@ -27,12 +29,14 @@ export interface UninstallDeps {
   fetch: typeof fetch;
   /** Absent where there is no kind of service to register (Windows). */
   services: ServiceManager | undefined;
-  /** The runners started without a service. */
-  detached: Runners;
+  /** The one runner, for `--product`: asked to serve the others without that product, or stopped when it served nothing else. */
+  runner?: Runner;
   claude: ClaudeRemoval;
+  /** A seam for tests. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
-const USAGE = 'Usage: hoike-runner uninstall [--everything] [--keep-secrets] [--yes]';
+const USAGE = 'Usage: hoike-runner uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <product key> [--yes]';
 const LOOPBACK = /^(localhost|.*\.localhost|127(\.\d{1,3}){3}|\[::1\])$/;
 
 /** Hoʻike's address, if a key or token may be sent to it: https, or http on this computer. */
@@ -71,18 +75,23 @@ interface Step { what: string; run: () => Promise<boolean> | boolean }
 /** Resolves to the exit code: 0 done, 1 refused or something was left behind, 2 not understood. */
 export async function runUninstall(deps: UninstallDeps): Promise<number> {
   const { say } = deps;
+  // --product <key>: that product alone (`uninstallProduct`).
+  const at = deps.argv.findIndex((a) => /^--product(=|$)/.test(a));
+  if (at >= 0) {
+    const m = /^--product(?:=(.+))?$/.exec(deps.argv[at]!);
+    const product = m?.[1] ?? deps.argv[at + 1];
+    const rest = deps.argv.filter((_a, i) => i !== at && !(m?.[1] === undefined && i === at + 1));
+    if (m === null || product === undefined || rest.some((a) => a !== '--yes')) { say(USAGE); return 2; }
+    return uninstallProduct(deps, product, rest.includes('--yes'));
+  }
   const flags = new Set(deps.argv);
   if (deps.argv.some((a) => a !== '--everything' && a !== '--keep-secrets' && a !== '--yes')) { say(USAGE); return 2; }
   const everything = flags.has('--everything');
   const keepSecrets = flags.has('--keep-secrets');
   const dir = configDirOf(deps.env, deps.home);
-  const records = new Map<string, ProductRecord>();
-  for (const n of names(join(dir, 'products')).filter((f) => f.endsWith('.json'))) {
-    const record = readProduct(join(dir, 'products', n));
-    if (record !== undefined) records.set(n.slice(0, -'.json'.length), record);
-  }
+  const records = new Map<string, ProductRecord>(allProducts(dir).map((p) => [p.place.name, p.record]));
 
-  const steps: Step[] = [...runnerSteps(deps, dir, records), ...keySteps(deps, dir, records)];
+  const steps: Step[] = [...runnerSteps(deps, dir), ...keySteps(deps, dir, records)];
   if (!keepSecrets) steps.push(...secretSteps(deps, dir));
   steps.push(...fileSteps(deps, dir), ...appSteps(deps));
   if (everything) steps.push(...claudeSteps(deps), ...localSteps(deps));
@@ -120,6 +129,62 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
   return ok ? 0 : 1;
 }
 
+/**
+ * `uninstall --product <key>`: the runner stops serving that product, and its key is revoked and deleted. The runner goes on for the others (started again without it); with
+ * none left it is stopped and its service taken away. Secrets, saved sessions, the installed copy and Claude Code are left: other products may use them.
+ */
+async function uninstallProduct(deps: UninstallDeps, product: string, yes: boolean): Promise<number> {
+  const { say } = deps;
+  const dir = configDirOf(deps.env, deps.home);
+  const chosen = allProducts(dir).filter((p) => p.record.product === product);
+  if (chosen.length === 0) { say(`This computer isn’t set up for ${product}. Nothing was removed.`); return 0; }
+  // What the runner goes on serving: set up for an app here, and not stopped with --product.
+  const left = allProducts(dir).filter((p) => p.record.product !== product && p.record.app !== undefined && p.record.paused !== true);
+  const configSteps = chosen.map(({ place, record }): Step => ({
+    what: `${plain(record.productName)} (${record.product}) from the runner’s config`,
+    run: () => { removeProduct(place); say(`Took ${plain(record.productName)} out of the runner’s config`); return true; },
+  }));
+  const keys = keySteps(deps, dir, new Map(chosen.map((p) => [p.place.name, p.record])), new Set(chosen.map((p) => `${p.place.name}.key`)));
+  if (!yes) {
+    say('This will remove:');
+    for (const s of [...configSteps, ...keys]) say(`  ${s.what}`);
+    say(left.length > 0 ? `The runner goes on for ${left.map((p) => plain(p.record.productName)).join(', ')}.` : 'It is the only product the runner serves, so the runner stops and its service is taken away.');
+    if (!deps.interactive) { say('Nothing was removed: there is no terminal to ask at. Run it with --yes to remove these.'); return 1; }
+    const answer = (await deps.confirm('Remove it? [y/N] '))?.trim().toLowerCase();
+    if (answer !== 'y' && answer !== 'yes') { say('Nothing was removed.'); return 1; }
+  }
+  let ok = true;
+  for (const s of configSteps) ok = (await s.run()) && ok;
+  const runner = deps.runner;
+  if (runner !== undefined) {
+    if (left.length === 0) {
+      if (await runner.stop()) say('Stopped the runner and took its service away: it served no other product.');
+    } else {
+      // The runner serves the others without it, and the job it holds for it finishes, with its key, before the key is revoked.
+      const done = await reloadRunner(runner);
+      if (done.ok && done.asked) await jobsOver(deps, dir, product);
+      say(done.ok ? `The runner goes on for ${left.map((p) => plain(p.record.productName)).join(', ')}.` : `The runner didn’t start again for the others. It said: ${done.said}`);
+      ok = done.ok && ok;
+    }
+  }
+  for (const s of keys) ok = (await s.run()) && ok;
+  return ok ? 0 : 1;
+}
+
+/** How long `uninstall --product` waits for the product's last job before it revokes the key all the same. */
+const JOB_WAIT_MS = 15 * 60_000;
+
+/** Waits until the runner holds no job of `product` (it says which it holds: `start/requests.ts`), at most `JOB_WAIT_MS`. */
+async function jobsOver(deps: UninstallDeps, dir: string, product: string): Promise<void> {
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const its = (): number => heldJobs(dir).filter((h) => h.product === product || h.product.startsWith(`${product}@`)).length;
+  let said = false;
+  for (let waited = 0; its() > 0 && waited < JOB_WAIT_MS; waited += 2_000) {
+    if (!said) { deps.say(`Waiting for the job the runner is running for ${product} to finish before its key is revoked…`); said = true; }
+    await sleep(2_000);
+  }
+}
+
 /** The command for the product this computer was set up for; without a single one, setup asks which at the sign-in. */
 function setupCommand(records: ProductRecord[], runnerOnly: boolean): string {
   const hoike = records.map((r) => safeOrigin(r.hoike)).find((o) => o !== undefined) ?? DEFAULT_HOIKE;
@@ -130,12 +195,9 @@ function setupCommand(records: ProductRecord[], runnerOnly: boolean): string {
   return runnerOnly ? `${command} \\\n  --runner-only` : command;
 }
 
-/** Every service there is a file for, and every runner with a pidfile, stopped. */
-function runnerSteps(deps: UninstallDeps, dir: string, records: Map<string, ProductRecord>): Step[] {
-  const { say, services, detached } = deps;
-  const placeNamed = (name: string): Place => ({
-    name, keyFile: join(dir, 'keys', `${name}.key`), productFile: join(dir, 'products', `${name}.json`), pidFile: join(dir, 'run', `${name}.pid`), logFile: join(dir, 'logs', `${name}.log`),
-  });
+/** Every service there is a file for (the runner's, and any from before one runner served every product), and every runner with a pidfile, stopped. */
+function runnerSteps(deps: UninstallDeps, dir: string): Step[] {
+  const { say, services } = deps;
   const installed: Step[] = (services?.installed() ?? []).map(({ id, file }) => ({
     what: `the runner service ${file}`,
     run: async () => {
@@ -151,24 +213,24 @@ function runnerSteps(deps: UninstallDeps, dir: string, records: Map<string, Prod
       return true;
     },
   }));
-  const background: Step[] = [...new Set([...records.keys(), ...names(join(dir, 'run')).filter((n) => n.endsWith('.pid')).map((n) => n.slice(0, -'.pid'.length))])]
-    .flatMap((name) => {
-      const pid = detached.running(placeNamed(name));
-      return pid === undefined ? [] : [{
-        what: `the runner running in the background (process ${String(pid)})`,
-        run: async () => {
-          if (await detached.stop(placeNamed(name))) say(`Stopped the runner running in the background (process ${String(pid)})`);
-          return true;
-        },
-      }];
-    });
+  const background: Step[] = names(join(dir, 'run')).filter((n) => n.endsWith('.pid')).flatMap((n) => {
+    const pidFile = join(dir, 'run', n);
+    const pid = runningFrom(pidFile);
+    return pid === undefined ? [] : [{
+      what: `the runner running in the background (process ${String(pid)})`,
+      run: async () => {
+        if (await stopFrom(pidFile)) say(`Stopped the runner running in the background (process ${String(pid)})`);
+        return true;
+      },
+    }];
+  });
   return [...installed, ...background];
 }
 
-/** Each runner key: revoked in Hoʻike when it can be reached, and deleted here either way. */
-function keySteps(deps: UninstallDeps, dir: string, records: Map<string, ProductRecord>): Step[] {
+/** Each runner key (or those named in `only`): revoked in Hoʻike when it can be reached, and deleted here either way. */
+function keySteps(deps: UninstallDeps, dir: string, records: Map<string, ProductRecord>, only?: Set<string>): Step[] {
   const { say } = deps;
-  return names(join(dir, 'keys')).map((n) => {
+  return names(join(dir, 'keys')).filter((n) => only === undefined || only.has(n)).map((n) => {
     const file = join(dir, 'keys', n);
     const record = records.get(n.replace(/\.key$/, ''));
     const of = record !== undefined ? plain(record.productName) : n.replace(/\.key$/, '');
@@ -243,7 +305,8 @@ function secretSteps(deps: UninstallDeps, dir: string): Step[] {
 /** Settings, saved sessions and what setup learned. */
 function fileSteps(deps: UninstallDeps, dir: string): Step[] {
   const parts: Array<[string, string]> = [
-    ['settings.json', 'the settings'], ['sessions', 'the saved sign-in sessions'], ['products', 'the record of which products were set up'],
+    ['settings.json', 'the settings'], ['sessions', 'the saved sign-in sessions'], ['runner.json', 'the runner’s config: which products it serves'],
+    ['products', 'the record of which products were set up'], ['update.lock', 'the update lock'], ['installs.json', 'the record of runner releases tried here'],
     ['agents.json', 'the record of which folders Claude Code was set up in'], ['run', 'the process id files'], ['logs', 'the runner logs'],
   ];
   return parts.flatMap(([name, what]) => {

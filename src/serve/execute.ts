@@ -65,6 +65,9 @@ const NO_USAGE: FinishedEvent['usage'] = { browserSeconds: 0, bytesCaptured: 0, 
 
 const stepsOf = (job: Job): number => (job.kind === 'journey' || job.kind === 'sweep' ? job.work.steps.length : 0);
 
+/** The error result of a job that was not run, or stopped: `error` is its code, `reason` the words for whoever reads the run. */
+export const jobFailed = (job: Job, error: string, reason: string): FinishedEvent => failed(job, error, reason);
+
 function failed(job: Job, error: string, reason: string): FinishedEvent {
   const steps = stepsOf(job);
   return { contract: CONTRACT_VERSION, jobId: job.jobId, type: 'finished', at: Date.now(), status: 'error', summary: { steps, error, reason }, usage: NO_USAGE };

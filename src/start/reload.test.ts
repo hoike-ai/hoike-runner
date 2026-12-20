@@ -1,0 +1,300 @@
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CONTRACT_VERSION, readOnlyRules, type ClaimResponse, type Job, type JobEvent } from '../contract/index.js';
+import { savedSessionsIn } from '../secrets/saved-sessions.js';
+import type { JobExecutor } from '../serve/serve.js';
+import { writeKeyFile } from '../setup/files.js';
+import { startRunner, UPDATED, type Served, type StartDeps } from './start.js';
+
+// The one runner while it runs: its config changes (a product added, stopped, removed) and it serves what the config says without dropping any other product's job; a restart
+// someone asked for waits until no product holds a job. Every key is made up here; the browser is never opened (the executor is a stand-in).
+
+const keyOf = (name: string): string => `hoike_rnk_${name}${randomBytes(8).toString('hex')}`;
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 1));
+const until = async (what: () => boolean, ms = 2_000): Promise<void> => {
+  for (let waited = 0; !what(); waited += 5) {
+    if (waited > ms) throw new Error('waited too long');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+
+let home: string;
+let dir: string;
+beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'reload-')); dir = join(home, 'config', 'hoike-runner'); });
+afterEach(() => { rmSync(home, { recursive: true, force: true }); });
+
+const jobOf = (id: string, product: string): Extract<ClaimResponse, { status: 'job' }> => ({
+  status: 'job', heartbeatSeconds: 15, leaseExpiresAt: Date.now() + 60_000,
+  job: {
+    contract: CONTRACT_VERSION, jobId: id, leaseId: `lease-${id}`, kind: 'journey', capture: 'light', maxSeconds: 60,
+    target: { product: { id: product }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: 'https://x.test/', baseUrls: {}, allowedOrigins: ['https://x.test'], productionHosts: [] },
+    signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules(['https://x.test']) }, browser: { device: 'Desktop' },
+    work: { journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [] },
+  } as unknown as Job,
+});
+const passed = (jobId: string): JobEvent => ({ contract: CONTRACT_VERSION, jobId, type: 'finished', at: 1, status: 'passed', summary: { steps: 0 }, usage: { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 } } as JobEvent);
+
+function product(name: string, id: string, port: number): Served {
+  const p: Served = { name, productId: id, hoike: 'https://hoike.example.com', app: `http://localhost:${String(port)}`, keyFile: join(dir, 'keys', `${name}.key`), place: `hoike.example.com--${name}` };
+  writeKeyFile(p.keyFile, keyOf(name));
+  return p;
+}
+
+/** A runner whose Hoʻike hands each product the jobs queued for it, and whose jobs run until they are let go. */
+function world(initial: Served[]) {
+  let config = initial;
+  const queued: Record<string, Array<Extract<ClaimResponse, { status: 'job' }>>> = {};
+  const claims: Record<string, number> = {};
+  const finished: Record<string, string[]> = {};
+  const running = new Map<string, () => void>();
+  const aborted: string[] = [];
+  const executed: string[] = [];
+  const said: string[] = [];
+  const asked = { reload: false, restart: false };
+  const abort = new AbortController();
+  const restarts: string[] = [];
+  let restartOk = true;
+  let failsLeft = 0;
+  const execute: JobExecutor = async (job, run) => {
+    executed.push(job.jobId);
+    run.signal.addEventListener('abort', () => { aborted.push(job.jobId); });
+    await new Promise<void>((r) => { running.set(job.jobId, r); run.signal.addEventListener('abort', () => r(), { once: true }); });
+    running.delete(job.jobId);
+    await run.emit(passed(job.jobId));
+  };
+  const env: NodeJS.ProcessEnv = { PATH: '/bin', HOME: home, HOIKE_RUNNER_CONCURRENCY: '3' };
+  const deps: StartDeps = {
+    argv: [], env, version: '0.1.0', nodeVersion: '22.1.0', products: config, log: (l) => said.push(l), signal: abort.signal,
+    machine: { platform: 'darwin', env, home, isProgram: (p) => p.includes('Google Chrome'), versionOf: async () => 'agent-browser 0.27.0' },
+    check: async () => ({ ok: true }), sleep: tick, execute,
+    reread: () => config,
+    requests: { take: () => { const got = { ...asked }; asked.reload = false; asked.restart = false; return got; }, everyMs: 5 },
+    beforeRestart: () => { restarts.push('switch'); const ok = restartOk; if (failsLeft > 0) { failsLeft--; return false; } return ok; },
+    restartRetryMs: 20,
+    client: (options) => {
+      const name = options.app.port === '3000' ? 'shop' : options.app.port === '4000' ? 'blog' : 'docs';
+      return {
+        claim: async (_req, signal) => {
+          claims[name] = (claims[name] ?? 0) + 1;
+          const next = queued[name]?.shift();
+          if (next !== undefined) return next;
+          await new Promise((r) => { const t = setTimeout(r, 3); signal?.addEventListener('abort', () => { clearTimeout(t); r(undefined); }, { once: true }); });
+          return { status: 'none' as const };
+        },
+        heartbeat: async (held) => ({ jobs: held.map((h) => ({ ...h, state: 'active' as const })) }),
+        events: async (_lease, sent) => {
+          for (const e of sent) if (e.type === 'finished') (finished[name] ??= []).push(`${e.jobId}:${e.status}${e.status === 'error' ? `:${String((e.summary as { error?: string }).error)}` : ''}`);
+          return { accepted: sent.length, repeated: 0, state: 'active' as const };
+        },
+      };
+    },
+  };
+  return {
+    deps, said, claims, finished, running, aborted, executed, abort, restarts,
+    queue: (name: string, job: Extract<ClaimResponse, { status: 'job' }>) => { (queued[name] ??= []).push(job); },
+    setConfig: (c: Served[]) => { config = c; asked.reload = true; },
+    restart: () => { asked.restart = true; },
+    restartFails: () => { restartOk = false; },
+    restartFailsOnce: () => { failsLeft = 1; },
+    /** What the config says now, without asking for a reload (setup writing it while the runner starts). */
+    writeConfig: (c: Served[]) => { config = c; },
+    asked,
+    letGo: (jobId: string) => { running.get(jobId)?.(); },
+  };
+}
+
+describe('the one runner, when its config changes while it runs', () => {
+  it('a product added is served at once, and the job another product holds goes on', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const w = world([shop]);
+    w.queue('shop', jobOf('s1', 'prd_shop'));
+    const done = startRunner(w.deps);
+    await until(() => w.running.has('s1'));
+    const blog = product('blog', 'prd_blog', 4000);
+    w.queue('blog', jobOf('b1', 'prd_blog'));
+    w.setConfig([shop, blog]);
+    await until(() => w.running.has('b1'));
+    expect(w.aborted).toEqual([]);
+    w.letGo('s1');
+    w.letGo('b1');
+    await until(() => (w.finished['shop']?.length ?? 0) + (w.finished['blog']?.length ?? 0) === 2);
+    w.abort.abort();
+    expect(await done).toBe(0);
+    expect(w.finished).toEqual({ shop: ['s1:passed'], blog: ['b1:passed'] });
+  });
+
+  it('a product taken away finishes the job it holds, asks for no more, and the other product goes on', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const blog = product('blog', 'prd_blog', 4000);
+    const w = world([shop, blog]);
+    w.queue('blog', jobOf('b1', 'prd_blog'));
+    w.queue('shop', jobOf('s1', 'prd_shop'));
+    const done = startRunner(w.deps);
+    await until(() => w.running.has('b1') && w.running.has('s1'));
+    w.setConfig([shop]); // stop --product blog
+    await until(() => w.said.some((l) => l.startsWith('[blog] Not serving it any more')));
+    const blogClaims = w.claims['blog'];
+    await new Promise((r) => setTimeout(r, 30));
+    expect(w.claims['blog']).toBe(blogClaims);
+    expect(w.aborted).toEqual([]);
+    w.letGo('b1');
+    await until(() => w.finished['blog']?.length === 1);
+    expect(w.finished['blog']).toEqual(['b1:passed']);
+    // shop goes on, claiming and running.
+    const shopClaims = w.claims['shop'] ?? 0;
+    w.letGo('s1');
+    await until(() => (w.claims['shop'] ?? 0) > shopClaims + 2);
+    w.abort.abort();
+    expect(await done).toBe(0);
+  });
+
+  it('a product set up again with a new key is served with it, after its job with the old one finishes', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const w = world([shop]);
+    w.queue('shop', jobOf('s1', 'prd_shop'));
+    const done = startRunner(w.deps);
+    await until(() => w.running.has('s1'));
+    writeKeyFile(shop.keyFile, keyOf('shop2'));
+    w.setConfig([{ ...shop }]);
+    await until(() => w.said.some((l) => l.startsWith('[shop] Serving it again with what setup changed')));
+    expect(w.aborted).toEqual([]);
+    w.letGo('s1');
+    await until(() => w.finished['shop']?.length === 1);
+    w.abort.abort();
+    expect(await done).toBe(0);
+  });
+});
+
+describe('a restart someone asked for (a new copy installed)', () => {
+  it('waits until no product holds a job, takes none meanwhile, puts the new copy in place and ends with 75', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const blog = product('blog', 'prd_blog', 4000);
+    const w = world([shop, blog]);
+    w.queue('shop', jobOf('s1', 'prd_shop'));
+    const done = startRunner(w.deps);
+    await until(() => w.running.has('s1'));
+    w.queue('blog', jobOf('b1', 'prd_blog'));
+    w.restart();
+    await until(() => w.said.some((l) => l.includes('starts again as it once no product holds a job')));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(w.executed).toEqual(['s1']);
+    expect(w.restarts).toEqual([]);
+    w.letGo('s1');
+    expect(await done).toBe(UPDATED);
+    expect(w.restarts).toEqual(['switch']);
+    expect(w.finished['shop']).toEqual(['s1:passed']);
+    expect(w.aborted).toEqual([]);
+  });
+
+  it('when the new copy can’t be put in place, goes on as it is, and tries again later', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const w = world([shop]);
+    w.restartFails();
+    const done = startRunner(w.deps);
+    await until(() => (w.claims['shop'] ?? 0) > 0);
+    w.restart();
+    await until(() => w.restarts.length >= 1);
+    const before = w.claims['shop'] ?? 0;
+    await until(() => (w.claims['shop'] ?? 0) > before + 2);
+    await until(() => w.restarts.length >= 2);
+    w.abort.abort();
+    expect(await done).toBe(0);
+    expect(w.said.some((l) => l.includes('tries again to start as the new copy'))).toBe(true);
+  });
+
+  it('a switch that fails keeps the restart: the next try puts the copy in place and ends with 75', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const w = world([shop]);
+    w.restartFailsOnce();
+    const done = startRunner(w.deps);
+    await until(() => (w.claims['shop'] ?? 0) > 0);
+    w.restart();
+    expect(await done).toBe(UPDATED);
+    expect(w.restarts).toEqual(['switch', 'switch']);
+  });
+
+  it('a restart asked when no new copy is waiting (the start put it in place already) is done without one', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const w = world([shop]);
+    const done = startRunner({ ...w.deps, restartWanted: () => false });
+    await until(() => (w.claims['shop'] ?? 0) > 0);
+    w.restart();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(w.restarts).toEqual([]);
+    w.abort.abort();
+    expect(await done).toBe(0);
+  });
+});
+
+describe('requests made while the runner starts', () => {
+  it('a reload and a restart asked between the config read and the start are done once it serves', async () => {
+    // The start read the config as [shop]; setup then wrote [shop, blog] and asked for a reload, and a restart for the copy it staged.
+    const shop = product('shop', 'prd_shop', 3000);
+    const blog = product('blog', 'prd_blog', 4000);
+    const w = world([shop]);
+    w.writeConfig([shop, blog]);
+    w.asked.reload = true;
+    w.asked.restart = true;
+    const done = startRunner(w.deps);
+    expect(await done).toBe(UPDATED);
+    expect(w.restarts).toEqual(['switch']);
+    expect(w.said.some((l) => l.startsWith('[blog] Serving it now'))).toBe(true);
+  });
+
+  it('a reload asked while it starts serves the product setup just added', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const blog = product('blog', 'prd_blog', 4000);
+    const w = world([shop]);
+    w.writeConfig([shop, blog]);
+    w.asked.reload = true;
+    const done = startRunner(w.deps);
+    await until(() => (w.claims['blog'] ?? 0) > 0);
+    w.abort.abort();
+    expect(await done).toBe(0);
+  });
+});
+
+describe('a job for another product', () => {
+  it('is refused by the product’s loop as an error that names both, and never run', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const w = world([shop]);
+    w.queue('shop', jobOf('x1', 'prd_other'));
+    const done = startRunner(w.deps);
+    await until(() => w.finished['shop']?.length === 1);
+    w.abort.abort();
+    await done;
+    expect(w.finished['shop']).toEqual(['x1:error:wrong_product']);
+    expect(w.executed).toEqual([]);
+    expect(w.said.some((l) => l.startsWith('[shop] job x1: not run: it is for product prd_other, and this runner serves prd_shop here'))).toBe(true);
+  });
+});
+
+describe('saved sign-ins at start', () => {
+  it('each product’s start drops only its own retired roles: product A’s start keeps B’s sessions', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const blog = product('blog', 'prd_blog', 4000);
+    const sessions = savedSessionsIn(join(home, 'sessions'));
+    const state = { cookies: [{ name: 'sid', value: 'v', domain: 'x.test' }], origins: [] };
+    const blogOwner = { product: 'prd_blog', role: 'owner', site: 'https://x.test' };
+    const shopGone = { product: 'prd_shop', role: 'gone', site: 'https://x.test' };
+    sessions.write(blogOwner, { recipe: 'r', names: [] }, state);
+    sessions.write(shopGone, { recipe: 'r', names: [] }, state);
+    const w = world([shop, blog]);
+    const client = w.deps.client!;
+    // Each Hoʻike lists its own product's roles only. blog's is slow to answer: shop's start comes first.
+    w.deps.client = (options) => ({
+      ...client(options),
+      signInNames: async () => (options.app.port === '3000' ? [{ product: 'shop', role: 'owner', roleName: 'Owner', names: [] }] : (await new Promise((r) => setTimeout(r, 20)), [{ product: 'blog', role: 'owner', roleName: 'Owner', names: [] }])),
+    });
+    w.deps.savedSessions = sessions;
+    const done = startRunner(w.deps);
+    await until(() => (w.claims['blog'] ?? 0) > 0 && (w.claims['shop'] ?? 0) > 0);
+    w.abort.abort();
+    await done;
+    expect(sessions.read(blogOwner, 'r', ['https://x.test'])).toBeDefined();
+    expect(sessions.read(shopGone, 'r', ['https://x.test'])).toBeUndefined();
+  });
+});

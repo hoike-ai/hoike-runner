@@ -6,7 +6,8 @@ import { CONTRACT_VERSION, type ClaimResponse, type Job } from '../contract/inde
 import { readOnlyRules } from '../contract/safety.js';
 import { KeyRefused, RunnerClient, Unavailable } from './client.js';
 import { ConfigError, readServeConfig } from './config.js';
-import { serve, type JobExecutor } from './serve.js';
+import { refusedOffer } from '../update/update.js';
+import { LIMITED_MAX_MS, limitedDelay, Pool, serve, type JobExecutor } from './serve.js';
 
 const KEY = 'hoike_rnk_0123456789abcdefghij';
 const base = { HOIKE_URL: 'https://app.example.test/', HOIKE_RUNNER_KEY: KEY };
@@ -87,6 +88,11 @@ const jobOf = (n: number): Extract<ClaimResponse, { status: 'job' }> => ({
 });
 
 const fastSleep = (): Promise<void> => new Promise((r) => setTimeout(r, 1));
+/** A sleep that moves a made-up clock by what the claim loop waits, and not by the heartbeat loop's waits (15 s), which go on beside it. */
+const clockSleep = (advance: (ms: number) => void) => (ms: number): Promise<void> => {
+  if (ms !== 15_000) advance(ms);
+  return new Promise((r) => setTimeout(r, 0));
+};
 const finishedEvent = (jobId: string) => ({ contract: CONTRACT_VERSION, jobId, type: 'finished', at: 1, status: 'passed', summary: { steps: 0 }, usage: { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 } }) as const;
 
 describe('serve', () => {
@@ -154,6 +160,395 @@ describe('serve', () => {
   it('a refused key ends serve with KeyRefused, and a revoked-key claim answer too', async () => {
     await expect(serve({ ...opts, signal: new AbortController().signal, client: { claim: async () => { throw new KeyRefused(401); }, heartbeat: async (jobs) => ({ jobs: jobs.map((j) => ({ ...j, state: 'active' as const })) }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' as const }) }, execute: async () => undefined })).rejects.toBeInstanceOf(KeyRefused);
     await expect(serve({ ...opts, signal: new AbortController().signal, client: { claim: async () => ({ status: 'refused' as const, code: 'key_revoked' as const, message: 'revoked' }), heartbeat: async (jobs) => ({ jobs: jobs.map((j) => ({ ...j, state: 'active' as const })) }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' as const }) }, execute: async () => undefined })).rejects.toBeInstanceOf(KeyRefused);
+  });
+});
+
+describe('serve, when Hoʻike offers a newer release', () => {
+  const opts = { config: { concurrency: 1 }, version: '1.0.0', kinds: ['journey'] as const, sleep: fastSleep, retry: { attempts: 3, baseMs: 1 }, source: 'a'.repeat(40) };
+  const OFFER = { package: `https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/${'c'.repeat(40)}`, source: 'b'.repeat(40) };
+  const quiet = { heartbeat: async (jobs: Array<{ jobId: string; leaseId: string }>) => ({ jobs: jobs.map((j) => ({ ...j, state: 'active' as const })) }), events: async () => ({ accepted: 1, repeated: 0, state: 'active' as const }) };
+  const MANUAL = "hoike-runner update --product 'shop'";
+
+  it('says which release it is, installs the offered one between jobs, and ends to start as it', async () => {
+    const asked: unknown[] = [];
+    const installed: unknown[] = [];
+    const lines: string[] = [];
+    const out = await serve({
+      ...opts, signal: new AbortController().signal, log: (l) => lines.push(l), execute: async () => undefined,
+      client: { ...quiet, claim: async (req) => { asked.push(req.runner); return { status: 'none' as const, update: OFFER }; } },
+      updates: { auto: () => true, manual: MANUAL, install: async (o) => { installed.push(o); return { kind: 'installed' as const, source: o.source }; } },
+    });
+    expect(out).toEqual({ jobs: 0, updated: OFFER.source });
+    expect(asked).toEqual([{ version: '1.0.0', source: 'a'.repeat(40), autoUpdate: true }]);
+    expect(installed).toEqual([OFFER]);
+    expect(lines).toContain(`updating to ${OFFER.source}`);
+  });
+
+  it('does not update while a job is held, and claims nothing more until it is over', async () => {
+    const order: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let claims = 0;
+    const done = serve({
+      ...opts, signal: new AbortController().signal,
+      client: { ...quiet, claim: async () => { claims++; order.push('claim'); return { ...jobOf(claims), update: OFFER }; } },
+      execute: async (job, run) => { order.push('job'); await held; await run.emit(finishedEvent(job.jobId)); order.push('job over'); },
+      updates: { auto: () => true, manual: MANUAL, install: async (o) => { order.push('install'); return { kind: 'installed' as const, source: o.source }; } },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(order).toEqual(['claim', 'job']);
+    release();
+    expect((await done).updated).toBe(OFFER.source);
+    expect(order).toEqual(['claim', 'job', 'job over', 'install']);
+  });
+
+  it('with auto-update off, keeps working and says once that an update is available', async () => {
+    const lines: string[] = [];
+    let n = 0;
+    let installs = 0;
+    const out = await serve({
+      ...opts, signal: new AbortController().signal, stopAfterJobs: 2, log: (l) => lines.push(l),
+      client: { ...quiet, claim: async (req) => { expect(req.runner.autoUpdate).toBe(false); return { ...jobOf(++n), update: OFFER }; } },
+      execute: async (job, run) => { await run.emit(finishedEvent(job.jobId)); },
+      updates: { auto: () => false, manual: MANUAL, install: async () => { installs++; return { kind: 'failed' as const, why: 'x' }; } },
+    });
+    expect(out).toEqual({ jobs: 2 });
+    expect(installs).toBe(0);
+    const said = lines.filter((l) => l.startsWith('Update available'));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(MANUAL);
+  });
+
+  it('a runner refused as too old updates itself, and stops with the manual command when it can’t', async () => {
+    const answer = { status: 'refused' as const, code: 'runner_too_old' as const, message: 'This runner is 1.0.0, and Hoʻike needs at least 2.0.0.', update: OFFER };
+    const ok = await serve({
+      ...opts, signal: new AbortController().signal, execute: async () => undefined, client: { ...quiet, claim: async () => answer },
+      updates: { auto: () => true, manual: MANUAL, install: async (o) => ({ kind: 'installed' as const, source: o.source }) },
+    });
+    expect(ok.updated).toBe(OFFER.source);
+
+    const lines: string[] = [];
+    await expect(serve({
+      ...opts, signal: new AbortController().signal, execute: async () => undefined, log: (l) => lines.push(l), client: { ...quiet, claim: async () => answer },
+      updates: { auto: () => true, manual: MANUAL, install: async () => ({ kind: 'refused' as const, why: 'commit is not on main' }) },
+    })).rejects.toMatchObject({ code: 'runner_too_old' });
+    expect(lines.join('\n')).toContain(`Update it by hand: ${MANUAL}`);
+
+    // Auto-update off: refused, as before, with the command.
+    const off: string[] = [];
+    await expect(serve({
+      ...opts, signal: new AbortController().signal, execute: async () => undefined, log: (l) => off.push(l), client: { ...quiet, claim: async () => answer },
+      updates: { auto: () => false, manual: MANUAL, install: async () => { throw new Error('not called'); } },
+    })).rejects.toMatchObject({ code: 'runner_too_old' });
+    expect(off.join('\n')).toContain(MANUAL);
+  });
+
+  it('when GitHub can’t be reached, says so once, keeps working, and tries again later', async () => {
+    let t = 0;
+    const lines: string[] = [];
+    const tries: number[] = [];
+    let n = 0;
+    const out = await serve({
+      ...opts, signal: new AbortController().signal, log: (l) => lines.push(l), execute: async (job, run) => { await run.emit(finishedEvent(job.jobId)); },
+      client: { ...quiet, claim: async () => { t += 60_000; n++; return n % 2 === 1 ? { ...jobOf(n), update: OFFER } : { status: 'none' as const, update: OFFER }; } },
+      updates: {
+        auto: () => true, manual: MANUAL, retryMs: 5 * 60_000, now: () => t,
+        install: async (o) => { tries.push(t); return tries.length < 3 ? { kind: 'unreachable' as const, why: 'GitHub can’t be reached (TypeError)' } : { kind: 'installed' as const, source: o.source }; },
+      },
+    });
+    expect(out.updated).toBe(OFFER.source);
+    expect(tries).toHaveLength(3);
+    expect(tries[1]! - tries[0]!).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(lines.filter((l) => l.startsWith('Not updating now'))).toHaveLength(1);
+    expect(n).toBeGreaterThan(3);
+  });
+
+  it('waits a random moment of at most a minute before an update, jobs going on meanwhile', async () => {
+    const waits: number[] = [];
+    const out = await serve({
+      ...opts, signal: new AbortController().signal, sleep: async (ms) => { waits.push(ms); },
+      execute: async () => undefined, client: { ...quiet, claim: async () => ({ status: 'none' as const, update: OFFER }) },
+      updates: { auto: () => true, manual: MANUAL, jitterMs: () => 42_000, install: async (o) => ({ kind: 'installed' as const, source: o.source }) },
+    });
+    expect(out.updated).toBe(OFFER.source);
+    expect(waits).toContain(42_000);
+    // Never longer than a minute, whatever it is given.
+    const longest: number[] = [];
+    await serve({
+      ...opts, signal: new AbortController().signal, sleep: async (ms) => { longest.push(ms); },
+      execute: async () => undefined, client: { ...quiet, claim: async () => ({ status: 'none' as const, update: OFFER }) },
+      updates: { auto: () => true, manual: MANUAL, jitterMs: () => 10 * 60_000, install: async (o) => ({ kind: 'installed' as const, source: o.source }) },
+    });
+    expect(Math.max(...longest)).toBe(60_000);
+  });
+
+  it('with another update under way on this computer, tries again in a minute, never fails, even refused as too old', async () => {
+    let t = 0;
+    const lines: string[] = [];
+    const tries: number[] = [];
+    const answer = { status: 'refused' as const, code: 'runner_too_old' as const, message: 'too old', update: OFFER };
+    const out = await serve({
+      ...opts, signal: new AbortController().signal, log: (l) => lines.push(l), sleep: clockSleep((ms) => { t += ms; }),
+      execute: async () => undefined, client: { ...quiet, claim: async () => answer },
+      updates: {
+        auto: () => true, manual: MANUAL, jitterMs: () => 0, now: () => t,
+        install: async (o) => { tries.push(t); return tries.length < 3 ? { kind: 'busy' as const, why: 'another update of this runner is under way (process 9)' } : { kind: 'installed' as const, source: o.source }; },
+      },
+    });
+    expect(out.updated).toBe(OFFER.source);
+    expect(tries[1]! - tries[0]!).toBe(60_000);
+    expect(lines.filter((l) => l.startsWith('Not updating now: another update'))).toHaveLength(1);
+    expect(lines.join('\n')).not.toContain('Update it by hand');
+  });
+
+  it('when GitHub limits this computer, waits longer each time up to an hour, says once when it tries again, and keeps working', async () => {
+    let t = Date.parse('2026-12-20T10:00:00Z');
+    const lines: string[] = [];
+    const tries: number[] = [];
+    let n = 0;
+    const out = await serve({
+      ...opts, signal: new AbortController().signal, log: (l) => lines.push(l), sleep: clockSleep((ms) => { t += ms; }),
+      execute: async (job, run) => { await run.emit(finishedEvent(job.jobId)); },
+      client: { ...quiet, claim: async () => { t += 60_000; return { ...jobOf(++n), update: OFFER }; } },
+      updates: {
+        auto: () => true, manual: MANUAL, jitterMs: () => 0, now: () => t,
+        install: async (o) => { tries.push(t); return tries.length < 5 ? { kind: 'limited' as const, why: 'GitHub is limiting how often this computer may ask it' } : { kind: 'installed' as const, source: o.source }; },
+      },
+    });
+    expect(out.updated).toBe(OFFER.source);
+    const gaps = tries.slice(1).map((x, i) => x - tries[i]!);
+    // A minute, two, four, eight: each one longer, with a little at random.
+    for (let i = 1; i < gaps.length; i++) expect(gaps[i]!).toBeGreaterThan(gaps[i - 1]!);
+    expect(gaps[0]!).toBeGreaterThanOrEqual(60_000);
+    const said = lines.filter((l) => l.startsWith('GitHub is limiting'));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/I’ll try again at \d\d:\d\d\.$/);
+    expect(n).toBeGreaterThan(5);
+  });
+
+  it('a wait after a limit is never more than an hour, and never less than GitHub said', () => {
+    const now = 0;
+    expect(limitedDelay(1, undefined, now, () => 0)).toBe(60_000);
+    expect(limitedDelay(3, undefined, now, () => 0)).toBe(240_000);
+    expect(limitedDelay(20, undefined, now, () => 1)).toBe(LIMITED_MAX_MS);
+    expect(limitedDelay(1, 15 * 60_000, now, () => 0)).toBe(15 * 60_000);
+    expect(limitedDelay(1, 5 * 60 * 60_000, now, () => 0)).toBe(LIMITED_MAX_MS);
+    expect(limitedDelay(1, undefined, now, () => 0.5)).toBe(63_000);
+  });
+
+  it('two products in one runner: the update waits until neither holds a job, and nothing more is claimed meanwhile', async () => {
+    const order: string[] = [];
+    let releaseShop!: () => void;
+    const shopHeld = new Promise<void>((r) => { releaseShop = r; });
+    const pool = new Pool(2);
+    const stopBlog = new AbortController();
+    let blogClaims = 0;
+    let shopClaims = 0;
+    let installed = false;
+    // shop: one long job, no update offered. blog: Hoʻike offers an update.
+    const shop = serve({
+      ...opts, pool, signal: stopBlog.signal, log: () => undefined,
+      client: { ...quiet, claim: async () => {
+        shopClaims++;
+        if (shopClaims === 1) { order.push('shop claims a job'); return jobOf(100); }
+        order.push(installed ? 'shop claims after install' : 'shop claims');
+        await new Promise((r) => setTimeout(r, 2)); // a long poll, short
+        return { status: 'none' as const };
+      } },
+      execute: async (job, run) => { order.push('shop job'); await shopHeld; await run.emit(finishedEvent(job.jobId)); order.push('shop job over'); },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    const blog = serve({
+      ...opts, pool, signal: stopBlog.signal, log: () => undefined,
+      client: { ...quiet, claim: async () => { blogClaims++; await new Promise((r) => setTimeout(r, 2)); return { status: 'none' as const, update: OFFER }; } },
+      execute: async () => undefined,
+      updates: { auto: () => true, manual: MANUAL, jitterMs: () => 0, install: async (o) => { order.push('install'); installed = true; return { kind: 'installed' as const, source: o.source }; } },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(order).not.toContain('install');
+    const claimsWhileWaiting = shopClaims;
+    await new Promise((r) => setTimeout(r, 30));
+    // While the update waits, shop asks for no more work.
+    expect(shopClaims).toBe(claimsWhileWaiting);
+    releaseShop();
+    expect((await blog).updated).toBe(OFFER.source);
+    stopBlog.abort();
+    await shop;
+    expect(order.indexOf('install')).toBeGreaterThan(order.indexOf('shop job over'));
+    expect(blogClaims).toBe(1);
+  });
+
+  it('an offer this computer skips (an older release from another Hoʻike) is refused before anything waits: no product’s jobs are drained for it', async () => {
+    let t = 0;
+    const lines: string[] = [];
+    const pool = new Pool(2);
+    let installs = 0;
+    let n = 0;
+    let alone = 0;
+    const real = pool.alone.bind(pool);
+    pool.alone = (fn) => { alone++; return real(fn); };
+    const out = await serve({
+      ...opts, pool, signal: new AbortController().signal, log: (l) => lines.push(l), sleep: clockSleep((ms) => { t += ms; }), stopAfterJobs: 6,
+      execute: async (job, run) => { await run.emit(finishedEvent(job.jobId)); },
+      client: { ...quiet, claim: async () => { t += 60_000; return { ...jobOf(++n), update: OFFER }; } },
+      updates: {
+        auto: () => true, manual: MANUAL, jitterMs: () => 0, now: () => t,
+        refuses: (o) => (o.source === OFFER.source ? 'it is release 20261101000000, older than release 20261201000000 that runs here' : undefined),
+        install: async () => { installs++; return { kind: 'failed' as const, why: 'no' }; },
+      },
+    });
+    expect(out.jobs).toBeGreaterThanOrEqual(6);
+    expect(installs).toBe(0);
+    expect(alone).toBe(0);
+    // Said once, and not as a failure: this runner is newer than what that Hoʻike offers.
+    expect(lines.filter((l) => l.includes('older than release'))).toEqual([
+      `Not installing ${OFFER.source}, which a Hoʻike offers: it is release 20261101000000, older than release 20261201000000 that runs here. This runner goes on as it is.`,
+    ]);
+    expect(lines.join('\n')).not.toContain('didn’t install');
+  });
+
+  it('an offer whose release number is older than this one is refused from that number, before `alone`: no job drained, nothing downloaded', async () => {
+    let t = 0;
+    const pool = new Pool(2);
+    let installs = 0;
+    let alone = 0;
+    let n = 0;
+    const real = pool.alone.bind(pool);
+    pool.alone = (fn) => { alone++; return real(fn); };
+    const older = { ...OFFER, release: 20261101000000 };
+    const out = await serve({
+      ...opts, pool, signal: new AbortController().signal, log: () => undefined, sleep: clockSleep((ms) => { t += ms; }), stopAfterJobs: 4,
+      execute: async (job, run) => { await run.emit(finishedEvent(job.jobId)); },
+      client: { ...quiet, claim: async () => { t += 60_000; return { ...jobOf(++n), update: older }; } },
+      updates: {
+        auto: () => true, manual: MANUAL, jitterMs: () => 0, now: () => t,
+        refuses: (o) => refusedOffer(o, { floor: () => 20261201000000 }),
+        install: async () => { installs++; return { kind: 'failed' as const, why: 'no' }; },
+      },
+    });
+    expect(out.jobs).toBeGreaterThanOrEqual(4);
+    expect(installs).toBe(0);
+    expect(alone).toBe(0);
+  });
+
+  it('says in its claims why an update waits: GitHub limiting it, another update under way, and nothing once it is past', async () => {
+    let t = 0;
+    const said: Array<string | undefined> = [];
+    let tries = 0;
+    let n = 0;
+    await serve({
+      ...opts, signal: new AbortController().signal, sleep: clockSleep((ms) => { t += ms; }), stopAfterJobs: 8, release: 20261201000000,
+      execute: async (job, run) => { await run.emit(finishedEvent(job.jobId)); },
+      client: { ...quiet, claim: async (req) => { said.push(req.runner.updateWait); expect(req.runner.release).toBe(20261201000000); t += 60_000; return { ...jobOf(++n), ...(n < 6 ? { update: OFFER } : {}) }; } },
+      updates: {
+        auto: () => true, manual: MANUAL, jitterMs: () => 0, now: () => t,
+        install: async () => { tries++; return tries === 1 ? { kind: 'limited' as const, why: 'GitHub is limiting how often this computer may ask it' } : { kind: 'busy' as const, why: 'another update' }; },
+      },
+    });
+    expect(said[0]).toBeUndefined();
+    expect(said).toContain('limited');
+    expect(said).toContain('busy');
+    // Not offered any more (the Hoʻike moved on): nothing to wait for.
+    expect(said.at(-1)).toBeUndefined();
+  });
+
+  it('while an update waits for a job to finish, tells Hoʻike so, without asking for work', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    const told: Array<{ updateWait?: string | undefined }> = [];
+    let claims = 0;
+    const done = serve({
+      ...opts, signal: new AbortController().signal,
+      client: {
+        ...quiet,
+        claim: async () => { claims++; return { ...jobOf(claims), update: OFFER }; },
+        release: async (runner) => { told.push(runner); return {}; },
+      },
+      execute: async (job, run) => { await held; await run.emit(finishedEvent(job.jobId)); },
+      updates: { auto: () => true, manual: MANUAL, jitterMs: () => 0, install: async (o) => ({ kind: 'installed' as const, source: o.source }) },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(told).toEqual([expect.objectContaining({ source: 'a'.repeat(40), updateWait: 'job' })]);
+    release();
+    expect((await done).updated).toBe(OFFER.source);
+    expect(claims).toBe(1);
+  });
+
+  it('drained: asks for no more work, lets the job it holds finish, and ends', async () => {
+    const drain = new AbortController();
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let claims = 0;
+    let aborted = false;
+    const finished: string[] = [];
+    const done = serve({
+      ...opts, signal: new AbortController().signal, drain: drain.signal,
+      client: {
+        heartbeat: quiet.heartbeat,
+        events: async (_l, events) => { for (const e of events) if (e.type === 'finished') finished.push(e.status); return { accepted: 1, repeated: 0, state: 'active' as const }; },
+        claim: async (_req, signal) => {
+          claims++;
+          if (claims === 1) return jobOf(1);
+          // A long poll, cut short by the drain.
+          await new Promise((r) => { signal?.addEventListener('abort', r, { once: true }); });
+          throw new Error('aborted');
+        },
+      },
+      execute: async (job, run) => { run.signal.addEventListener('abort', () => { aborted = true; }); await held; await run.emit(finishedEvent(job.jobId)); },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    drain.abort();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(finished).toEqual([]);
+    release();
+    expect((await done).jobs).toBe(1);
+    expect(finished).toEqual(['passed']);
+    expect(aborted).toBe(false);
+  });
+
+  it('two products sharing one place: each gets its turn, and no more than one job is held at once', async () => {
+    const pool = new Pool(1);
+    const stop = new AbortController();
+    let holding = 0;
+    let most = 0;
+    const got: string[] = [];
+    const loop = (name: string) => serve({
+      ...opts, pool, signal: stop.signal, stopAfterJobs: 3, claimWaitMs: 1,
+      client: { ...quiet, claim: async () => jobOf(got.length + (name === 'a' ? 1000 : 2000)) },
+      execute: async (job, run) => {
+        holding++; most = Math.max(most, holding); got.push(name);
+        await new Promise((r) => setTimeout(r, 2));
+        await run.emit(finishedEvent(job.jobId));
+        holding--;
+      },
+    });
+    const [a, b] = await Promise.all([loop('a'), loop('b')]);
+    expect(a.jobs + b.jobs).toBe(6);
+    expect(most).toBe(1);
+    // Taken in turn, never one product three times running.
+    expect(got.join('')).not.toMatch(/aaa|bbb/);
+  });
+
+  it('a runner that can’t update itself (the container’s serve) says an update is available, and goes on', async () => {
+    const lines: string[] = [];
+    let n = 0;
+    await serve({
+      ...opts, signal: new AbortController().signal, stopAfterJobs: 1, log: (l) => lines.push(l),
+      client: { ...quiet, claim: async (req) => { expect(req.runner).toEqual({ version: '1.0.0', source: 'a'.repeat(40), autoUpdate: false }); return { ...jobOf(++n), update: OFFER }; } },
+      execute: async (job, run) => { await run.emit(finishedEvent(job.jobId)); },
+    });
+    expect(lines.some((l) => l.startsWith('Update available'))).toBe(true);
+  });
+
+  it('a runner with no stamped source says nothing about it', async () => {
+    let runner: unknown;
+    const { source: _none, ...unstamped } = opts;
+    await serve({
+      ...unstamped, signal: new AbortController().signal, stopAfterJobs: 1,
+      client: { ...quiet, claim: async (req) => { runner = req.runner; return jobOf(1); } },
+      execute: async (job, run) => { await run.emit(finishedEvent(job.jobId)); },
+    });
+    expect(runner).toEqual({ version: '1.0.0' });
   });
 });
 

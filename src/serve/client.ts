@@ -1,6 +1,6 @@
 import {
-  CONTRACT_VERSION, claimResponseSchema, eventsResponseSchema, heartbeatResponseSchema, sessionResponseSchema, signInNamesResponseSchema, uploadResponseSchema,
-  type ClaimRequest, type ClaimResponse, type EventsResponse, type HeartbeatResponse, type JobEvent, type SessionAnswer, type SessionResponse, type SignInNeed,
+  CONTRACT_VERSION, claimResponseSchema, eventsResponseSchema, heartbeatResponseSchema, releaseResponseSchema, sessionResponseSchema, signInNamesResponseSchema, uploadResponseSchema,
+  type ClaimRequest, type ClaimResponse, type EventsResponse, type HeartbeatResponse, type JobEvent, type ReleaseResponse, type RunnerInfo, type SessionAnswer, type SessionResponse, type SignInNeed,
 } from '../contract/index.js';
 import type { PictureSink } from '../picture/keeper.js';
 import { sendThroughProxy } from './proxy-put.js';
@@ -31,7 +31,7 @@ export type FetchFn = typeof fetch;
 
 export class RunnerClient {
   private readonly fetch: FetchFn;
-  constructor(private readonly opts: { baseUrl: string; key: string; fetch?: FetchFn; /** This runner reaches nothing but Hoʻike except through an egress proxy. */ behindProxy?: boolean; /** The proxy's address: with it, storage uploads go out through it (CONNECT). */ egressProxy?: string }) { this.fetch = opts.fetch ?? fetch; }
+  constructor(private readonly opts: { baseUrl: string; key: string; fetch?: FetchFn; /** This runner reaches nothing but Hoʻike except through an egress proxy. */ behindProxy?: boolean; /** The proxy's address: with it, storage uploads go out through it (CONNECT). */ egressProxy?: string; now?: () => number }) { this.fetch = opts.fetch ?? fetch; }
 
   private async post(path: string, body: unknown, signal?: AbortSignal): Promise<{ status: number; json: unknown }> {
     let res: Response;
@@ -52,14 +52,44 @@ export class RunnerClient {
     return { status: res.status, json };
   }
 
+  /**
+   * Until when this runner says nothing of `release` and `updateWait`: a Hoʻike refused a message for naming one of them, so it is from before them. After an hour they are tried
+   * again, in case it was updated meanwhile.
+   */
+  private plainUntil = 0;
+
+  /** Posts a message that says what this runner is: to a Hoʻike from before `release` and `updateWait`, without them. */
+  private async postInfo(path: string, body: { runner: RunnerInfo } & Record<string, unknown>, signal?: AbortSignal): Promise<{ status: number; json: unknown }> {
+    const { release: _r, updateWait: _w, ...plain } = body.runner;
+    const extra = body.runner.release !== undefined || body.runner.updateWait !== undefined;
+    const plainNow = (this.opts.now ?? Date.now)() < this.plainUntil;
+    if (plainNow || !extra) return this.post(path, { contract: CONTRACT_VERSION, ...body, runner: plainNow ? plain : body.runner }, signal);
+    const first = await this.post(path, { contract: CONTRACT_VERSION, ...body }, signal);
+    // Only a refusal of those very fields says the Hoʻike is from before them: any other is answered as it is.
+    if (first.status !== 400 || codeOf(first.json) !== 'invalid_request' || !namesInfoFields(first.json)) return first;
+    this.plainUntil = (this.opts.now ?? Date.now)() + 60 * 60_000;
+    return this.post(path, { contract: CONTRACT_VERSION, ...body, runner: plain }, signal);
+  }
+
   async claim(req: Omit<ClaimRequest, 'contract'>, signal?: AbortSignal): Promise<ClaimResponse> {
-    const { status, json } = await this.post('claim', { contract: CONTRACT_VERSION, ...req }, signal);
+    const { status, json } = await this.postInfo('claim', req, signal);
     if (status === 401 || status === 403) throw new KeyRefused(status);
     if (status >= 500) throw new Unavailable(`status ${String(status)}`);
     if (status !== 200) throw new RequestRefused(status, codeOf(json));
     const parsed = claimResponseSchema.safeParse(json);
     // A job that does not parse is one this runner cannot do: say so rather than hang on it.
     if (!parsed.success) throw new RequestRefused(status, 'claim_answer_unreadable');
+    return parsed.data;
+  }
+
+  /** Which runner release Hoʻike has now, when it differs from this one's `source`. A Hoʻike from before it answers 404: then none is offered. */
+  async release(runner: RunnerInfo, signal?: AbortSignal): Promise<ReleaseResponse> {
+    const { status, json } = await this.postInfo('release', { runner }, signal);
+    if (status === 401 || status === 403) throw new KeyRefused(status);
+    if (status === 404) return {};
+    if (status >= 500) throw new Unavailable(`status ${String(status)}`);
+    const parsed = releaseResponseSchema.safeParse(json);
+    if (status !== 200 || !parsed.success) throw new RequestRefused(status, codeOf(json));
     return parsed.data;
   }
 
@@ -141,6 +171,12 @@ export class RunnerClient {
     if (status !== 200 || !parsed.success) throw new RequestRefused(status, codeOf(json));
     return parsed.data;
   }
+}
+
+/** Whether a refusal's message names `release` or `updateWait`: what a Hoʻike from before them says of a message that has them. */
+function namesInfoFields(json: unknown): boolean {
+  const m = (json as { message?: unknown } | undefined)?.message;
+  return typeof m === 'string' && /\b(release|updateWait)\b/.test(m);
 }
 
 function codeOf(json: unknown): string {

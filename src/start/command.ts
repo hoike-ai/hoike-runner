@@ -3,7 +3,13 @@
 /** The one agent-browser this runner is verified against (the snapshot parser reads its output). */
 export const AGENT_BROWSER_VERSION = '0.27.0';
 // Pinned to one reviewed commit of the public runner: a later push there can't reach customers until this changes.
-export const RUNNER_PACKAGE = 'https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/f6625d9357da497121207c5eacc9b7f4c2ff242c';
+export const RUNNER_PACKAGE = 'https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/f0577c4fa9d79660820d810caecab3f5a23fc4ab';
+// The source commit that release was exported from (its package.json says so, in `hoikeRunner.source`). Changed with RUNNER_PACKAGE, always together: a runner whose own source
+// differs is offered RUNNER_PACKAGE, and refuses it unless what it installs says this.
+export const RUNNER_SOURCE = '00a4de6eb372bbc84dd6c188125508c74d5b8966';
+// The release number that release was stamped with (`hoikeRunner.release`), changed with the two above. 0: exported before releases were numbered. A runner numbered higher is
+// newer than this Hoʻike knows, and is offered nothing.
+export const RUNNER_RELEASE = 0;
 
 export interface StartCommandInput {
   /** The runner key (`hoike_rnk_…`). */
@@ -63,4 +69,13 @@ export function runnerSetupCommand({ hoikeUrl, product }: SetupCommandInput): st
     `  --hoike ${quoted(address(hoikeUrl, 'Hoʻike address'))} \\`,
     `  --product ${quoted(product)}`,
   ].join('\n');
+}
+
+/**
+ * The one line that updates a runner setup installed: it fetches Hoʻike's current release, installs it and starts the runner again. For a runner that knows the command (one that
+ * reports its source); an older one is updated by running the setup command again.
+ */
+export function runnerUpdateCommand({ product }: { product: string }): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(product)) throw new Error('That is not a product key.');
+  return `hoike-runner update --product ${quoted(product)}`;
 }

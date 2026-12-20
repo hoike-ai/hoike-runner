@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { claudeCode } from './claude.js';
-import type { Runners } from './process.js';
+import { allProducts } from './files.js';
+import type { Runner } from './process.js';
 import { launchdServices, systemdServices, type Exec } from './service.js';
 import { runUninstall, type UninstallDeps } from './uninstall.js';
+import { writeJobs } from '../start/requests.js';
 
 // Everything here is in a temporary HOME. `launchctl` and `systemctl` are fake calls; `security` and `claude` are stand-in scripts first on PATH.
 
@@ -83,7 +85,7 @@ function world(over: Partial<UninstallDeps> = {}, opts: { offline?: boolean; pla
   };
   const managerDeps = { home, env: {}, exec, sleep: async () => undefined };
   const env = { HOME: home, PATH: `${bin}:/bin` };
-  const detached: Runners = { running: () => undefined, start: async () => ({ ok: false, said: '' }), stop: async () => false };
+  const runner = oneRunner();
   const deps: UninstallDeps = {
     argv: ['--yes'], env, cwd: project, home, say: (l) => lines.push(l), interactive: false, confirm: async () => undefined,
     fetch: (async (url: URL | string, init?: RequestInit) => {
@@ -93,11 +95,104 @@ function world(over: Partial<UninstallDeps> = {}, opts: { offline?: boolean; pla
       return Response.json({ revoked: true });
     }) as typeof fetch,
     services: opts.platform === 'linux' ? systemdServices(managerDeps) : launchdServices({ ...managerDeps, uid: 501 }),
-    detached, claude: claudeCode(env, home),
+    runner: runner.runner, claude: claudeCode(env, home),
     ...over,
   };
-  return { deps, lines, revoked, commands, out: () => lines.join('\n') };
+  return { deps, lines, revoked, commands, runner, out: () => lines.join('\n') };
 }
+
+/** The one runner: what it served at each start. */
+function oneRunner() {
+  let pid: number | undefined = 1234;
+  const starts: string[][] = [];
+  const runner: Runner = {
+    logFile: join(config, 'logs', 'runner.log'),
+    running: () => pid,
+    start: async () => { starts.push(allProducts(config).filter((p) => p.record.app !== undefined).map((p) => p.record.product)); pid = 1235; return { ok: true, pid }; },
+    stop: async () => { const had = pid !== undefined; pid = undefined; return had; },
+  };
+  return { runner, starts, running: () => pid };
+}
+
+describe('hoike-runner uninstall --product', () => {
+  const blog = 'localhost_8080--blog';
+  const BLOG_KEY = `hoike_rnk_${'blog'}Key0123456789`; // made up
+
+  /** A computer with one runner serving two products. */
+  function two(): void {
+    put(join(config, 'keys', `${NAME}.key`), `${KEY}\n`);
+    put(join(config, 'keys', `${blog}.key`), `${BLOG_KEY}\n`);
+    put(join(config, 'runner.json'), JSON.stringify({ products: [
+      { place: NAME, record: { hoike: HOIKE, product: 'shop', productName: 'Shop', app: 'http://localhost:3000', folder: project } },
+      { place: blog, record: { hoike: 'http://localhost:8080', product: 'blog', productName: 'Blog', app: 'http://localhost:4000', folder: project } },
+    ] }));
+    put(join(config, 'secrets.json'), JSON.stringify({ other: 'a-made-up-value' }));
+  }
+
+  it('takes that product out, revokes and deletes its key alone, and starts the runner again for the other', async () => {
+    two();
+    const w = world({ argv: ['--product', 'blog', '--yes'], fetch: (async (url: URL | string, init?: RequestInit) => {
+      expect(String(url)).toBe('http://localhost:8080/device/revoke');
+      w.revoked.push(new Headers(init?.headers).get('authorization')!.replace('Bearer ', ''));
+      return Response.json({ revoked: true });
+    }) as typeof fetch });
+    expect(await runUninstall(w.deps)).toBe(0);
+    expect(w.revoked).toEqual([BLOG_KEY]);
+    expect(existsSync(join(config, 'keys', `${blog}.key`))).toBe(false);
+    expect(readFileSync(join(config, 'keys', `${NAME}.key`), 'utf8').trim()).toBe(KEY);
+    expect(allProducts(config).map((p) => p.record.product)).toEqual(['shop']);
+    expect(w.runner.starts).toEqual([['shop']]);
+    expect(existsSync(join(config, 'secrets.json'))).toBe(true);
+    expect(w.out()).toContain('The runner goes on for Shop.');
+    expect(w.out()).not.toContain('hoike_rnk_');
+  });
+
+  it('a runner that takes requests is asked to serve the other alone, and the key is revoked once the job it holds for that product is over', async () => {
+    two();
+    const order: string[] = [];
+    const w = world({ argv: ['--product', 'blog', '--yes'], fetch: (async () => { order.push('revoke'); return Response.json({ revoked: true }); }) as typeof fetch });
+    w.deps.runner!.reload = async () => { order.push('reload'); return true; };
+    // The runner says it holds a blog job, which is over after two looks.
+    writeJobs(config, [{ product: 'blog', jobId: 'j1', kind: 'journey', since: '2026-12-20T10:00:00Z' }, { product: 'shop', jobId: 'j2', kind: 'journey', since: '2026-12-20T10:00:00Z' }]);
+    let looks = 0;
+    w.deps.sleep = async () => { order.push('wait'); if (++looks === 2) writeJobs(config, [{ product: 'shop', jobId: 'j2', kind: 'journey', since: '2026-12-20T10:00:00Z' }]); };
+    expect(await runUninstall(w.deps)).toBe(0);
+    expect(order).toEqual(['reload', 'wait', 'wait', 'revoke']);
+    expect(w.runner.starts).toEqual([]);
+    expect(w.out()).toContain('Waiting for the job the runner is running for blog to finish');
+  });
+
+  it('“goes on for” names only products it still serves, not one stopped with --product', async () => {
+    two();
+    const runnerJson = join(config, 'runner.json');
+    const j = JSON.parse(readFileSync(runnerJson, 'utf8')) as { products: Array<{ record: { paused?: boolean; product: string } }> };
+    j.products.find((p) => p.record.product === 'shop')!.record.paused = true;
+    put(runnerJson, JSON.stringify(j));
+    const w = world({ argv: ['--product', 'blog', '--yes'], fetch: (async () => Response.json({ revoked: true })) as typeof fetch });
+    expect(await runUninstall(w.deps)).toBe(0);
+    expect(w.out()).not.toContain('goes on for Shop');
+    expect(w.out()).toContain('Stopped the runner and took its service away');
+  });
+
+  it('for the last product, stops the runner and takes its service away', async () => {
+    two();
+    const first = world({ argv: ['--product', 'blog', '--yes'], fetch: (async () => Response.json({ revoked: true })) as typeof fetch });
+    await runUninstall(first.deps);
+    const w = world({ argv: ['--product', 'shop', '--yes'] });
+    expect(await runUninstall(w.deps)).toBe(0);
+    expect(w.runner.running()).toBeUndefined();
+    expect(allProducts(config)).toEqual([]);
+    expect(w.out()).toContain('Stopped the runner and took its service away');
+  });
+
+  it('for a product this computer isn’t set up for, removes nothing', async () => {
+    two();
+    const w = world({ argv: ['--product', 'nope', '--yes'] });
+    expect(await runUninstall(w.deps)).toBe(0);
+    expect(w.out()).toBe('This computer isn’t set up for nope. Nothing was removed.');
+    expect(allProducts(config)).toHaveLength(2);
+  });
+});
 
 describe('hoike-runner uninstall', () => {
   it('removes the service, key, files and secure-store items, leaves Claude Code and the project alone, and says how to set up elsewhere', async () => {
@@ -162,7 +257,8 @@ describe('hoike-runner uninstall', () => {
     put(unit(), '[Service]\n');
     const w = world({}, { platform: 'linux' });
     expect(await runUninstall(w.deps)).toBe(0);
-    expect(w.commands).toContain(`systemctl --user disable --now hoike-runner-${NAME}.service`);
+    expect(w.commands).toContain(`systemctl --user disable hoike-runner-${NAME}.service`);
+    expect(w.commands).toContain(`systemctl --user stop hoike-runner-${NAME}.service`);
     expect(existsSync(unit())).toBe(false);
   });
 
