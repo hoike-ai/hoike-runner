@@ -1,7 +1,7 @@
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { withLockSync } from '../update/lock.js';
+import { LockBusy, waitForLock, withLockSync } from '../update/lock.js';
 
 // What `hoike-runner setup` keeps on this computer, in the user's config folder (never in the project). One runner serves every product set up here, each with its own key:
 //
@@ -186,6 +186,17 @@ export function oldProducts(dir: string): Array<{ place: Place; record: ProductR
 export function foldOldProducts(dir: string): string[] {
   if (oldProducts(dir).length === 0) return [];
   return withLockSync(dir, () => foldLocked(dir));
+}
+
+/**
+ * The same, for the runner as it starts: the lock is waited for, at most `ms`, without stopping anything else (a SIGTERM aborts `signal`, and it gives up). Throws `LockBusy`
+ * when it stays held.
+ */
+export async function foldOldProductsWaiting(dir: string, ms: number, sleep: (ms: number) => Promise<void>, signal?: AbortSignal): Promise<string[]> {
+  if (oldProducts(dir).length === 0) return [];
+  const lock = await waitForLock(dir, ms, sleep, {}, signal);
+  if (!lock.ok) throw new LockBusy(lock.holder);
+  try { return foldLocked(dir); } finally { lock.release(); }
 }
 
 function foldLocked(dir: string): string[] {

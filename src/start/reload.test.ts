@@ -216,6 +216,16 @@ describe('a restart someone asked for (a new copy installed)', () => {
     expect(w.restarts).toEqual(['switch', 'switch']);
   });
 
+  it('a copy the start couldn’t put in place is tried again while it serves, with the same retries, and nobody has to ask', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const w = world([shop]);
+    w.restartFailsOnce();
+    const done = startRunner({ ...w.deps, restartAtStart: true });
+    expect(await done).toBe(UPDATED);
+    expect(w.restarts).toEqual(['switch', 'switch']);
+    expect(w.said.some((l) => l.startsWith('It tries again to start as the new copy in'))).toBe(true);
+  });
+
   it('a restart asked when no new copy is waiting (the start put it in place already) is done without one', async () => {
     const shop = product('shop', 'prd_shop', 3000);
     const w = world([shop]);
@@ -242,6 +252,31 @@ describe('requests made while the runner starts', () => {
     expect(await done).toBe(UPDATED);
     expect(w.restarts).toEqual(['switch']);
     expect(w.said.some((l) => l.startsWith('[blog] Serving it now'))).toBe(true);
+  });
+
+  it('a reload is said done only once it served the config, and failed, with why, when it couldn’t read it', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const w = world([shop]);
+    const answers: string[] = [];
+    let readable = false;
+    let asks = 2;
+    const done = startRunner({
+      ...w.deps,
+      reread: () => { if (!readable) throw new Error('unreadable'); return [shop]; },
+      requests: {
+        everyMs: 5,
+        take: () => {
+          if (asks === 0) return { reload: false, restart: false };
+          asks--;
+          return { reload: true, restart: false, done: (what) => { answers.push(`done ${what}`); readable = true; }, failed: (what, why) => { answers.push(`failed ${what}: ${why}`); readable = true; } };
+        },
+      },
+    });
+    await until(() => answers.length === 2);
+    w.abort.abort();
+    expect(await done).toBe(0);
+    expect(answers[0]).toMatch(/^failed reload: .+/);
+    expect(answers[1]).toBe('done reload');
   });
 
   it('a reload asked while it starts serves the product setup just added', async () => {

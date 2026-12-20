@@ -161,7 +161,7 @@ async function uninstallProduct(deps: UninstallDeps, product: string, yes: boole
       if (await runner.stop()) say('Stopped the runner and took its service away: it served no other product.');
     } else {
       // The runner serves the others without it, and the job it holds for it finishes, with its key, before the key is revoked.
-      const done = await reloadRunner(runner);
+      const done = await reloadRunner(runner, say);
       if (done.ok && done.asked) await jobsOver(deps, dir, product);
       say(done.ok ? `The runner goes on for ${left.map((p) => plain(p.record.productName)).join(', ')}.` : `The runner didn’t start again for the others. It said: ${done.said}`);
       ok = done.ok && ok;

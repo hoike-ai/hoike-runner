@@ -39,6 +39,19 @@ describe('asking the runner', () => {
     expect(answer).toBe(false);
   });
 
+  it('a request the runner took and says it couldn’t do is false at once, with its reason', async () => {
+    let looks = 0;
+    const why: string[] = [];
+    const answer = await askRunner(dir, 'reload', {
+      sleep: async () => { if (++looks === 1) take(dir).failed?.('reload', 'it couldn’t read its config'); },
+      failed: (reason) => { why.push(reason); },
+    });
+    expect(answer).toBe(false);
+    expect(looks).toBe(1);
+    expect(why).toEqual(['it couldn’t read its config']);
+    expect(readdirSync(join(dir, 'run'))).toEqual([]);
+  });
+
   it('two requests of a kind are both taken, and both told', () => {
     const a = ask(dir, 'reload');
     const b = ask(dir, 'reload');

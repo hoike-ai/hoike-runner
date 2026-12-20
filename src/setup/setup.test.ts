@@ -61,7 +61,7 @@ function hoike(opts: { keys?: string[]; app?: string | null; name?: string; hold
  * The one runner. Each start reads the config as the runner would: `starts` has what each start served, and `started` every product of every start. `pids` is empty while it
  * is stopped.
  */
-function fakeRunners(opts: { takesRequests?: boolean } = {}) {
+function fakeRunners(opts: { takesRequests?: boolean; reloadFails?: string } = {}) {
   const pids = new Map<string, number>();
   const started: Array<{ name: string; app: string; key: string }> = [];
   const starts: Array<Array<{ name: string; app: string; key: string }>> = [];
@@ -83,7 +83,12 @@ function fakeRunners(opts: { takesRequests?: boolean } = {}) {
       return { ok: true, pid: next };
     },
     stop: async () => pids.delete('runner'),
-    reload: async () => { if (!takes || !pids.has('runner')) return false; reloads.push(served()); return true; },
+    reload: async (failed) => {
+      if (!takes || !pids.has('runner')) return false;
+      if (opts.reloadFails !== undefined) { failed?.(opts.reloadFails); return false; }
+      reloads.push(served());
+      return true;
+    },
     restartWhenIdle: async () => { if (!takes || !pids.has('runner')) return false; restarts++; return true; },
   };
   return { runners, started, starts, pids, reloads, restarts: () => restarts };
@@ -448,6 +453,19 @@ describe('a second product, on the same runner', () => {
     expect(r.starts).toHaveLength(2);
     expect(r.starts[1]).toHaveLength(2);
     expect(second.said.join('\n')).toContain('serving Shop as before');
+  });
+
+  it('a runner that took the request and couldn’t serve the new config is started again, and setup says why', async () => {
+    const h = hoike();
+    const r = fakeRunners({ reloadFails: 'it couldn’t read its config again' });
+    const c = fakeClaude();
+    expect(await runSetup(deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude }).d)).toBe(0);
+    const second = deps({ fetch: h.fetchFn, runners: r.runners, claude: c.claude, argv: ['--hoike', LOCAL, '--product', 'blog', '--no-launch'], cwd: join(home, 'blog') });
+    expect(await runSetup(second.d)).toBe(0);
+    expect(r.starts).toHaveLength(2);
+    expect(r.starts[1]).toHaveLength(2);
+    expect(second.said.join('\n')).toContain('The runner couldn’t serve what its config says now (it couldn’t read its config again): it starts again instead.');
+    expect(second.said.join('\n')).not.toContain('serves BLOG now');
   });
 
   it('status lists every product with its Hoʻike, app and last claim; stop --product stops serving that one alone; setup for it serves it again', async () => {

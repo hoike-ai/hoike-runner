@@ -227,7 +227,7 @@ async function setup(deps: SetupDeps): Promise<number> {
       // products' jobs go on. A runner from before it could be asked is started again instead.
       let asked = false;
       if (started === undefined && pid !== undefined && !(replaced && runner.canReplace?.() !== false) && runner.current?.() !== false) {
-        asked = (!changed || (await runner.reload?.()) === true) && (!staged || (await runner.restartWhenIdle?.()) === true);
+        asked = (!changed || (await runner.reload?.(reloadFailed(say))) === true) &&(!staged || (await runner.restartWhenIdle?.()) === true);
       }
       if (asked) {
         say(changed
@@ -341,19 +341,24 @@ export async function runStop(deps: StopDeps): Promise<number> {
     deps.say(`Stopped the runner: ${names} was all it served. To serve it again, run setup for it again.`);
     return 0;
   }
-  const done = await reloadRunner(deps.runner);
+  const done = await reloadRunner(deps.runner, deps.say);
   if (!done.ok) { deps.say(`Stopped serving ${names}, but the runner didn’t start again for the others. It said: ${done.said}`); return 1; }
   deps.say(`Stopped serving ${names}${done.asked ? ' once the job it holds for it, if any, is over' : ''}. The runner goes on for ${left.map((p) => p.record.productName).join(', ')}. To serve ${names} again, run setup for it again.`);
   return 0;
 }
 
+/** What a command says when the runner took its reload and couldn't do it: it is started again instead. */
+const reloadFailed = (say: ((line: string) => void) | undefined) => (why: string): void => {
+  say?.(`The runner couldn’t serve what its config says now (${why}): it starts again instead.`);
+};
+
 /**
  * The runner serves what its config says now: a runner that is going is asked to (its jobs go on); one from before it could be asked is started again. Nothing when none is
  * running. `asked`: the runner took the request.
  */
-export async function reloadRunner(runner: Runner): Promise<{ ok: true; asked: boolean } | { ok: false; said: string }> {
+export async function reloadRunner(runner: Runner, say?: (line: string) => void): Promise<{ ok: true; asked: boolean } | { ok: false; said: string }> {
   if (runner.running() === undefined) return { ok: true, asked: false };
-  if ((await runner.reload?.()) === true) return { ok: true, asked: true };
+  if ((await runner.reload?.(reloadFailed(say))) === true) return { ok: true, asked: true };
   const started = await runner.start();
   return started.ok ? { ok: true, asked: false } : { ok: false, said: started.said === '' ? '(nothing)' : started.said };
 }

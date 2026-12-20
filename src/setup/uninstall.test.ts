@@ -162,6 +162,19 @@ describe('hoike-runner uninstall --product', () => {
     expect(w.out()).toContain('Waiting for the job the runner is running for blog to finish');
   });
 
+  it('a reload the runner couldn’t do: it is started again instead, says why, and no job is waited for before the key is revoked', async () => {
+    two();
+    const order: string[] = [];
+    const w = world({ argv: ['--product', 'blog', '--yes'], fetch: (async () => { order.push('revoke'); return Response.json({ revoked: true }); }) as typeof fetch });
+    w.deps.runner!.reload = async (failed) => { order.push('reload'); failed?.('it couldn’t read its config again'); return false; };
+    writeJobs(config, [{ product: 'blog', jobId: 'j1', kind: 'journey', since: '2026-12-20T10:00:00Z' }]);
+    w.deps.sleep = async () => { order.push('wait'); };
+    expect(await runUninstall(w.deps)).toBe(0);
+    expect(order).toEqual(['reload', 'revoke']);
+    expect(w.runner.starts).toHaveLength(1);
+    expect(w.out()).toContain('The runner couldn’t serve what its config says now (it couldn’t read its config again): it starts again instead.');
+  });
+
   it('“goes on for” names only products it still serves, not one stopped with --product', async () => {
     two();
     const runnerJson = join(config, 'runner.json');

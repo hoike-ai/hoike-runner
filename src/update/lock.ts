@@ -38,14 +38,14 @@ export const bootedAt = (): number => Date.now() - uptime() * 1000;
 let thisBoot: string | undefined;
 /**
  * Which boot of the computer this is: the id the system gives each boot where it gives one (macOS, Linux), or else `t` and the time it started. Read once: it doesn't change
- * while a process runs.
+ * while a process runs. Read by full path, never through PATH: a service and a person's terminal often have different ones, and must read the same boot.
  */
 export function bootOf(): string {
   if (thisBoot !== undefined) return thisBoot;
   let id: string | undefined;
   try {
     if (process.platform === 'linux') id = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-    else if (process.platform === 'darwin') id = execFileSync('sysctl', ['-n', 'kern.bootsessionuuid'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000 }).trim();
+    else if (process.platform === 'darwin') id = execFileSync('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000 }).trim();
   } catch {
     id = undefined;
   }
@@ -56,8 +56,12 @@ export function bootOf(): string {
 /** Two times a computer started, read a moment apart, differ by less than this; two boots, by more. */
 const SAME_BOOT_MS = 120_000;
 
-const sameBoot = (a: string, b: string): boolean => {
-  if (a.startsWith('t') && b.startsWith('t')) return Math.abs(Number(a.slice(1)) - Number(b.slice(1))) <= SAME_BOOT_MS;
+const isTime = (boot: string): boolean => /^t\d+$/.test(boot);
+
+/** Whether two boots read the same way are the same one; undefined when one is an id and the other a start time, which says nothing either way. */
+const sameBoot = (a: string, b: string): boolean | undefined => {
+  if (isTime(a) && isTime(b)) return Math.abs(Number(a.slice(1)) - Number(b.slice(1))) <= SAME_BOOT_MS;
+  if (isTime(a) !== isTime(b)) return undefined;
   return a === b;
 };
 
@@ -112,9 +116,13 @@ function removeLeftOver(file: string, token: string, stillLeft: (aside: string) 
 /** The locks this process holds, by file: taken again by the same process id, they are counted, and the file goes when the count is back to none. */
 const held = new Map<string, { pid: number; token: string; count: number }>();
 
-/** Whether a holder is still holding: its process is going, in this boot of the computer. */
+/**
+ * Whether a holder is still holding: its process is going, in this boot of the computer. Without a boot read the same way on both sides (an older runner's lock, or one side
+ * couldn't read the id), it is from before this boot only if it was made before the computer started; when that can't be told either, a going process holds it.
+ */
 function holderGoing(h: Holder, who: Required<Pick<Who, 'alive' | 'boot' | 'bootedAt'>>): boolean {
-  const before = h.boot !== undefined ? !sameBoot(h.boot, who.boot()) : h.at < who.bootedAt() - SAME_BOOT_MS;
+  const same = h.boot !== undefined ? sameBoot(h.boot, who.boot()) : undefined;
+  const before = same !== undefined ? !same : h.at < who.bootedAt() - SAME_BOOT_MS;
   return !before && who.alive(h.pid);
 }
 

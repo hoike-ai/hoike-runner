@@ -27,16 +27,16 @@ export interface Runner {
   canReplace?(): boolean;
   /**
    * Asks the runner that is going to serve what its config says now, without stopping it: every other product's jobs go on (`start/requests.ts`). False when none is going, or
-   * it didn't take the request (a runner from before it could be asked): then it is started again instead.
+   * it didn't take the request (a runner from before it could be asked), or took it and couldn't do it (`failed` hears why): then it is started again instead.
    */
-  reload?(): Promise<boolean>;
+  reload?(failed?: (why: string) => void): Promise<boolean>;
   /** Asks the runner that is going to start again as the copy installed, once no product holds a job. False as for `reload`. */
   restartWhenIdle?(): Promise<boolean>;
 }
 
 /** `reload` and `restartWhenIdle` for the runner whose config folder is `dir`. */
 export function askingRunner(dir: string, running: () => number | undefined, sleep: (ms: number) => Promise<void>): Pick<Runner, 'reload' | 'restartWhenIdle'> {
-  const asking = (what: Ask) => async (): Promise<boolean> => running() !== undefined && askRunner(dir, what, { sleep });
+  const asking = (what: Ask) => async (failed?: (why: string) => void): Promise<boolean> => running() !== undefined && askRunner(dir, what, { sleep, ...(failed !== undefined ? { failed } : {}) });
   return { reload: asking('reload'), restartWhenIdle: asking('restart') };
 }
 

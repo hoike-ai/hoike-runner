@@ -214,6 +214,27 @@ describe('the computer’s update lock', () => {
     expect(takeLock(dir, { pid: 222, alive: () => true, bootedAt: () => booted })).toEqual({ ok: false, holder: 111 });
   });
 
+  it('a lock whose boot is read another way (an id on one side, a start time on the other) is judged by when it was made, never as another boot by itself', () => {
+    const booted = Date.now() - 60 * 60_000;
+    const id = 'A1B2C3D4-0000-1111-2222-333344445555';
+    const timeBoot = `t${String(booted)}`;
+    // Made in this boot by a live process, the boot read as an id; asked by a process that reads it as a time: held. And the other way round.
+    writeFileSync(join(dir, 'update.lock'), `${JSON.stringify({ pid: 111, at: booted + 60_000, token: 'id', boot: id })}\n`);
+    expect(takeLock(dir, { pid: 222, alive: () => true, boot: () => timeBoot, bootedAt: () => booted })).toEqual({ ok: false, holder: 111 });
+    rmSync(join(dir, 'update.lock'));
+    writeFileSync(join(dir, 'update.lock'), `${JSON.stringify({ pid: 111, at: booted + 60_000, token: 'time', boot: timeBoot })}\n`);
+    expect(takeLock(dir, { pid: 222, alive: () => true, boot: () => id, bootedAt: () => booted })).toEqual({ ok: false, holder: 111 });
+    expect(unlock(dir, { alive: () => true, boot: () => id, bootedAt: () => booted, isRunner: () => true })).toEqual({ kind: 'held', holder: 111 });
+    // Made before the computer started: taken over, whatever process has its id now.
+    rmSync(join(dir, 'update.lock'));
+    writeFileSync(join(dir, 'update.lock'), `${JSON.stringify({ pid: 111, at: booted - 86_400_000, token: 'old', boot: id })}\n`);
+    expect(takeLock(dir, { pid: 222, alive: () => true, boot: () => timeBoot, bootedAt: () => booted }).ok).toBe(true);
+    // When this boot's start can't be read, a live process holds it.
+    rmSync(join(dir, 'update.lock'));
+    writeFileSync(join(dir, 'update.lock'), `${JSON.stringify({ pid: 111, at: 5, token: 'old', boot: id })}\n`);
+    expect(takeLock(dir, { pid: 222, alive: () => true, boot: () => timeBoot, bootedAt: () => Number.NaN })).toEqual({ ok: false, holder: 111 });
+  });
+
   it('a takeover file from before the restart, whose id a live process has now, doesn’t block a takeover', () => {
     writeFileSync(join(dir, 'update.lock'), `${JSON.stringify({ pid: 111, at: 1, token: 'old', boot: 'boot-before' })}\n`);
     writeFileSync(join(dir, 'update.lock.takeover'), `${JSON.stringify({ pid: 112, at: 1, token: 'old2', boot: 'boot-before' })}\n`);

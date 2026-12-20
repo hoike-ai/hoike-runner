@@ -57,6 +57,8 @@ export interface StartDeps {
    */
   beforeRestart?: (signal: AbortSignal) => boolean | Promise<boolean>;
   restartRetryMs?: number;
+  /** A new copy is waiting that the start couldn't put in place: once it serves, it restarts as if asked to, with the same retries. */
+  restartAtStart?: boolean;
   /** Told the jobs held now, at each change (`hoike-runner update --now` says which it cuts off). */
   held?: (jobs: HeldJob[]) => void;
 }
@@ -198,13 +200,14 @@ export async function startRunner(deps: StartDeps): Promise<number> {
   };
   for (const p of products) launch(p);
 
-  /** Serves what the config says now. */
-  const reload = (): void => {
-    if (deps.reread === undefined || all.signal.aborted) return;
+  /** Serves what the config says now. Answers why not when it didn't. */
+  const reload = (): string | undefined => {
+    if (deps.reread === undefined) return 'this runner doesn’t read its config again while it runs';
+    if (all.signal.aborted) return 'the runner is stopping';
     changing = true;
     try {
       let read: Served[];
-      try { read = deps.reread(); } catch { log('The runner couldn’t read its config again; it goes on as it was.'); return; }
+      try { read = deps.reread(); } catch { log('The runner couldn’t read its config again; it goes on as it was.'); return 'the runner couldn’t read its config again'; }
       const wanted = productsOf(read, env, log);
       const redone = new Set<string>();
       for (const [id, s] of serving) {
@@ -222,6 +225,7 @@ export async function startRunner(deps: StartDeps): Promise<number> {
         launch(w);
         log(`${w.prefix}${again ? 'Serving it again with what setup changed.' : `Serving it now, testing ${w.options.app.origin}.`}`);
       }
+      return undefined;
     } finally {
       changing = false;
       check();
@@ -265,13 +269,18 @@ export async function startRunner(deps: StartDeps): Promise<number> {
     const look = (): void => {
       let got: Taken;
       try { got = requests.take(); } catch { return; }
-      if (got.reload) { reload(); got.done?.('reload'); }
+      // Said done only once it serves the config; otherwise said failed, and whoever asked starts it again.
+      if (got.reload) {
+        const why = reload();
+        if (why === undefined) got.done?.('reload'); else got.failed?.('reload', why);
+      }
       if (got.restart) { void restart(); got.done?.('restart'); }
     };
     look();
     looking = setInterval(look, requests.everyMs ?? LOOK_EVERY_MS);
     looking.unref?.();
   }
+  if (deps.restartAtStart === true) void restart();
 
   await settled;
   clearInterval(looking);

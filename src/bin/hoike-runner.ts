@@ -17,10 +17,10 @@ import { CUSTOMER_KINDS, serve } from '../serve/serve.js';
 import { startRunner, UPDATED, type Served } from '../start/start.js';
 import { appDirOf, installApp, launchOf, stagedCopy, switchToStaged } from '../setup/app.js';
 import { claudeCode } from '../setup/claude.js';
-import { allProducts, configDirOf, foldOldProducts, noteClaim, readKeyFile } from '../setup/files.js';
+import { allProducts, configDirOf, foldOldProductsWaiting, noteClaim, readKeyFile } from '../setup/files.js';
 import type { RunnerUpdate, SignInNeed } from '../contract/index.js';
 import { crashed, endOf, markPending, markWorking, readInstalls, skip, skippedWhy, startOf, stopAsked, unskip } from '../update/installs.js';
-import { LockBusy, lockFileOf, takeLock, unlock, waitForLock, withLockSync } from '../update/lock.js';
+import { CONFIG_WAIT_MS, LockBusy, lockFileOf, takeLock, unlock, waitForLock, withLockSync } from '../update/lock.js';
 import { heldJobs, take, writeJobs, type HeldJob } from '../start/requests.js';
 import { numberOf, releaseOf } from '../update/release.js';
 import { autoUpdateOf, manualUpdateOf, runUpdate, setupDirOf, startInPlace } from '../update/run.js';
@@ -297,10 +297,17 @@ async function runStart(argv: string[]): Promise<number> {
   const app = appDirOf(started, home);
   const again = (): Promise<number> | number => (asService ? UPDATED
     : startInPlace({ argv: ['start', ...argv], env: started, node: process.execPath, launch: launchOf({ env: started, home, script: SCRIPT }), log: say, spawn: (c, a, o) => spawn(c, a, o) }));
+  // A new copy the start couldn't put in place (the lock stayed held): the runner serves meanwhile, and tries again as it does after a restart asked for.
+  let switchLater = false;
   if (configMode && stagedCopy(started, home)) {
     // A new copy was left waiting for this runner to be between jobs, and it stopped first: it goes in place now, and starts.
     let switched = false;
-    try { switched = await switchStagedWaiting(started, home, 60_000, abort.signal); } catch (err) { if (!(err instanceof LockBusy)) throw err; }
+    try {
+      switched = await switchStagedWaiting(started, home, 60_000, abort.signal);
+    } catch (err) {
+      if (!(err instanceof LockBusy)) throw err;
+      if (!abort.signal.aborted) { say(`The copy of the runner installed while it was going can’t be put in place yet: ${err.message}`); switchLater = true; }
+    }
     if (abort.signal.aborted) return 0;
     if (switched) { say('Starting as the copy of the runner installed while it was going.'); return again(); }
   }
@@ -325,7 +332,9 @@ async function runStart(argv: string[]): Promise<number> {
   }));
   if (configMode) {
     // The config, with anything from before one runner served every product folded into it. The services from then are taken away by setup or the update, under the lock.
-    try { foldOldProducts(one.dir); } catch (err) { if (!(err instanceof LockBusy)) throw err; }
+    // Waited for without blocking: a SIGTERM meanwhile stops it.
+    try { await foldOldProductsWaiting(one.dir, CONFIG_WAIT_MS, pause, abort.signal); } catch (err) { if (!(err instanceof LockBusy)) throw err; }
+    if (abort.signal.aborted) return 0;
     products = fromConfig();
   }
   // When each product last got an answer to a claim, for `hoike-runner status`: written at most once a minute each.
@@ -358,6 +367,7 @@ async function runStart(argv: string[]): Promise<number> {
       requests: { take: () => take(one.dir) },
       held: (jobs: HeldJob[]) => { try { writeJobs(one.dir, jobs); } catch { /* only for `update --now` */ } },
       restartWanted: () => stagedCopy(started, home),
+      ...(switchLater ? { restartAtStart: true } : {}),
       // The lock is waited for a while without stopping the runner; held longer, it says so and the restart is tried again later.
       beforeRestart: async (signal: AbortSignal) => {
         try {
