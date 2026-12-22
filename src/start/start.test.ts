@@ -42,6 +42,20 @@ describe('hoike-runner start', () => {
     expect(t.said).toEqual([]);
   });
 
+  it('says which build it is, and still tells Hoʻike its plain version', async () => {
+    const sent: string[] = [];
+    const t = setup({
+      build: '0.1.0 (release 20261220224254, dab9076)',
+      client: () => ({
+        claim: async (req) => { sent.push(req.runner.version); throw new KeyRefused(401); },
+        heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }),
+      }),
+    });
+    await t.run();
+    expect(t.said.join('\n')).toContain('Hoʻike runner 0.1.0 (release 20261220224254, dab9076). Testing http://localhost:3000');
+    expect(sent).toEqual(['0.1.0']);
+  });
+
   it('checks again before each time it asks', async () => {
     let claims = 0;
     const order: string[] = [];

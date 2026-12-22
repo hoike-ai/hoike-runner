@@ -522,6 +522,12 @@ describe('a second product, on the same runner', () => {
 });
 
 describe('hoike-runner stop and status', () => {
+  it('status says which build this is, set up or not', () => {
+    const said: string[] = [];
+    runStatus({ argv: [], env: { HOME: home }, home, say: (l) => said.push(l), runner: fakeRunners().runners, build: '0.2.0 (release 20261220224254, dab9076)' });
+    expect(said[0]).toBe('hoike-runner 0.2.0 (release 20261220224254, dab9076)');
+  });
+
   it('lists and stops what setup started', async () => {
     const r = fakeRunners();
     const base = deps({ fetch: hoike().fetchFn, runners: r.runners, claude: fakeClaude().claude });

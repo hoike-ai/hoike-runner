@@ -2,11 +2,13 @@ import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, rmSync } f
 import { join, resolve } from 'node:path';
 import { STORE_NAMES, storeOf } from '../secrets/secure-store.js';
 import { isStored, parseSecretsFile, type StoredSecret } from '../secrets/store.js';
-import { runnerSetupCommand } from '../start/command.js';
+import { RunnerClient } from '../serve/client.js';
+import { RUNNER_PACKAGE, runnerSetupCommand } from '../start/command.js';
+import { commitOf } from '../update/release.js';
 import { installedParts } from './app.js';
 import { configuredToken, type ClaudeRemoval } from './claude.js';
 import { plain } from './device.js';
-import { allProducts, configDirOf, removeProduct, type ProductRecord } from './files.js';
+import { allProducts, configDirOf, readKeyFile, removeProduct, type ProductRecord } from './files.js';
 import { runningFrom, stopFrom, type Runner } from './process.js';
 import type { ServiceManager } from './service.js';
 import { DEFAULT_HOIKE, reloadRunner } from './setup.js';
@@ -32,6 +34,8 @@ export interface UninstallDeps {
   /** The one runner, for `--product`: asked to serve the others without that product, or stopped when it served nothing else. */
   runner?: Runner;
   claude: ClaudeRemoval;
+  /** This runner's version, said when it asks Hoʻike which release is current. */
+  version: string;
   /** A seam for tests. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -111,6 +115,10 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
     if (answer !== 'y' && answer !== 'yes') { say('Nothing was removed.'); return 1; }
   }
 
+  // Asked now, while the key still works.
+  const hoike = [...records.values()].map((r) => safeOrigin(r.hoike)).find((o) => o !== undefined) ?? DEFAULT_HOIKE;
+  const current = await currentPackage(deps, dir, records, hoike);
+
   let ok = true;
   for (const s of steps) ok = (await s.run()) && ok;
   // Only what setup and the runner put there was taken: anything else keeps the folder.
@@ -123,8 +131,14 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
   if (keepSecrets) say('Kept the secrets file and the passwords in the secure store (--keep-secrets).');
   if (!everything) say('Claude Code was left as it is.');
   say('');
-  say(everything ? 'To set up again:' : 'To set up the runner on another computer, run this there, in your project’s folder:');
-  say(setupCommand([...records.values()], !everything));
+  const toDo = everything ? 'To set up again' : 'To set up the runner on another computer';
+  if (current !== undefined) {
+    say(everything ? `${toDo}:` : `${toDo}, run this there, in your project’s folder:`);
+    say(setupCommand([...records.values()], hoike, current, !everything));
+  } else {
+    say(`${toDo}, copy the current setup command in Hoʻike, under Settings › Runners, at ${hoike}`);
+    if (!everything) say('Add --runner-only to it to set up the runner alone, leaving Claude Code as it is.');
+  }
   if (everything) say('Your product, journeys and results are still in Hoʻike. An admin can delete the product in Settings, General.');
   return ok ? 0 : 1;
 }
@@ -185,12 +199,30 @@ async function jobsOver(deps: UninstallDeps, dir: string, product: string): Prom
   }
 }
 
+/**
+ * The package of the release `hoike` runs now, asked with a key this computer keeps for it. Undefined when it can't be had: then no command is printed, never one naming a
+ * release this runner only remembers. What comes back goes into a line a person pastes into a terminal, so only the public repository's tarball of one commit is taken.
+ */
+async function currentPackage(deps: UninstallDeps, dir: string, records: Map<string, ProductRecord>, hoike: string): Promise<string | undefined> {
+  for (const [name, record] of records) {
+    if (safeOrigin(record.hoike) !== hoike) continue;
+    const key = readKeyFile(join(dir, 'keys', `${name}.key`));
+    if (!key.ok) continue;
+    try {
+      // No `source` in the question: Hoʻike then names its current release even when this runner is that release.
+      const got = (await new RunnerClient({ baseUrl: hoike, key: key.key, fetch: deps.fetch }).release({ version: deps.version }, AbortSignal.timeout(15_000))).update?.package;
+      if (got !== undefined && commitOf(got) !== undefined) return got;
+    } catch { /* another product's key may be answered */ }
+  }
+  return undefined;
+}
+
 /** The command for the product this computer was set up for; without a single one, setup asks which at the sign-in. */
-function setupCommand(records: ProductRecord[], runnerOnly: boolean): string {
-  const hoike = records.map((r) => safeOrigin(r.hoike)).find((o) => o !== undefined) ?? DEFAULT_HOIKE;
+function setupCommand(records: ProductRecord[], hoike: string, runnerPackage: string, runnerOnly: boolean): string {
   const products = [...new Set(records.map((r) => r.product))];
   const one = products.length === 1 && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(products[0]!) ? products[0] : undefined;
-  let command = runnerSetupCommand({ hoikeUrl: hoike, product: one ?? 'none' });
+  // The function writes `RUNNER_PACKAGE`, which in a released runner names the release before it: the current one goes in its place.
+  let command = runnerSetupCommand({ hoikeUrl: hoike, product: one ?? 'none' }).replace(RUNNER_PACKAGE, () => runnerPackage);
   if (one === undefined) command = command.split('\n').slice(0, -1).join('\n').replace(/ \\$/, '');
   return runnerOnly ? `${command} \\\n  --runner-only` : command;
 }

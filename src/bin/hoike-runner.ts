@@ -22,6 +22,7 @@ import type { RunnerUpdate, SignInNeed } from '../contract/index.js';
 import { crashed, endOf, markPending, markWorking, readInstalls, skip, skippedWhy, startOf, stopAsked, unskip } from '../update/installs.js';
 import { CONFIG_WAIT_MS, LockBusy, lockFileOf, takeLock, unlock, waitForLock, withLockSync } from '../update/lock.js';
 import { heldJobs, take, writeJobs, type HeldJob } from '../start/requests.js';
+import { buildLabel } from '../update/build.js';
 import { numberOf, releaseOf } from '../update/release.js';
 import { autoUpdateOf, manualUpdateOf, runUpdate, setupDirOf, startInPlace } from '../update/run.js';
 import { installedReleaseOf, installedSourceOf, installUpdate, npmStage, refusedOffer, type UpdateOutcome } from '../update/update.js';
@@ -62,18 +63,20 @@ const log = (line: string): void => { process.stderr.write(`${new Date().toISOSt
 const SCRIPT = fileURLToPath(import.meta.url);
 const SOURCE = releaseOf(SCRIPT).source;
 const RELEASE = numberOf(releaseOf(SCRIPT));
+/** The version as a person is shown it; Hoʻike is told `VERSION`. */
+const BUILD = buildLabel(VERSION, releaseOf(SCRIPT));
 
 async function main(argv: string[]): Promise<number> {
   const [command] = argv;
   // What a new copy is asked before it is put in place (`setup/app.ts`): answering at all says it loads.
-  if (command === '--version') { process.stdout.write(`hoike-runner ${VERSION}${SOURCE !== undefined ? ` (source ${SOURCE}, release ${String(RELEASE)})` : ''}\n`); return 0; }
+  if (command === '--version') { process.stdout.write(`hoike-runner ${BUILD}\n`); return 0; }
   if (command === 'setup' || command === 'stop' || command === 'status' || command === 'uninstall' || command === 'update') return runSetupCommand(command, argv.slice(1));
   if (command === 'start') return runStart(argv.slice(1));
   if (command === 'unlock') return runUnlock();
   if (command === 'secrets') return runSecrets(argv.slice(1));
   if (command === 'serve') return runServe();
   // Only this command needs the MCP server's library: it is read when it is used.
-  if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log);
+  if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log, BUILD);
   process.stderr.write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set <name> [--site <origin>] | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>]\n'
     + '\n  setup                    adds the product to this computer’s one runner, which serves every product set up here, and starts it.\n'
     + '  setup --no-auto-update   the runner doesn’t install Hoʻike’s new releases by itself; it says when one is available. --auto-update turns it on again.\n'
@@ -209,12 +212,12 @@ async function setupCommand(command: 'setup' | 'stop' | 'status' | 'uninstall' |
   const { dir, manager, runner, moveOld } = oneRunner(env, home, say);
   if (command === 'uninstall') {
     return runUninstall({
-      argv, env, cwd: process.cwd(), home, say, fetch, services: manager, runner, claude: claudeCode(env, home),
+      argv, env, cwd: process.cwd(), home, say, fetch, services: manager, runner, claude: claudeCode(env, home), version: VERSION,
       interactive: process.stdin.isTTY === true, confirm: (prompt) => askShown(prompt),
     });
   }
   if (command === 'stop') return runStop({ argv, env, home, say, runner });
-  if (command === 'status') return runStatus({ argv, env, home, say, runner });
+  if (command === 'status') return runStatus({ argv, env, home, say, runner, build: BUILD });
   if (command === 'update') {
     return runUpdate({
       argv, env, home, say, runner, moveOld: () => moveOld(),
@@ -358,7 +361,7 @@ async function runStart(argv: string[]): Promise<number> {
     }),
   };
   const code = await startRunner({
-    argv, env: process.env, version: VERSION, nodeVersion: process.versions.node, log: configMode ? log : say, signal: abort.signal, claimed,
+    argv, env: process.env, version: VERSION, build: BUILD, nodeVersion: process.versions.node, log: configMode ? log : say, signal: abort.signal, claimed,
     ...(products !== undefined ? { products } : {}),
     ...(SOURCE !== undefined ? { source: SOURCE, release: RELEASE } : {}), ...(updates !== undefined ? { updates } : {}),
     // The one runner is asked, through files in its config folder, to serve what its config says now, and to start again as a new copy between jobs.
@@ -425,7 +428,7 @@ async function runServe(): Promise<number> {
   }
   const abort = new AbortController();
   for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { log(`${sig}: stopping`); abort.abort(); });
-  log(`hoike-runner ${VERSION} serving ${config.url} as a ${config.keyType} runner`);
+  log(`hoike-runner ${BUILD} serving ${config.url} as a ${config.keyType} runner`);
   const client = new RunnerClient({ baseUrl: config.url, key: config.key, behindProxy: config.egressProxy !== undefined, ...(config.egressProxy !== undefined ? { egressProxy: config.egressProxy } : {}) });
   // A customer's runner signs in once per role and site, and keeps the session beside its secrets (PW1).
   const savedSessions = config.keyType === 'customer' ? savedSessionsOf({ HOME: homedir(), ...process.env }) : undefined;

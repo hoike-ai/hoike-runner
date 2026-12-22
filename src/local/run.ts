@@ -5,7 +5,7 @@ import { createLocalServer } from './server.js';
 
 // `hoike-runner mcp [--dir <folder>]`: Claude's tools over stdio. Standard output belongs to the protocol, so everything said goes to standard error.
 
-export async function runMcp(argv: string[], version: string, log: (line: string) => void): Promise<number> {
+export async function runMcp(argv: string[], version: string, log: (line: string) => void, build: string = version): Promise<number> {
   const at = argv.indexOf('--dir');
   const dir = resolve(at >= 0 && argv[at + 1] !== undefined ? argv[at + 1]! : process.env['HOIKE_DIR']?.trim() || '.hoike');
   let hostAccess: HostAccess | undefined;
@@ -18,6 +18,6 @@ export async function runMcp(argv: string[], version: string, log: (line: string
   process.once('SIGINT', stop);
   process.stdin.once('end', stop);
   await server.connect(new StdioServerTransport());
-  log(`hoike-runner ${version} tools ready; journeys and results in ${dir}`);
+  log(`hoike-runner ${build} tools ready; journeys and results in ${dir}`);
   return await new Promise<number>(() => undefined);
 }

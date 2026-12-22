@@ -110,7 +110,7 @@ describe('the runner’s installed copy', () => {
     installApp(deps(download('npx1', 'one'), npm().exec));
     const lines: string[] = [];
     const code = await runUninstall({
-      argv: ['--yes'], env: { PATH: local() }, cwd: home, home, say: (l) => lines.push(l), interactive: false, confirm: async () => undefined, fetch, services: undefined,
+      argv: ['--yes'], env: { PATH: local() }, cwd: home, home, say: (l) => lines.push(l), interactive: false, confirm: async () => undefined, fetch, services: undefined, version: '0.2.0',
       claude:{ find: () => undefined, localEntry: () => undefined, removeMcp: () => ({ ok: true }) } as never,
     });
     expect(code).toBe(0);

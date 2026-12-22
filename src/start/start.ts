@@ -22,6 +22,8 @@ export interface StartDeps {
   /** Changed in place: the key is taken out, and Chrome's path put in for the browser. */
   env: NodeJS.ProcessEnv;
   version: string;
+  /** The version and build as a person reads them in the log (`update/build.ts`). Default: `version`. */
+  build?: string;
   nodeVersion: string;
   log: (line: string) => void;
   signal: AbortSignal;
@@ -157,7 +159,7 @@ export async function startRunner(deps: StartDeps): Promise<number> {
   // One executor for every product: a job sees only its own product's secrets (`secretsForProduct`, in the executor), whichever loop claimed it.
   const execute = deps.execute ?? makeExecutor({ keyType: 'customer', version: deps.version, env, settings: loaded.settings, secrets, maxSessions: concurrency, ...(savedSessions !== undefined ? { savedSessions } : {}), ...deps.executor });
   if (secrets.names().length > 0) log(`secrets by name: ${secrets.names().join(', ')}`);
-  if (deps.products !== undefined) log(`Hoʻike runner ${deps.version}. Serving ${products.map((p) => `${p.name} (${p.options.app.origin})`).join(', ')} in ${chrome.path}.`);
+  if (deps.products !== undefined) log(`Hoʻike runner ${deps.build ?? deps.version}. Serving ${products.map((p) => `${p.name} (${p.options.app.origin})`).join(', ')} in ${chrome.path}.`);
 
   // The first loop to end with a new release installed ends the others: the runner starts again as that release.
   const all = new AbortController();
@@ -358,7 +360,7 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
     },
   };
 
-  if (one) log(`Hoʻike runner ${deps.version}. Testing ${app.origin} in ${shared.chromePath}.`);
+  if (one) log(`Hoʻike runner ${deps.build ?? deps.version}. Testing ${app.origin} in ${shared.chromePath}.`);
   // It signs in once per role and site, and keeps the session beside its secrets (PW1). Only this product's are looked at: the others' Hoʻikes say what theirs need.
   const own = productId !== undefined && product.served !== undefined ? { id: productId, key: product.served.name } : undefined;
   dropRetiredSessions(shared.savedSessions, own, await warnMissingSecrets({ ...(inner.signInNames !== undefined ? { signInNames: () => inner.signInNames!() } : {}) }, shared.secrets, log), log);

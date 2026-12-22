@@ -87,9 +87,10 @@ function world(over: Partial<UninstallDeps> = {}, opts: { offline?: boolean; pla
   const env = { HOME: home, PATH: `${bin}:/bin` };
   const runner = oneRunner();
   const deps: UninstallDeps = {
-    argv: ['--yes'], env, cwd: project, home, say: (l) => lines.push(l), interactive: false, confirm: async () => undefined,
+    argv: ['--yes'], env, cwd: project, home, version: '0.2.0', say: (l) => lines.push(l), interactive: false, confirm: async () => undefined,
     fetch: (async (url: URL | string, init?: RequestInit) => {
       if (opts.offline === true) throw new Error('ECONNREFUSED');
+      if (String(url) === `${HOIKE}/runner/v1/release`) return Response.json({ update: { package: `https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/${'c'.repeat(40)}`, source: 'd'.repeat(40) } });
       expect(String(url)).toBe(`${HOIKE}/device/revoke`);
       revoked.push(new Headers(init?.headers).get('authorization')!.replace('Bearer ', ''));
       return Response.json({ revoked: true });
@@ -113,6 +114,58 @@ function oneRunner() {
   };
   return { runner, starts, running: () => pid };
 }
+
+describe('the command uninstall prints to set up again', () => {
+  const PREFIX = 'https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/';
+  const CURRENT = `${PREFIX}${'c'.repeat(40)}`;
+  const offer = (pkg: string): Response => Response.json({ update: { package: pkg, source: 'd'.repeat(40) } });
+
+  /** A computer set up, with Hoʻike answering `release` as given. */
+  function asked(release: () => Response, argv: string[] = ['--yes']) {
+    installed();
+    const calls: Array<{ path: string; body?: unknown }> = [];
+    const w = world({ argv, fetch: (async (url: URL | string, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      calls.push({ path, ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) as unknown } : {}) });
+      return path === '/device/revoke' ? Response.json({ revoked: true }) : release();
+    }) as typeof fetch });
+    return { ...w, calls };
+  }
+  const pointed = (out: string): void => {
+    expect(out).not.toContain('tar.gz');
+    expect(out).not.toContain('npx');
+    expect(out).toContain(`Settings › Runners, at ${HOIKE}`);
+  };
+
+  it.each([['--yes'], ['--everything', '--yes']])('has the package Hoʻike runs now, asked for before the key is revoked (%s)', async (...argv) => {
+    const w = asked(() => offer(CURRENT), argv);
+    await runUninstall(w.deps);
+    expect(w.out()).toContain(`-p ${CURRENT} \\`);
+    expect(w.calls[0]!.path).toBe('/runner/v1/release');
+    expect(w.calls.map((c) => c.path)).toContain('/device/revoke');
+    // No source in the question: Hoʻike answers with its current release whichever one this is.
+    expect((w.calls[0]!.body as { runner: Record<string, unknown> }).runner).not.toHaveProperty('source');
+  });
+
+  it('points to Settings, Runners, with no command, when Hoʻike can’t be reached', async () => {
+    installed();
+    const w = world({}, { offline: true });
+    await runUninstall(w.deps);
+    pointed(w.out());
+    expect(w.out()).toContain('--runner-only');
+  });
+
+  it.each<[string, () => Response]>([
+    ['has no release to give', () => Response.json({})],
+    ['is from before the question', () => new Response('', { status: 404 })],
+    ['names a package from somewhere else', () => offer(`https://codeload.github.com/someone/else/tar.gz/${'c'.repeat(40)}`)],
+    ['puts more than a commit in the address', () => offer(`${CURRENT}; touch x`)],
+  ])('prints no command when Hoʻike %s', async (_what, release) => {
+    const w = asked(release);
+    await runUninstall(w.deps);
+    pointed(w.out());
+  });
+});
 
 describe('hoike-runner uninstall --product', () => {
   const blog = 'localhost_8080--blog';

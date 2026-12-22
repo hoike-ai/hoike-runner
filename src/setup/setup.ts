@@ -373,9 +373,10 @@ function ago(iso: string, now: number): string {
   return `${String(Math.round(ms / 86_400_000))} days ago`;
 }
 
-export function runStatus(deps: StopDeps & { now?: () => number }): number {
+export function runStatus(deps: StopDeps & { now?: () => number; /** The version and build of the `hoike-runner` being run. */ build?: string }): number {
   const only = productFlag(deps.argv);
   if (only === null) { deps.say('Usage: hoike-runner status [--product <product key>]'); return 2; }
+  if (deps.build !== undefined) deps.say(`hoike-runner ${deps.build}`);
   const dir = configDirOf(deps.env, deps.home);
   const chosen = allProducts(dir).filter((p) => only === undefined || p.record.product === only);
   if (chosen.length === 0) { deps.say(only === undefined ? 'This computer isn’t set up for any product. Run the setup command Hoʻike gives you.' : `This computer isn’t set up for ${only}.`); return 0; }
