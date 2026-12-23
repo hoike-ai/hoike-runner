@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { KeyRefused, RunnerClient } from '../serve/client.js';
 import type { Installed } from './app.js';
 import { join } from 'node:path';
@@ -53,13 +53,16 @@ export interface SetupDeps {
   install?: (how: { stage: boolean }) => Installed;
   /** Puts a copy waiting in `app.next` in place now, for a runner that is about to be started anyway. */
   switchStaged?: () => void;
+  /** Seams for tests: this computer's kind, and the Node that runs setup (and will run the runner). */
+  platform?: string;
+  node?: string;
 }
 
 /** `runner`: set up the runner here (not with --agent-only). `agent`: set up Claude Code here (not with --runner-only). */
 /** `autoUpdate`: given only with --auto-update or --no-auto-update; otherwise what the product file says is kept. */
 interface SetupOptions { hoike: URL; product?: string; launch: boolean; runner: boolean; agent: boolean; autoUpdate?: boolean }
 
-const USAGE = 'Usage: hoike-runner setup [--hoike <Hoʻike address>] [--product <product key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update]';
+export const SETUP_USAGE = 'Usage: hoike-runner setup [--hoike <Hoʻike address>] [--product <product key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update]';
 const LOOPBACK = /^(localhost|.*\.localhost|127(\.\d{1,3}){3}|\[::1\])$/;
 
 export function readSetupOptions(argv: readonly string[], env: NodeJS.ProcessEnv): SetupOptions {
@@ -73,16 +76,16 @@ export function readSetupOptions(argv: readonly string[], env: NodeJS.ProcessEnv
     const arg = argv[i]!;
     if (arg === '--no-launch') { launch = false; continue; }
     if (arg === '--auto-update' || arg === '--no-auto-update') {
-      if (autoUpdate !== undefined && autoUpdate !== (arg === '--auto-update')) throw new SetupProblem(`Give --auto-update or --no-auto-update, not both. ${USAGE}`);
+      if (autoUpdate !== undefined && autoUpdate !== (arg === '--auto-update')) throw new SetupProblem(`Give --auto-update or --no-auto-update, not both. ${SETUP_USAGE}`);
       autoUpdate = arg === '--auto-update';
       continue;
     }
     if (arg === '--agent-only') { agentOnly = true; continue; }
     if (arg === '--runner-only') { runnerOnly = true; continue; }
     const m = /^--(hoike|product)(?:=([\s\S]*))?$/.exec(arg);
-    if (m === null) throw new SetupProblem(`setup takes --hoike, --product, --agent-only, --runner-only, --no-launch, --auto-update and --no-auto-update, and argument ${String(i + 1)} is none of them. ${USAGE}`);
+    if (m === null) throw new SetupProblem(`setup takes --hoike, --product, --agent-only, --runner-only, --no-launch, --auto-update and --no-auto-update, and argument ${String(i + 1)} is none of them. ${SETUP_USAGE}`);
     const value = (m[2] ?? argv[++i])?.trim();
-    if (value === undefined || value === '') throw new SetupProblem(`--${m[1]!} needs a value after it. ${USAGE}`);
+    if (value === undefined || value === '') throw new SetupProblem(`--${m[1]!} needs a value after it. ${SETUP_USAGE}`);
     if (m[1] === 'hoike') hoike = value;
     else product = value;
   }
@@ -91,7 +94,7 @@ export function readSetupOptions(argv: readonly string[], env: NodeJS.ProcessEnv
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOOPBACK.test(url.hostname))) throw new SetupProblem('--hoike must start with https://: over http the runner key could be read on the way.');
   if (url.username !== '' || url.password !== '') throw new SetupProblem('--hoike must not have a user name or password in it.');
   if (product !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(product)) throw new SetupProblem('--product is not a product key. Copy the command from Hoʻike again.');
-  if (agentOnly && runnerOnly) throw new SetupProblem(`Give --agent-only or --runner-only, not both: without either, setup does both. ${USAGE}`);
+  if (agentOnly && runnerOnly) throw new SetupProblem(`Give --agent-only or --runner-only, not both: without either, setup does both. ${SETUP_USAGE}`);
   return { hoike: new URL(url.origin), ...(product !== undefined ? { product } : {}), launch, runner: !agentOnly, agent: !runnerOnly, ...(autoUpdate !== undefined ? { autoUpdate } : {}) };
 }
 
@@ -133,6 +136,12 @@ export async function runSetup(deps: SetupDeps): Promise<number> {
 async function setup(deps: SetupDeps): Promise<number> {
   const { say } = deps;
   const options = readSetupOptions(deps.argv, deps.env);
+  // There is no runner for Windows. Adding Hoʻike to Claude Code alone (--agent-only) needs none, and goes on.
+  if (options.runner && (deps.platform ?? process.platform) === 'win32') throw new SetupProblem('Hoʻike’s runner doesn’t run on Windows yet, so run this setup in WSL, or on a Mac or Linux computer.');
+  // A version manager's Node is a versioned path, which the service and the command keep.
+  if (options.runner && /[/\\]\.nvm[/\\]/.test(deps.node ?? process.execPath)) {
+    say(`This Node comes from nvm (${deps.node ?? process.execPath}), and the runner keeps using that version. If you remove it, run setup again with the Node you have then.`);
+  }
   const { hoike } = options;
   const dir = configDirOf(deps.env, deps.home);
   const mcpUrl = `${hoike.origin}/mcp`;
@@ -285,7 +294,7 @@ async function setup(deps: SetupDeps): Promise<number> {
   }
   if (token !== undefined) setAgentProduct(dir, hoike, deps.cwd, productKey!);
   if (added.already) say('Hoʻike is already added to Claude Code for this folder.');
-  else if (token !== undefined) say(`Added Hoʻike to Claude Code for this folder, for ${productName ?? 'this product'} only. Its access is listed in Hoʻike, Settings, Access tokens, as “Claude Code on ${plain(deps.hostname)}”.`);
+  else if (token !== undefined) say(`Added Hoʻike to Claude Code for this folder, for ${productName ?? 'this product'} only. Its access is listed in Hoʻike, Settings, Access tokens, as “Claude Code on ${plain(deps.hostname)}${productName ? ` · ${plain(productName)}` : ''}”.`);
   else say('Added Hoʻike to Claude Code for this folder. It asks you to sign in to Hoʻike the first time it uses it.');
 
   if (!options.launch) {
@@ -373,7 +382,13 @@ function ago(iso: string, now: number): string {
   return `${String(Math.round(ms / 86_400_000))} days ago`;
 }
 
-export function runStatus(deps: StopDeps & { now?: () => number; /** The version and build of the `hoike-runner` being run. */ build?: string }): number {
+export function runStatus(deps: StopDeps & {
+  now?: () => number;
+  /** The version and build of the `hoike-runner` being run. */
+  build?: string;
+  /** The Node paths setup wrote into the command and the service file (`stored-node.ts`). */
+  storedNodes?: () => string[];
+}): number {
   const only = productFlag(deps.argv);
   if (only === null) { deps.say('Usage: hoike-runner status [--product <product key>]'); return 2; }
   if (deps.build !== undefined) deps.say(`hoike-runner ${deps.build}`);
@@ -384,6 +399,9 @@ export function runStatus(deps: StopDeps & { now?: () => number; /** The version
   const pid = runner.running();
   const after = runner.registered?.() === true ? 'Registered to start when you log in.' : 'Not registered to start after a restart.';
   deps.say(pid !== undefined ? `The runner is running, process ${String(pid)}. ${after} Log: ${runner.logFile}` : `The runner is not running. ${after} Run setup again to start it.`);
+  for (const node of deps.storedNodes?.() ?? []) {
+    if (!existsSync(node)) deps.say(`The runner was set up with Node at ${node}, which isn’t there any more (a version manager such as nvm may have removed it), so it can’t start again. Copy the setup command from Hoʻike and run it again with the Node you have now.`);
+  }
   const claims = readClaims(dir);
   const now = deps.now?.() ?? Date.now();
   for (const { place, record } of chosen) {

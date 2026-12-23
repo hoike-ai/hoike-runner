@@ -197,7 +197,8 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     } catch (err) {
       if (run.lost) return;
       const [code, why] = err instanceof SignInFailed ? ['sign_in_failed', err.message] : err instanceof Unreachable ? ['app_unreachable', err.message]
-        : ['runner_error', `The browser stopped this job (${err instanceof Error ? err.name : 'error'}).`];
+        // Its message could hold a secret (a step types them): the name and the code alone.
+        : ['runner_error', `The browser stopped this job (${err instanceof Error ? [err.name, (err as NodeJS.ErrnoException).code].filter((w) => typeof w === 'string' && /^\w{1,60}$/.test(w)).join(', ') : 'error'}).`];
       await emit(failed(job, code!, why!)).catch(() => undefined);
     } finally {
       clearTimeout(over);

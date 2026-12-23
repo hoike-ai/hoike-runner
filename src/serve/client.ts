@@ -8,7 +8,7 @@ import { sendThroughProxy } from './proxy-put.js';
 // The runner's side of `/runner/v1`: five POSTs with the key in `Authorization`. It never sends the key anywhere else and never puts it in an error. A picture's bytes go to the
 // link Hoʻike gives for them, which is its own credential: it gets no key, and is never in an error either.
 
-/** The key was refused (revoked, or not a runner key). Nothing a retry would change. */
+/** The key was refused (revoked, or not a runner key), in Hoʻike's own words. Nothing a retry would change. */
 export class KeyRefused extends Error {
   constructor(readonly status: number) { super(`Hoʻike refused this runner's key (${String(status)}).`); this.name = 'KeyRefused'; }
 }
@@ -21,6 +21,28 @@ export class Unavailable extends Error {
   constructor(readonly detail: string) { super(`Hoʻike could not be reached: ${detail}`); this.name = 'Unavailable'; }
 }
 
+export const BLOCKED_WORDS = 'something between this computer and Hoʻike is blocking it';
+
+/** A 401 or 403 that isn't Hoʻike's refusal of the key: a firewall, proxy, VPN or network sign-in page answered. Tried again, like any `Unavailable`. */
+export class Blocked extends Unavailable {
+  constructor(readonly status: number) {
+    super(`${BLOCKED_WORDS} (status ${String(status)})`);
+    this.name = 'Blocked';
+  }
+}
+
+/** Throws what a 401 or 403 means: the key is refused only when the body carries Hoʻike's own code. Nothing for any other status. */
+function checkAccess(status: number, json: unknown): void {
+  if (status !== 401 && status !== 403) return;
+  const body = json as { error?: unknown; code?: unknown } | undefined;
+  if ([body?.error, body?.code].some((c) => c === 'key_revoked' || c === 'unauthorized')) throw new KeyRefused(status);
+  throw new Blocked(status);
+}
+
+/** How long a call may take before it counts as unanswered. A call that sends a lot gets a second more for each 100 kB, and a long poll gets its wait and `waitGraceMs` more. */
+const CALL_MS = 10_000;
+const WAIT_GRACE_MS = 15_000;
+
 /** A picture that is not in storage, and why, in words for whoever reads the run. Nothing a retry would change. */
 export class PictureNotSent extends Error {
   constructor(why: string) { super(`the picture could not be sent: ${why}`); this.name = 'PictureNotSent'; }
@@ -31,22 +53,28 @@ export type FetchFn = typeof fetch;
 
 export class RunnerClient {
   private readonly fetch: FetchFn;
-  constructor(private readonly opts: { baseUrl: string; key: string; fetch?: FetchFn; /** This runner reaches nothing but Hoʻike except through an egress proxy. */ behindProxy?: boolean; /** The proxy's address: with it, storage uploads go out through it (CONNECT). */ egressProxy?: string; now?: () => number }) { this.fetch = opts.fetch ?? fetch; }
+  constructor(private readonly opts: { baseUrl: string; key: string; fetch?: FetchFn; /** This runner reaches nothing but Hoʻike except through an egress proxy. */ behindProxy?: boolean; /** The proxy's address: with it, storage uploads go out through it (CONNECT). */ egressProxy?: string; now?: () => number; /** Seam for tests. */ timeouts?: { callMs?: number; waitGraceMs?: number } }) { this.fetch = opts.fetch ?? fetch; }
 
-  private async post(path: string, body: unknown, signal?: AbortSignal): Promise<{ status: number; json: unknown }> {
+  /** `waitMs`: how long Hoʻike is asked to hold the request open before it answers. */
+  private async post(path: string, body: unknown, signal?: AbortSignal, waitMs = 0): Promise<{ status: number; json: unknown }> {
+    const sent = JSON.stringify(body);
+    const { callMs = CALL_MS, waitGraceMs = WAIT_GRACE_MS } = this.opts.timeouts ?? {};
+    const timeout = AbortSignal.timeout((waitMs > 0 ? waitMs + waitGraceMs : callMs) + Math.floor(sent.length / 100_000) * 1000);
     let res: Response;
+    let text: string;
     try {
       res = await this.fetch(`${this.opts.baseUrl}/runner/v1/${path}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${this.opts.key}` },
-        body: JSON.stringify(body),
-        ...(signal ? { signal } : {}),
+        body: sent,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
+      // The answer's body is under the same time limit: an answer that stops half way is no answer.
+      text = await res.text();
     } catch (err) {
       if (signal?.aborted) throw err;
-      throw new Unavailable(err instanceof Error ? err.name : 'network error');
+      throw new Unavailable(timeout.aborted ? 'no answer in time' : err instanceof Error ? err.name : 'network error');
     }
-    const text = await res.text().catch(() => '');
     let json: unknown;
     try { json = text === '' ? undefined : JSON.parse(text); } catch { json = undefined; }
     return { status: res.status, json };
@@ -59,21 +87,21 @@ export class RunnerClient {
   private plainUntil = 0;
 
   /** Posts a message that says what this runner is: to a Hoʻike from before `release` and `updateWait`, without them. */
-  private async postInfo(path: string, body: { runner: RunnerInfo } & Record<string, unknown>, signal?: AbortSignal): Promise<{ status: number; json: unknown }> {
+  private async postInfo(path: string, body: { runner: RunnerInfo } & Record<string, unknown>, signal?: AbortSignal, waitMs = 0): Promise<{ status: number; json: unknown }> {
     const { release: _r, updateWait: _w, ...plain } = body.runner;
     const extra = body.runner.release !== undefined || body.runner.updateWait !== undefined;
     const plainNow = (this.opts.now ?? Date.now)() < this.plainUntil;
-    if (plainNow || !extra) return this.post(path, { contract: CONTRACT_VERSION, ...body, runner: plainNow ? plain : body.runner }, signal);
-    const first = await this.post(path, { contract: CONTRACT_VERSION, ...body }, signal);
+    if (plainNow || !extra) return this.post(path, { contract: CONTRACT_VERSION, ...body, runner: plainNow ? plain : body.runner }, signal, waitMs);
+    const first = await this.post(path, { contract: CONTRACT_VERSION, ...body }, signal, waitMs);
     // Only a refusal of those very fields says the Hoʻike is from before them: any other is answered as it is.
     if (first.status !== 400 || codeOf(first.json) !== 'invalid_request' || !namesInfoFields(first.json)) return first;
     this.plainUntil = (this.opts.now ?? Date.now)() + 60 * 60_000;
-    return this.post(path, { contract: CONTRACT_VERSION, ...body, runner: plain }, signal);
+    return this.post(path, { contract: CONTRACT_VERSION, ...body, runner: plain }, signal, waitMs);
   }
 
   async claim(req: Omit<ClaimRequest, 'contract'>, signal?: AbortSignal): Promise<ClaimResponse> {
-    const { status, json } = await this.postInfo('claim', req, signal);
-    if (status === 401 || status === 403) throw new KeyRefused(status);
+    const { status, json } = await this.postInfo('claim', req, signal, req.waitMs);
+    checkAccess(status, json);
     if (status >= 500) throw new Unavailable(`status ${String(status)}`);
     if (status !== 200) throw new RequestRefused(status, codeOf(json));
     const parsed = claimResponseSchema.safeParse(json);
@@ -85,7 +113,7 @@ export class RunnerClient {
   /** Which runner release Hoʻike has now, when it differs from this one's `source`. A Hoʻike from before it answers 404: then none is offered. */
   async release(runner: RunnerInfo, signal?: AbortSignal): Promise<ReleaseResponse> {
     const { status, json } = await this.postInfo('release', { runner }, signal);
-    if (status === 401 || status === 403) throw new KeyRefused(status);
+    checkAccess(status, json);
     if (status === 404) return {};
     if (status >= 500) throw new Unavailable(`status ${String(status)}`);
     const parsed = releaseResponseSchema.safeParse(json);
@@ -96,7 +124,7 @@ export class RunnerClient {
   /** The secrets the roles this key may sign in as need, by name. A Hoʻike from before it answers 404: then none are known. */
   async signInNames(): Promise<SignInNeed[]> {
     const { status, json } = await this.post('sign-in-names', { contract: CONTRACT_VERSION });
-    if (status === 401 || status === 403) throw new KeyRefused(status);
+    checkAccess(status, json);
     if (status === 404) return [];
     const parsed = signInNamesResponseSchema.safeParse(json);
     if (status !== 200 || !parsed.success) throw new RequestRefused(status, codeOf(json));
@@ -105,7 +133,7 @@ export class RunnerClient {
 
   async heartbeat(jobs: Array<{ jobId: string; leaseId: string }>): Promise<HeartbeatResponse> {
     const { status, json } = await this.post('heartbeat', { contract: CONTRACT_VERSION, jobs });
-    if (status === 401 || status === 403) throw new KeyRefused(status);
+    checkAccess(status, json);
     if (status >= 500) throw new Unavailable(`status ${String(status)}`);
     const parsed = heartbeatResponseSchema.safeParse(json);
     if (status !== 200 || !parsed.success) throw new RequestRefused(status, codeOf(json));
@@ -115,7 +143,7 @@ export class RunnerClient {
   /** `lost` comes back as an answer, not an error: a 409 means the lease is gone. */
   async events(lease: { jobId: string; leaseId: string }, events: JobEvent[]): Promise<EventsResponse> {
     const { status, json } = await this.post('events', { contract: CONTRACT_VERSION, ...lease, events });
-    if (status === 401 || status === 403) throw new KeyRefused(status);
+    checkAccess(status, json);
     if (status === 409) return { accepted: 0, repeated: 0, state: 'lost' };
     if (status >= 500) throw new Unavailable(`status ${String(status)}`);
     const parsed = eventsResponseSchema.safeParse(json);
@@ -127,6 +155,8 @@ export class RunnerClient {
   async sendPicture(lease: { jobId: string; leaseId: string }, { step, image, sha256 }: Parameters<PictureSink['keep']>[0], signal?: AbortSignal): Promise<string> {
     const { contentType, bytes } = image;
     const { status, json } = await this.post('uploads', { contract: CONTRACT_VERSION, ...lease, files: [{ ref: 'picture', step, contentType, bytes: bytes.byteLength, sha256 }] }, signal);
+    // A block in the way is tried again; a refused key is said as before, as a picture that got no link.
+    try { checkAccess(status, json); } catch (err) { if (err instanceof Blocked) throw err; }
     if (status >= 500 && status !== 501) throw new Unavailable(`status ${String(status)}`);
     if (status !== 200) throw new PictureNotSent(`Hoʻike gave no link for it (${codeOf(json)}, ${String(status)})`);
     const parsed = uploadResponseSchema.safeParse(json);
@@ -163,8 +193,8 @@ export class RunnerClient {
 
   /** A live session's commands and answers. `lost` is an answer here too. */
   async session(lease: { jobId: string; leaseId: string }, body: { have: string[]; answers: SessionAnswer[]; waitMs: number }, signal?: AbortSignal): Promise<SessionResponse> {
-    const { status, json } = await this.post('session', { contract: CONTRACT_VERSION, ...lease, ...body }, signal);
-    if (status === 401 || status === 403) throw new KeyRefused(status);
+    const { status, json } = await this.post('session', { contract: CONTRACT_VERSION, ...lease, ...body }, signal, body.waitMs);
+    checkAccess(status, json);
     if (status === 409) return { state: 'lost', commands: [] };
     if (status >= 500) throw new Unavailable(`status ${String(status)}`);
     const parsed = sessionResponseSchema.safeParse(json);

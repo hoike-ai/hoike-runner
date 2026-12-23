@@ -6,6 +6,7 @@ import { liveSecrets } from '../secrets/live.js';
 import type { SecretStore } from '../secrets/store.js';
 import { KeyRefused, RequestRefused, RunnerClient } from '../serve/client.js';
 import { ConfigError } from '../serve/config.js';
+import { describeError } from '../serve/describe-error.js';
 import type { Job } from '../contract/index.js';
 import { jobFailed, makeExecutor, type ExecutorDeps } from '../serve/execute.js';
 import { CUSTOMER_KINDS, Pool, serve, type JobExecutor, type ServeOptions } from '../serve/serve.js';
@@ -367,7 +368,7 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
   try {
     const served = await serve({
       client, config, version: deps.version, platform: `${platform()}-${arch()}`, kinds: CUSTOMER_KINDS,
-      execute, signal: shared.signal, log, hoikeUrl: config.url, pool: shared.pool,
+      execute, signal: shared.signal, log, hoikeUrl: config.url, pool: shared.pool, secretValues: () => shared.secrets.values(),
       ...(shared.drain !== undefined ? { drain: shared.drain } : {}),
       ...(deps.sleep ? { sleep: deps.sleep } : {}),
       ...(deps.source !== undefined ? { source: deps.source } : {}),
@@ -389,7 +390,7 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
       log('This runner is too old for Hoʻike now. Copy the command from Hoʻike and run it again to get the current one.');
       return 1;
     }
-    log(`The runner stopped: ${err instanceof Error ? err.message : 'error'}`);
+    log(`The runner stopped: ${describeError(err, shared.secrets.values())}`);
     return 1;
   }
 }

@@ -13,11 +13,15 @@ import { hostPortsOf, inContainer, startHostForwarder, type HostAccess } from '.
 import { askHidden, askShown, dropRetiredSessions, runSecretsCommand, warnMissingSecrets } from '../secrets/command.js';
 import { savedSessionsOf } from '../secrets/saved-sessions.js';
 import { liveSecrets } from '../secrets/live.js';
+import type { SecretStore } from '../secrets/store.js';
 import { CUSTOMER_KINDS, serve } from '../serve/serve.js';
 import { startRunner, UPDATED, type Served } from '../start/start.js';
-import { appDirOf, installApp, launchOf, stagedCopy, switchToStaged } from '../setup/app.js';
+import { describeError } from '../serve/describe-error.js';
+import { appDirOf, installApp, installedParts, launchOf, stagedCopy, switchToStaged } from '../setup/app.js';
 import { claudeCode } from '../setup/claude.js';
-import { allProducts, configDirOf, foldOldProductsWaiting, noteClaim, readKeyFile } from '../setup/files.js';
+import { allProducts, configDirOf, foldOldProductsWaiting, noteClaim, readKeyFile, runnerLogOf } from '../setup/files.js';
+import { capLog } from '../setup/log-cap.js';
+import { storedNodes } from '../setup/stored-node.js';
 import type { RunnerUpdate, SignInNeed } from '../contract/index.js';
 import { crashed, endOf, markPending, markWorking, readInstalls, skip, skippedWhy, startOf, stopAsked, unskip } from '../update/installs.js';
 import { CONFIG_WAIT_MS, LockBusy, lockFileOf, takeLock, unlock, waitForLock, withLockSync } from '../update/lock.js';
@@ -29,7 +33,7 @@ import { installedReleaseOf, installedSourceOf, installUpdate, npmStage, refused
 import { moveToOneRunner, oldRunnersOf } from '../setup/migrate.js';
 import { runnerProcess, stopFrom, type Started } from '../setup/process.js';
 import { launchdServices, runCommand, SERVICE_MARK, serviceRunner, systemdServices, type Exec } from '../setup/service.js';
-import { runSetup, runStatus, runStop, servedOf } from '../setup/setup.js';
+import { runSetup, runStatus, runStop, servedOf, SETUP_USAGE } from '../setup/setup.js';
 import { runUninstall } from '../setup/uninstall.js';
 
 // hoike-runner setup   on your own computer, in your project: signs in through the browser, keeps the key, starts the runner in the background, adds Hoʻike to Claude Code
@@ -70,6 +74,7 @@ async function main(argv: string[]): Promise<number> {
   const [command] = argv;
   // What a new copy is asked before it is put in place (`setup/app.ts`): answering at all says it loads.
   if (command === '--version') { process.stdout.write(`hoike-runner ${BUILD}\n`); return 0; }
+  if (command === 'setup' && (argv.includes('--help') || argv.includes('-h'))) { process.stdout.write(`${SETUP_USAGE}\n`); return 0; }
   if (command === 'setup' || command === 'stop' || command === 'status' || command === 'uninstall' || command === 'update') return runSetupCommand(command, argv.slice(1));
   if (command === 'start') return runStart(argv.slice(1));
   if (command === 'unlock') return runUnlock();
@@ -77,7 +82,9 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'serve') return runServe();
   // Only this command needs the MCP server's library: it is read when it is used.
   if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log, BUILD);
-  process.stderr.write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set <name> [--site <origin>] | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>]\n'
+  // Asked for, the usage is the answer; otherwise it says what was wrong.
+  const asked = command === undefined || command === '--help' || command === '-h';
+  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set <name> [--site <origin>] | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>]\n'
     + '\n  setup                    adds the product to this computer’s one runner, which serves every product set up here, and starts it.\n'
     + '  setup --no-auto-update   the runner doesn’t install Hoʻike’s new releases by itself; it says when one is available. --auto-update turns it on again.\n'
     + '  stop --product <key>     the runner stops serving that product and goes on for the others. Without --product it stops.\n'
@@ -87,7 +94,7 @@ async function main(argv: string[]): Promise<number> {
     + '  uninstall                removes the runner from this computer (services, keys, settings, saved sessions, secrets), to move it elsewhere.\n'
     + '                           Hoʻike keeps your product and results. Claude Code is left as it is.\n'
     + '  uninstall --everything   also removes Claude Code’s hoike entry for this folder, revokes its token and deletes ./.hoike/, to start over.\n');
-  return command === undefined || command === '--help' || command === '-h' ? 0 : 2;
+  return asked ? 0 : 2;
 }
 
 /** npm, given longer than the other commands: it copies the runner into its own folder. */
@@ -217,7 +224,10 @@ async function setupCommand(command: 'setup' | 'stop' | 'status' | 'uninstall' |
     });
   }
   if (command === 'stop') return runStop({ argv, env, home, say, runner });
-  if (command === 'status') return runStatus({ argv, env, home, say, runner, build: BUILD });
+  if (command === 'status') {
+    const nodes = (): string[] => storedNodes([...installedParts(env, home).commands, ...(manager?.installed() ?? []).map((s) => s.file)]);
+    return runStatus({ argv, env, home, say, runner, build: BUILD, storedNodes: nodes });
+  }
   if (command === 'update') {
     return runUpdate({
       argv, env, home, say, runner, moveOld: () => moveOld(),
@@ -280,6 +290,8 @@ async function runStart(argv: string[]): Promise<number> {
   const configMode = argv.length === 0 && (started['HOIKE_RUNNER_KEY'] ?? '').trim() === '' && (started['HOIKE_RUNNER_KEY_FILE'] ?? '').trim() === '';
   const dir = setupDirOf(started, home, configMode);
   const one = oneRunner(started, home, say);
+  // The one runner's output goes to its log, which only grows: cut down here, at each start.
+  if (configMode || asService) capLog(runnerLogOf(one.dir));
   const abort = new AbortController();
   for (const sig of ['SIGTERM', 'SIGINT'] as const) {
     process.once(sig, () => {
@@ -410,7 +422,7 @@ async function runServe(): Promise<number> {
   }
   // What only a customer's runner has: its own settings, named secrets, and the way to apps on the computer around its container. Hoʻike's own runner is given none of them: a test sign-in comes with the lease of the job that needs it.
   let settings = DEFAULT_RUNNER_SETTINGS;
-  let secrets;
+  let secrets: SecretStore | undefined;
   let hostAccess: HostAccess | undefined;
   if (config.keyType === 'customer') {
     try {
@@ -438,17 +450,17 @@ async function runServe(): Promise<number> {
     await serve({
       hoikeUrl: config.url,
       client,
-      config, version: VERSION, platform: `${platform()}-${arch()}`, ...(SOURCE !== undefined ? { source: SOURCE } : {}), kinds: config.keyType === 'customer' ? CUSTOMER_KINDS : ['journey', 'sweep', 'sign_in_check', 'session'],
+      config, version: VERSION, platform: `${platform()}-${arch()}`, secretValues: () => secrets?.values() ?? {}, ...(SOURCE !== undefined ? { source: SOURCE } : {}), kinds: config.keyType === 'customer' ? CUSTOMER_KINDS : ['journey', 'sweep', 'sign_in_check', 'session'],
       execute: makeExecutor({ keyType: config.keyType, version: VERSION, settings, maxSessions: config.concurrency, ...(secrets !== undefined ? { secrets } : {}), ...(savedSessions !== undefined ? { savedSessions } : {}), ...(hostAccess !== undefined ? { hostAccess } : {}) }), signal: abort.signal, log,
     });
     return 0;
   } catch (err) {
     if (err instanceof KeyRefused) { log('Hoʻike refused this runner’s key. Make a new one and start the runner again.'); return 77; }
-    log(`stopped: ${err instanceof Error ? err.message : 'error'}`);
+    log(`stopped: ${describeError(err, secrets?.values())}`);
     return 1;
   } finally {
     await hostAccess?.close();
   }
 }
 
-main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err: unknown) => { log(`stopped: ${err instanceof Error ? err.name : 'error'}`); process.exitCode = 1; });
+main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err: unknown) => { log(`stopped: ${describeError(err)}`); process.exitCode = 1; });

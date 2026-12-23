@@ -24,6 +24,24 @@ export interface Who {
   boot?: () => string;
   /** When the computer last started, in ms. */
   bootedAt?: () => number;
+  /** Told once when a wait for the lock passes `SAY_WAIT_MS`. Default: one line on stderr. */
+  waiting?: (holder: number) => void;
+}
+
+const SAY_WAIT_MS = 2_000;
+
+/** Calls `waiting` once, the first time it is asked after the wait has passed `SAY_WAIT_MS`. */
+function waitSayer(who: Who, now: () => number): (holder: number) => void {
+  const since = now();
+  let said = false;
+  const waiting = who.waiting ?? ((holder: number): void => {
+    process.stderr.write(`Waiting for another change of this computer’s runner to finish${holder > 0 ? ` (process ${String(holder)})` : ''}…\n`);
+  });
+  return (holder) => {
+    if (said || now() - since <= SAY_WAIT_MS) return;
+    said = true;
+    waiting(holder);
+  };
 }
 
 /** Whether a process is going. Permission refused still means it is. */
@@ -206,9 +224,11 @@ export function takeLock(dir: string, who: Who = {}): Lock {
 export async function waitForLock(dir: string, ms: number, sleep: (ms: number) => Promise<void>, who: Who = {}, signal?: AbortSignal): Promise<Lock> {
   const now = who.now ?? Date.now;
   const until = now() + ms;
+  const say = waitSayer(who, now);
   for (;;) {
     const lock = takeLock(dir, who);
     if (lock.ok || now() >= until || signal?.aborted === true) return lock;
+    say(lock.holder);
     await sleep(500);
   }
 }
@@ -233,12 +253,14 @@ export const CONFIG_WAIT_MS = 6 * 60_000;
 export function withLockSync<T>(dir: string, fn: () => T, ms = CONFIG_WAIT_MS, who: Who = {}): T {
   const now = who.now ?? Date.now;
   const until = now() + ms;
+  const say = waitSayer(who, now);
   for (;;) {
     const lock = takeLock(dir, who);
     if (lock.ok) {
       try { return fn(); } finally { lock.release(); }
     }
     if (now() >= until) throw new LockBusy(lock.holder);
+    say(lock.holder);
     pauseSync(25 + Math.floor(Math.random() * 50));
   }
 }

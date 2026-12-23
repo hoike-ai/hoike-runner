@@ -3,8 +3,9 @@ import type { UpdateOutcome } from '../update/update.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import type { PictureSink } from '../picture/keeper.js';
 import { secretStoreOf, type SecretStore } from '../secrets/store.js';
-import { KeyRefused, PictureNotSent, RequestRefused, Unavailable, type RunnerClient } from './client.js';
+import { Blocked, BLOCKED_WORDS, KeyRefused, PictureNotSent, RequestRefused, Unavailable, type RunnerClient } from './client.js';
 import type { ServeConfig } from './config.js';
+import { describeError } from './describe-error.js';
 import { Pool } from './pool.js';
 
 export { Pool };
@@ -60,6 +61,8 @@ export interface ServeOptions {
   release?: number;
   /** Aborted: ask for no more work, let the jobs held finish, and end (the product is no longer served, or is served again otherwise). `signal` still stops them. */
   drain?: AbortSignal;
+  /** The saved secrets' values by name, so that a failed job's message never prints one. */
+  secretValues?: () => Readonly<Record<string, string>>;
 }
 
 export interface Updates {
@@ -149,7 +152,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
         for (const h of held.values()) if (!answer.jobs.some((a) => a.jobId === h.jobId)) { h.lost = true; h.abort.abort(); }
       } catch (err) {
         if (err instanceof KeyRefused) { fatal = err; for (const h of held.values()) { h.lost = true; h.abort.abort(); } }
-        else log(`heartbeat failed: ${errorName(err)}`);
+        else log(`heartbeat failed: ${err instanceof Blocked ? `${BLOCKED_WORDS} (status ${String(err.status)})` : errorName(err)}`);
       }
     }
   })();
@@ -173,6 +176,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
         } catch (err) {
           if (h.lost || err instanceof KeyRefused) { if (err instanceof KeyRefused) fatal = err; h.lost = true; abort.abort(); throw err; }
           if (!(err instanceof Unavailable)) throw err;
+          if (err instanceof Blocked && !(last instanceof Blocked)) log(`job ${job.jobId}: can’t send its results: ${err.detail}. I’ll keep trying.`);
           last = err;
           await sleep(retry.baseMs * 2 ** attempt, opts.signal);
         }
@@ -214,14 +218,15 @@ export async function serve(opts: ServeOptions): Promise<Served> {
         }
       }
     };
-    const run: JobRun = { emit, exchange, ...(keepPicture !== undefined ? { keepPicture } : {}), ...(answer.secrets !== undefined ? { secrets: secretStoreOf(answer.secrets) } : {}), signal: abort.signal, get lost() { return h.lost; } };
+    const leased = answer.secrets !== undefined ? secretStoreOf(answer.secrets) : undefined;
+    const run: JobRun = { emit, exchange, ...(keepPicture !== undefined ? { keepPicture } : {}), ...(leased !== undefined ? { secrets: leased } : {}), signal: abort.signal, get lost() { return h.lost; } };
     held.set(job.jobId, h);
     h.done = (async (): Promise<void> => {
       log(`job ${job.jobId}: ${job.kind} started`);
       try {
         await opts.execute(job, run);
       } catch (err) {
-        log(`job ${job.jobId}: failed (${errorName(err)})`);
+        log(`job ${job.jobId}: failed: ${describeError(err, { ...opts.secretValues?.(), ...leased?.values() })}`);
       }
       if (!sentFinished && !h.lost) {
         // The executor ended without a result. Hoʻike would call it lost after the lease runs out; say what happened now.
@@ -393,10 +398,11 @@ export async function serve(opts: ServeOptions): Promise<Served> {
 
 /** In words for whoever is watching the runner. A refused key is not here: that ends the runner. */
 function claimProblem(err: unknown, hoikeUrl = 'Hoʻike'): string {
+  if (err instanceof Blocked) return `Can’t use ${hoikeUrl}: ${BLOCKED_WORDS} (status ${String(err.status)}). Check for a firewall, proxy, VPN or network sign-in page; I’ll keep trying.`;
   if (err instanceof Unavailable) return `Can’t reach ${hoikeUrl} (${err.detail}). Check your internet connection; I’ll keep trying.`;
   if (err instanceof RequestRefused && err.code === 'runners_off') return 'Hoʻike isn’t accepting runners right now: they are turned off on the server. I’ll keep trying.';
   if (err instanceof RequestRefused) return `Hoʻike refused the request for work (${err.code}, ${String(err.status)}). I’ll keep trying.`;
-  return `Asking Hoʻike for work failed (${errorName(err)}). I’ll keep trying.`;
+  return `Asking Hoʻike for work failed (${describeError(err)}). I’ll keep trying.`;
 }
 
 const errorName = (e: unknown): string => (e instanceof Error ? e.name : 'error');
