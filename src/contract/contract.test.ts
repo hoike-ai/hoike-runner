@@ -54,6 +54,11 @@ describe('versions', () => {
     expect(checkRunnerVersion({ contract: 4, version: '2.0.0' }, policy)).toMatchObject({ ok: false, code: 'runner_too_new' });
   });
 
+  it('a runner that can\'t open protected previews (contract 7) is told to update', () => {
+    expect(checkRunnerVersion({ contract: 7, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
+    expect(checkRunnerVersion({ contract: 8, version: '1.0.0' })).toEqual({ ok: true });
+  });
+
   it('compares releases as numbers; an unreadable version or a pre-release of the minimum is too old', () => {
     const verdict = (version: string): boolean => checkRunnerVersion({ contract: CONTRACT_VERSION, version }, { minRunner: '1.10.0' }).ok;
     expect([verdict('1.10.0'), verdict('1.11.0'), verdict('2.0.0'), verdict('1.9.9'), verdict('1.10.0-rc.1'), verdict('latest')]).toEqual([true, true, true, false, false, false]);
@@ -129,6 +134,34 @@ describe('what a job may ask for', () => {
   });
 });
 
+describe('a journey on a protected preview', () => {
+  const access = { origin: SITE, header: 'x-vercel-protection-bypass', secret: 'preview_bypass' };
+  const with_ = (over: Raw = {}, change: (j: Raw) => void = () => undefined): Raw => job((j) => { j.target.previewAccess = { ...access, ...over }; change(j); });
+  const mine = { keyType: 'customer' } as const;
+
+  it('names a header, a secret and the one origin it goes to; only a customer\'s runner takes it', async () => {
+    expect(await answer(with_(), mine)).toBe('ok');
+    expect(await answer(with_())).toBe('invalid');
+  });
+
+  it('is refused for an origin that isn\'t the job\'s, a way others can read, or a value', async () => {
+    for (const origin of ['https://elsewhere.test', `${SITE}/shop`, 'https://sub.books.test']) expect(await answer(with_({ origin }), mine), origin).toBe('invalid');
+    expect(await answer(with_({ origin: 'http://books.test' }, moveTo('http://books.test')), mine)).toBe('invalid');
+    expect(await answer(with_({ origin: 'http://localhost:3000' }, moveTo('http://localhost:3000')), mine)).toBe('ok');
+    expect(await answer(with_({ value: 'anything' }), mine)).toBe('invalid');
+    expect(await answer(with_({ secret: 'Not A Name' }), mine)).toBe('invalid');
+  });
+
+  it('never replaces a header the browser or the app sends itself', async () => {
+    for (const header of ['authorization', 'cookie', 'host', 'origin', 'X-Upper', 'x-', 'x-a\r\nb', 'x-a: b']) expect(await answer(with_({ header }), mine), header).toBe('invalid');
+    expect(await answer(with_({ header: 'cf-access-client-secret' }), mine)).toBe('ok');
+  });
+
+  it('is for a journey alone', async () => {
+    expect(await answer(with_({}, (j) => { j.kind = 'session'; j.capture = 'light'; j.work = { role: 'anonymous', idleSeconds: 600 }; }), mine)).toBe('invalid');
+  });
+});
+
 describe('an open job from Hoʻike: it changes data, with no setting needed', () => {
   const site = (origin: string, over: Raw = {}): Raw => ({ origin, marking: 'test', ...over });
   const settings = (...sites: Raw[]): RunnerSettings => runnerSettingsSchema.parse({ sites, allowOpenWrites: false, productionHosts: [] });
@@ -143,9 +176,28 @@ describe('an open job from Hoʻike: it changes data, with no setting needed', ()
 
   it('is refused with a hosted key, whatever the settings, and the answer says to use your own runner', async () => {
     const r = await asked(open(), { keyType: 'hosted', settings: settings(site(SITE)) });
-    expect(r).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining('Use your own runner') });
-    expect(r.message).toContain('domain is verified');
+    expect(r).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining('use your own runner') });
+    expect(r.message).toContain('is verified');
     expect(await asked(open(), { keyType: 'hosted', sitesCheckedByRunner: true })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+  });
+
+  it('is taken by Hoʻike\'s own runner only when every address is on a verified host, that exact host', async () => {
+    const host = new URL(SITE).hostname;
+    const verified = (hosts: string[], change: (j: Raw) => void = () => undefined): Raw => open((j) => { change(j); j.safety.verifiedHosts = hosts; });
+    expect(await asked(verified([host]), { keyType: 'hosted' })).toMatchObject({ ok: true });
+    for (const hosts of [[], [`www.${host}`], [host.split('.').slice(1).join('.')]]) expect(await asked(verified(hosts), { keyType: 'hosted' }), hosts.join()).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+    const wider = (j: Raw): void => { j.target.allowedOrigins = [...j.target.allowedOrigins, 'https://elsewhere.test']; j.safety.rules.origins = [...j.safety.rules.origins, 'https://elsewhere.test']; };
+    expect(await asked(verified([host], wider), { keyType: 'hosted' })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
+    // A verified host that is a production one, or a private address, is refused all the same.
+    expect(await asked(verified([host], (j) => { j.target.productionHosts = [host]; }), { keyType: 'hosted' })).toMatchObject({ ok: false, code: 'env_not_staging' });
+    expect(await acceptJob(verified([host]), { keyType: 'hosted', lookup: async () => [{ address: '10.0.0.1', family: 4 }] })).toMatchObject({ ok: false, code: 'env_not_public' });
+  });
+
+  it('a verified host opens nothing else on Hoʻike\'s own runner: no scoped writes, and no direct use', () => {
+    const at = { keyType: 'hosted', origins: [SITE], settings: settings(site(SITE)), verifiedHosts: [new URL(SITE).hostname] } as const;
+    expect(writeModeVerdict('open', { ...at, from: 'job' })).toEqual({ ok: true });
+    expect(writeModeVerdict('scoped', { ...at, from: 'job' }).ok).toBe(false);
+    expect(writeModeVerdict('open', { ...at, from: 'direct' }).ok).toBe(false);
   });
 
   it('a settings file that still has unattendedWrites loads, and the key changes nothing', async () => {

@@ -75,10 +75,11 @@ export async function acceptJob(raw: unknown, ctx: AcceptContext): Promise<Accep
 
   const { writes, rules } = job.safety;
   const leftToRunner = writes === 'open' && ctx.keyType === 'customer' && ctx.sitesCheckedByRunner === true;
-  const mode = leftToRunner ? { ok: true as const } : writeModeVerdict(writes, { from: 'job', keyType: ctx.keyType, origins: writes === 'open' ? originsOf(addresses) : job.target.allowedOrigins, settings });
+  const mode = leftToRunner ? { ok: true as const } : writeModeVerdict(writes, { from: 'job', keyType: ctx.keyType, origins: writes === 'open' ? originsOf(addresses) : job.target.allowedOrigins, settings, verifiedHosts: job.safety.verifiedHosts });
   if (!mode.ok) return refused('writes_not_allowed', mode.why);
 
   if (ctx.keyType === 'hosted') {
+    if (job.target.previewAccess !== undefined) return refused('invalid', 'Hoʻike\'s own runner has no secret that opens a protected preview: only the customer\'s own runner does.');
     // An exception to "no writes" is a way to write. The hosted runner takes none.
     if (!rules.everyPath || rules.ignoredPaths.length > 0 || rules.readPaths.length > 0) return refused('writes_not_allowed', 'Hoʻike\'s own runner refuses every write on every path, and this job makes an exception.');
     // Its values are for the sign-in alone: a step of the journey that typed one would put it in a picture. The customer's own runner types them in steps.

@@ -80,11 +80,12 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'unlock') return runUnlock();
   if (command === 'secrets') return runSecrets(argv.slice(1));
   if (command === 'serve') return runServe();
+  if (command === 'check') return (await import('../ci/check.js')).runCheck(argv.slice(1), { env: process.env, version: VERSION, say: (line) => { process.stderr.write(`${line}\n`); } });
   // Only this command needs the MCP server's library: it is read when it is used.
   if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log, BUILD);
   // Asked for, the usage is the answer; otherwise it says what was wrong.
   const asked = command === undefined || command === '--help' || command === '-h';
-  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set <name> [--site <origin>] | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>]\n'
+  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set <name> [--site <origin>] | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>] | check --product <key> [--url <address>] [--runner here] [--help]\n'
     + '\n  setup                    adds the product to this computer’s one runner, which serves every product set up here, and starts it.\n'
     + '  setup --no-auto-update   the runner doesn’t install Hoʻike’s new releases by itself; it says when one is available. --auto-update turns it on again.\n'
     + '  stop --product <key>     the runner stops serving that product and goes on for the others. Without --product it stops.\n'

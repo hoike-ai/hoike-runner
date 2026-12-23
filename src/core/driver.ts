@@ -284,6 +284,11 @@ export interface BrowserDriver {
    */
   typePrivately?(event: EngineEvent, guard?: { origins: readonly string[]; inFrame: boolean }): Promise<void>;
   /**
+   * Optional capability: `open`, with headers that every later request to the address's own origin carries, and no request to another. Their values are kept out of the command log
+   * and out of the process list. Only the opening of a protected preview calls it, on the browser itself, so a wrapper does NOT forward it: no step can reach it.
+   */
+  openWithHeaders?(url: string, headers: Readonly<Record<string, string>>): Promise<void>;
+  /**
    * Optional capability (PW1): the browser's cookies and local storage written to `path` (a whole path), in Playwright's `storageState` shape, and read back into this browser.
    * Only session reuse calls them, on the browser itself, so a wrapper does NOT forward them: no step can reach them.
    */

@@ -1,0 +1,64 @@
+name: Hoʻike check
+description: Check a pull request's journeys on its preview, or on the app this job starts.
+inputs:
+  product:
+    description: The product's key in Hoʻike.
+    required: true
+  url:
+    description: Where the preview, or the app this job started, answers.
+    required: false
+  runner:
+    description: "`here` runs the journeys in this job, for an app with no public address. Test passwords are read from HOIKE_SECRET_<NAME>."
+    required: false
+  wait:
+    description: "`true` waits for the result even when Hoʻike reports it on the pull request itself."
+    required: false
+  app-key:
+    description: Which of the product's apps the address is, when it has several.
+    required: false
+  hoike:
+    description: The Hoʻike address.
+    required: false
+  github-token:
+    description: Used to write the pull request's comment when no GitHub App is connected.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - name: Install the runner
+      shell: bash
+      env:
+        HOIKE_SOURCE: ${{ github.action_path }}/..
+        HOIKE_WITH_BROWSER: ${{ inputs.runner }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/hoike-runner"
+        cd "$RUNNER_TEMP/hoike-runner"
+        npm pack --ignore-scripts --silent "$HOIKE_SOURCE" >/dev/null
+        packages=(./hoike-runner-*.tgz)
+        if [ "$HOIKE_WITH_BROWSER" = here ]; then
+          version="$(node -p 'require(process.argv[1]).hoikeRunner.agentBrowser' "$HOIKE_SOURCE/package.json")"
+          packages+=("agent-browser@$version")
+        fi
+        npm install --no-audit --no-fund --no-save "${packages[@]}"
+        if [ "$HOIKE_WITH_BROWSER" = here ]; then npx agent-browser install --with-deps; fi
+    - name: Check the pull request
+      shell: bash
+      env:
+        HOIKE_PRODUCT: ${{ inputs.product }}
+        HOIKE_PREVIEW_URL: ${{ inputs.url }}
+        HOIKE_WHERE: ${{ inputs.runner }}
+        HOIKE_WAIT: ${{ inputs.wait }}
+        HOIKE_APP_KEY: ${{ inputs.app-key }}
+        HOIKE_ADDRESS: ${{ inputs.hoike }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        args=(--product "$HOIKE_PRODUCT" --url "$HOIKE_PREVIEW_URL" --runner "$HOIKE_WHERE" --app-key "$HOIKE_APP_KEY" --hoike "$HOIKE_ADDRESS")
+        if [ "$HOIKE_WAIT" = true ]; then args+=(--wait); fi
+        # The browser installed beside the runner is found on PATH; git runs in the checkout.
+        PATH="$RUNNER_TEMP/hoike-runner/node_modules/.bin:$PATH" hoike-runner check "${args[@]}"

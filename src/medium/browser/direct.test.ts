@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { directExec, messageFor, PACE_MS } from './direct.js';
+import { directExec, messageFor, openWithHeaders, PACE_MS } from './direct.js';
 import type { ExecFn, ExecOptions } from './cli.js';
 
 // The direct way to agent-browser's daemon, against a stand-in daemon on a socket of its own. What it must never do: send what it does not know exactly, send a
@@ -179,6 +179,27 @@ describe.skipIf(process.platform === 'win32')('directExec', () => {
       setTimeout(() => ac.abort(), 50);
       const aborted = await x('agent-browser', ['--json', '--session', 's1', 'get', 'title'], opts({ signal: ac.signal }));
       expect(aborted).toMatchObject({ exitCode: 1, aborted: true });
+      expect(fallbackCalls).toEqual([]);
+    } finally { await d.close(); }
+  });
+
+  it('opens an address with headers through the daemon only: with none of the known version it sends nothing, and never goes to the command line', async () => {
+    const value = `${'bypass'}-4f1c-value`;
+    const go = () => openWithHeaders({ session: 's1', env, url: 'https://preview.test/', headers: { 'x-open': value }, timeoutMs: 5_000 });
+    const said = () => go().then(() => 'opened', (e: Error) => { expect(String(e.stack) + JSON.stringify(e)).not.toContain(value); return e.name; });
+    expect(await said()).toBe('HeadersUnsupportedError'); // no daemon
+    let answer: Record<string, unknown> = { success: true, data: {} };
+    const d = await daemon(join(dir, 's1.sock'), () => answer);
+    try {
+      version('0.29.1');
+      expect(await said()).toBe('HeadersUnsupportedError');
+      expect(d.received).toEqual([]);
+      version('0.27.0');
+      expect(await said()).toBe('opened');
+      expect(d.received).toEqual([{ id: expect.any(String), action: 'navigate', url: 'https://preview.test/', headers: { 'x-open': value } }]);
+      // What the browser says of a failure may repeat what it was sent, so it is not passed on.
+      answer = { success: false, error: `could not open with ${value}` };
+      expect(await said()).toBe('Error');
       expect(fallbackCalls).toEqual([]);
     } finally { await d.close(); }
   });

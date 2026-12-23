@@ -27,6 +27,7 @@ import type { StepEngine } from '../steps/types.js';
 import { startNetworkFence, type NetworkFence } from './network-fence.js';
 import { withScriptFence } from './script-fence.js';
 import { withoutSecretEntries } from './redact.js';
+import { PreviewProtected, cannotOpenPreview, openProtectedPreview, sentence, withoutPicturesOf } from './preview-access.js';
 import { SignInFailed, newSignInKey, signInSites, signInWithRecipe, signedInAlready } from './sign-in.js';
 import { putSession, secretsOfLoginService, sessionFromLoginService, type LoginService } from './login-service.js';
 
@@ -170,6 +171,9 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
   const productionHosts = [...target.productionHosts, ...deps.settings.productionHosts];
   const allowedOrigins = [...new Set([...target.allowedOrigins, ...rules.identityOrigins])];
   if (signIn.how === 'recipe' && deps.secrets === undefined) throw new SignInFailed('This runner has no named secrets, so it cannot sign in with a recipe.');
+  const access = target.previewAccess;
+  const locked = cannotOpenPreview(access, deps.secrets);
+  if (locked !== undefined) throw new PreviewProtected(sentence(locked));
   const away = await deps.hostAccess?.unreachable(target.baseUrl);
   if (away !== undefined) throw new Unreachable(away);
   const upstream = deps.env['HOIKE_EGRESS_PROXY']?.trim();
@@ -209,7 +213,9 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     let typingOpen = true;
     let here = [...allowedOrigins, ...(signIn.how === 'recipe' ? signIn.origins : [])];
     // A session from the login service needs the wall too, secrets or none: what it holds is taken out of everything the page says.
-    const d = deps.secrets !== undefined && (deps.secrets.names().length > 0 || deps.loginService !== undefined) ? withNamedSecrets(raw, { secrets: secretsForJob(deps.secrets, jobSecrets(job)), allowedOrigins: () => here, siteless: () => (deps.secretsFromHoike === true ? here : target.allowedOrigins), typing: () => typingOpen }) : raw;
+    const wall = deps.secrets !== undefined && (deps.secrets.names().length > 0 || deps.loginService !== undefined) ? withNamedSecrets(raw, { secrets: secretsForJob(deps.secrets, jobSecrets(job)), allowedOrigins: () => here, siteless: () => (deps.secretsFromHoike === true ? here : target.allowedOrigins), typing: () => typingOpen }) : raw;
+    // With `access` the runner has a secret, so `wall` is the named-secrets one: a plain object, which can be spread.
+    const d: BrowserDriver = access !== undefined ? { ...wall, ...withoutPicturesOf(raw, deps.secrets!.get(access.secret)!.value) } : wall;
     started({ kill });
 
     // agent-browser reads the init script and the proxy when the browser STARTS, which is this first command.
@@ -218,6 +224,18 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     if (d.setDevice === undefined) {
       if (browser.device !== 'Desktop') throw new Error('this browser cannot emulate a device');
     } else await d.setDevice(browser.device);
+    const blockRoutes = async (): Promise<void> => {
+      if (rules.blockedRoutes.length > 0 && (await d.blockRoutes?.([...rules.blockedRoutes]))?.applied !== true) throw new Error('the addresses that email people or cost money could not be blocked');
+    };
+    if (access !== undefined) {
+      // Before the sign-in, which opens pages of the preview. The app itself opens here, so what it may never call is blocked first.
+      await blockRoutes();
+      try {
+        await openProtectedPreview(raw, access, deps.secrets!);
+      } catch (err) {
+        throw err instanceof PreviewProtected ? err : new Unreachable(`The preview ${access.origin} did not open.`);
+      }
+    }
     if (signInKey !== undefined) {
       const own = deps.signInWritesOnce !== true && deps.secretsFromHoike !== true;
       const service = own ? deps.loginService : undefined;
@@ -240,7 +258,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
       here = allowedOrigins;
       if (deps.signInWritesOnce === true) typingOpen = false;
     }
-    if (rules.blockedRoutes.length > 0 && (await d.blockRoutes?.([...rules.blockedRoutes]))?.applied !== true) throw new Error('the addresses that email people or cost money could not be blocked');
+    if (access === undefined) await blockRoutes();
     if ((await d.guardRequests?.(requestGuard))?.applied !== true) throw new Error('the guard that stops writes could not be installed');
     if (d.verifyInitScript !== undefined && !(await d.verifyInitScript()).applied) throw new Error('the guards did not run in the page');
 
@@ -255,7 +273,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     return { driver, fence, allowedOrigins, writePolicy: writePolicyOf(rules, mode), close, kill, lost: () => !ours && d.closedReason?.() !== undefined };
   } catch (err) {
     await kill().catch(() => undefined);
-    if (err instanceof SignInFailed) throw err;
+    if (err instanceof SignInFailed || err instanceof PreviewProtected || err instanceof Unreachable) throw err;
     throw new Error(`the browser was not opened: ${messageOf(err)}`);
   }
 }

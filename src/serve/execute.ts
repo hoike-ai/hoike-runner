@@ -11,6 +11,7 @@ import type { SavedSessions } from '../secrets/saved-sessions.js';
 import { jobSecretsOf, secretsForProduct, type SecretStore } from '../secrets/store.js';
 import { allProducts, configDirOf } from '../setup/files.js';
 import { Unreachable, openSessionBrowser, type SessionBrowser, type SessionDriverFactory } from '../session/browser.js';
+import { PreviewProtected, cannotOpenPreview, sentence } from '../session/preview-access.js';
 import { redactSecrets } from '../session/redact.js';
 import { SessionService, type SessionEnd } from '../session/service.js';
 import { SignInFailed, cannotSignIn } from '../session/sign-in.js';
@@ -146,6 +147,12 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
         return;
       }
     }
+    // A protected preview is opened with a secret of this computer's own. Without it nothing here could pass, and nothing would be the app's fault.
+    const locked = cannotOpenPreview(job.target.previewAccess, secrets);
+    if (locked !== undefined) {
+      await emit(failed(job, 'preview_protected', sentence(locked)));
+      return;
+    }
     // The login service's secrets are named by this computer's own sign-in file, not by the job. A recipe sees only the secrets the job lists; every value still redacts what is sent (`emit`).
     const unable = loginService !== undefined ? cannotUseLoginService(loginService, secrets) : cannotSignIn(job, deps.keyType, secrets !== undefined ? secretsForJob(secrets, jobSecrets(job)) : undefined);
     if (unable !== undefined) {
@@ -197,6 +204,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     } catch (err) {
       if (run.lost) return;
       const [code, why] = err instanceof SignInFailed ? ['sign_in_failed', err.message] : err instanceof Unreachable ? ['app_unreachable', err.message]
+        : err instanceof PreviewProtected ? ['preview_protected', err.message]
         // Its message could hold a secret (a step types them): the name and the code alone.
         : ['runner_error', `The browser stopped this job (${err instanceof Error ? [err.name, (err as NodeJS.ErrnoException).code].filter((w) => typeof w === 'string' && /^\w{1,60}$/.test(w)).join(', ') : 'error'}).`];
       await emit(failed(job, code!, why!)).catch(() => undefined);

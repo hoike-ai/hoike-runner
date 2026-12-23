@@ -15,7 +15,7 @@ export type JobKind = (typeof JOB_KINDS)[number];
 
 const roleSchema = z.string().min(1).max(100);
 /** A secret's name, as `{{secret.<name>}}` holds it (`SECRET_REF`). */
-const SECRET_NAME_IN_JOB = /^[a-z][a-z0-9_]{0,59}$/;
+export const SECRET_NAME_IN_JOB =/^[a-z][a-z0-9_]{0,59}$/;
 /** The most secret names one job may list. */
 export const MAX_JOB_SECRETS = 200;
 
@@ -26,6 +26,20 @@ export function secretsTypedBy(signIn: SignIn, steps: readonly { event: { kind: 
 
 /** The secrets a job may type. A job without the list may type none. */
 export const jobSecrets = (job: Pick<Job, 'secrets'>): readonly string[] => job.secrets ?? [];
+
+/** Headers an admin may have a runner add: the ones hosting services made for this, never one the app or the browser sets itself (`authorization`, `cookie`, `host`). */
+export const ACCESS_HEADER = /^(x|cf)-[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/** How a journey gets past a protected preview's sign-in page: the value of a secret of the customer's runner, sent as a header to that one origin. It holds the secret's name only. */
+const previewAccessSchema = z.object({
+  origin: originSchema,
+  header: z.string().max(100).regex(ACCESS_HEADER, 'must be a header such as x-vercel-protection-bypass'),
+  secret: z.string().regex(SECRET_NAME_IN_JOB),
+}).strict();
+export type PreviewAccess = z.infer<typeof previewAccessSchema>;
+
+/** Nothing on the way may read the value: https, or this computer itself. */
+const isPrivateWay = (origin: string): boolean => { const u = new URL(origin); return u.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname); };
 
 const targetSchema = z.object({
   product: z.object({ id: idSchema }).strict(),
@@ -40,6 +54,8 @@ const targetSchema = z.object({
    * Production hosts of the job's OWN workspace. Hoʻike's fence knows every workspace's; a job must never carry another customer's (it may go to a third party's machine).
    */
   productionHosts: z.array(hostSchema).max(1000),
+  /** A journey on a protected preview, on a customer's own runner. Absent: nothing is added to any request. */
+  previewAccess: previewAccessSchema.optional(),
 }).strict();
 export type JobTarget = z.infer<typeof targetSchema>;
 
@@ -107,7 +123,11 @@ const common = {
    * whether this runner holds it or not. Absent: none.
    */
   secrets: z.array(z.string().regex(SECRET_NAME_IN_JOB)).max(MAX_JOB_SECRETS).optional(),
-  safety: z.object({ writes: jobWriteModeSchema, rules: requestRulesSchema }).strict(),
+  safety: z.object({
+    writes: jobWriteModeSchema, rules: requestRulesSchema,
+    /** The hosts whose control the customer proved to Hoʻike. Sent only to Hoʻike's own runner, with a journey that changes data: it changes nothing on any other host. */
+    verifiedHosts: z.array(hostSchema).max(100).optional(),
+  }).strict(),
   browser: z.object({ device: deviceSchema as unknown as SchemaOf<DeviceSpec>, userAgent: z.string().min(1).max(500).optional() }).strict(),
   /** For a job whose capture is `review`. */
   review: reviewSettingsSchema.optional(),
@@ -143,6 +163,14 @@ export const jobSchema = z.discriminatedUnion('kind', [
   // An origin the browser may visit and no rule judges would be one where a write passes unseen.
   for (const [i, origin] of target.allowedOrigins.entries()) {
     if (!safety.rules.origins.includes(origin) && !safety.rules.identityOrigins.includes(origin)) bad(`no write rule covers ${origin}`, ['target', 'allowedOrigins', i]);
+  }
+
+  const access = target.previewAccess;
+  if (access !== undefined) {
+    const at = ['target', 'previewAccess'];
+    if (job.kind !== 'journey' || job.capture === 'review') bad('only a journey opens a protected preview, and it is not reviewed there', at);
+    if (!target.allowedOrigins.includes(access.origin)) bad(`${access.origin} is outside the job's allowed origins`, [...at, 'origin']);
+    else if (!isPrivateWay(access.origin)) bad('a secret is sent only over https', [...at, 'origin']);
   }
 
   if (job.work.role !== signIn.role) bad(`the work is for the role ${job.work.role}, and the job signs in as ${signIn.role}`, ['signIn', 'role']);

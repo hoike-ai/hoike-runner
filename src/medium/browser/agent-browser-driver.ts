@@ -13,12 +13,12 @@ import { CUSTOM_DEVICE_LIMITS, NAMED_DEVICES } from '../../control/devices.js';
 import type { EngineEvent } from '../../core/types.js';
 import type { InitScriptEvent } from './init-script-part.js';
 import type { BrowserAuthState } from '../../core/auth.js';
-import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, NativeDialogUnhandledError, SessionControl, VIEWPORT_PROBE, originProbe,WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
+import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, DEFAULT_COMMAND_TIMEOUT_MS, NativeDialogUnhandledError, SessionControl, VIEWPORT_PROBE, originProbe,WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
 import { closeAndKill, type CloseAndKillResult } from './session-kill.js';
 import { BOT_CHECK_SCRIPT, parseBotCheck, type BotCheckResult } from '../../screens/bot-check.js';
 import { viewportScript } from './box-probe.js';
 import { assembleInitScript, builtinInitParts, initSentinelScript, readSentinel, splitInitScriptLines, type AssembledInitScript, type ConsoleLine } from './init-script.js';
-import { directExec, nativeAgentBrowser } from './direct.js';
+import { directExec, nativeAgentBrowser, openWithHeaders } from './direct.js';
 import { dialogPolicyScript } from './dialog-shim.js';
 import { parseTarget, selectorExpression } from './target-ref.js';
 import { REDACTED, scrubKeyed, scrubMessage, scrubValue } from './scrub-output.js';
@@ -131,7 +131,16 @@ export class AgentBrowserDriver implements BrowserDriver {
   constructor(opts: {
     cli: CliRunner; rawCli?: CliRunner; guardCli?: CliRunner; onClosed?: () => Promise<void>;
     initScript?: AssembledInitScript; control?: SessionControl; killer?: (reason: 'cancelled_by_close' | 'native_dialog_unhandled') => Promise<CloseAndKillResult>;
+    /** Opens an address with headers, past the command line and so past its log and the process list. */
+    headerOpener?: (url: string, headers: Readonly<Record<string, string>>) => Promise<void>;
   }) {
+    const { headerOpener } = opts;
+    if (headerOpener !== undefined) {
+      this.openWithHeaders = async (url, headers) => {
+        this.pageMayHaveChanged();
+        try { await headerOpener(url, headers); } finally { this.pageMayHaveChanged(); }
+      };
+    }
     this.unlogged = opts.cli;
     this.cli = this.commands.wrap(opts.cli);
     this.rawCli = opts.rawCli !== undefined ? this.commands.wrap(opts.rawCli) : this.cli;
@@ -210,6 +219,9 @@ export class AgentBrowserDriver implements BrowserDriver {
       this.pageMayHaveChanged();
     }
   }
+
+  /** Present only when the driver can reach its browser without the command line (`createAgentBrowserDriver`). See BrowserDriver.openWithHeaders. */
+  openWithHeaders?: (url: string, headers: Readonly<Record<string, string>>) => Promise<void>;
 
   async saveState(path: string): Promise<void> {
     await this.cli.run(['state', 'save', path]);
@@ -1128,6 +1140,14 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
       await rm(dir, { recursive: true, force: true });
     },
     initScript: assembled, control, killer,
+    headerOpener: async (url, headers) => {
+      const tracked = control.track();
+      try {
+        await openWithHeaders({ session, env: opts.env ?? process.env, url, headers, timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS, signal: tracked.signal });
+      } finally {
+        tracked.done();
+      }
+    },
   });
   return driver;
 }

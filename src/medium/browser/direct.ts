@@ -137,7 +137,31 @@ function socketOf(session: string, env: NodeJS.ProcessEnv): string | undefined {
   }
 }
 
-const failure = (error: string): Answer => ({ success: false, data: null, error });
+/**
+ * Opens `url` with headers that the browser from then on adds to every request to that address's own origin, and to no other: a redirect that leaves the origin goes without them.
+ * It asks the daemon and nothing else. The command line would show the values in the computer's list of processes, and drops the headers of a batch without a word, so with no
+ * daemon of the known version this throws and nothing was sent. No message of its own holds a value.
+ */
+export async function openWithHeaders(o: { session: string; env: NodeJS.ProcessEnv; url: string; headers: Readonly<Record<string, string>>; timeoutMs: number; signal?: AbortSignal | undefined }): Promise<void> {
+  const socket = platform() === 'win32' ? undefined : socketOf(o.session, o.env);
+  if (socket === undefined) throw new HeadersUnsupportedError();
+  let answer: Answer;
+  try {
+    answer = await ask(socket, { action: 'navigate', url: o.url, headers: o.headers }, Date.now() + o.timeoutMs, o.signal);
+  } catch (err) {
+    if (err instanceof NotThere) throw new HeadersUnsupportedError();
+    throw new Error('the address did not open');
+  }
+  // The browser's own words are not passed on: what they hold is not known.
+  if (!answer.success) throw new Error('the address did not open');
+}
+
+/** This browser can't be given a header without showing it to other programs. */
+export class HeadersUnsupportedError extends Error {
+  constructor() { super(`this browser can't send a header safely here: it needs agent-browser ${VERSION} on macOS or Linux`); this.name = 'HeadersUnsupportedError'; }
+}
+
+const failure = (error: string): Answer =>({ success: false, data: null, error });
 
 /** An `ExecFn` that talks to the session's daemon when it can, and is `fallback` when it can't. The answers are the command line's own, to the letter that `AgentBrowserCli` reads. */
 export function directExec(fallback: ExecFn = defaultExec): ExecFn {

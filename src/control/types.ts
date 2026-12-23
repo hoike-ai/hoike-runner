@@ -282,8 +282,8 @@ export const JOURNEY_RUN_STATUSES = ['queued', 'running', 'passed', 'failed', 'e
 export type JourneyRunStatus = (typeof JOURNEY_RUN_STATUSES)[number];
 /** The statuses a journey run ends in. */
 export const JOURNEY_RUN_ENDED: ReadonlySet<string> = new Set(['passed', 'failed', 'error', 'cancelled']);
-/** Why a journey run was cancelled: a person or an agent asked, its run was cancelled, a new build stopped its run, or it timed out; its release shipped, or auto-start was turned off. `not_allowed`: it was refused before anything was opened; the summary's `message` says why and what to change. */
-export const CANCEL_REASONS = ['person', 'agent', 'run_cancelled', 'build_moved', 'timeout', 'release_shipped', 'auto_start_off', 'not_allowed'] as const;
+/** Why a journey run was cancelled: a person or an agent asked, its run was cancelled, a new build stopped its run, or it timed out; its release shipped, or auto-start was turned off. `not_allowed`: it was refused before anything was opened; the summary's `message` says why and what to change. `superseded`: a newer commit of its pull request is checked instead, or the pull request was closed. */
+export const CANCEL_REASONS = ['person', 'agent', 'run_cancelled', 'build_moved', 'timeout', 'release_shipped', 'auto_start_off', 'not_allowed', 'superseded'] as const;
 export type CancelReason = (typeof CANCEL_REASONS)[number];
 /**
  * A run: one pass over a release's build, Run 1, Run 2, numbered per release. It has a journey run per journey
@@ -335,10 +335,13 @@ export interface Run {
   counts: RunCounts;
   version: number;
 }
-/** Why an execution was made. `journey_run` belongs to a run; `legacy` is from before purposes, or a test. */
-export const JOURNEY_RUN_PURPOSES = ['journey_run', 'drafting_try', 'verification', 'recheck', 'discovery', 'sign_in_check', 'legacy'] as const;
+/**
+ * Why an execution was made. `journey_run` belongs to a run; `legacy` is from before purposes, or a test. `pull_request` belongs to a pull check: it
+ * never counts, and it says nothing about the test environment or a release.
+ */
+export const JOURNEY_RUN_PURPOSES = ['journey_run', 'drafting_try', 'verification', 'recheck', 'discovery', 'sign_in_check', 'legacy', 'pull_request'] as const;
 export type JourneyRunPurpose = (typeof JOURNEY_RUN_PURPOSES)[number];
-export const JOURNEY_RUN_TRIGGERS = ['run', 'rerun', 'drafting', 'analysis', 'verification', 'recapture', 'sign_in_check', 'legacy'] as const;
+export const JOURNEY_RUN_TRIGGERS = ['run', 'rerun', 'drafting', 'analysis', 'verification', 'recapture', 'sign_in_check', 'legacy', 'pull_request'] as const;
 export type JourneyRunTrigger = (typeof JOURNEY_RUN_TRIGGERS)[number];
 
 /**
@@ -391,6 +394,9 @@ export interface JourneyRunRecord {
   attempt?: number;
   cancelReason?: CancelReason;
   journeyId?: string;
+  /** The pull check it belongs to, and which execution of its journey there it is (purpose `pull_request` only). */
+  pullCheckId?: string;
+  pullAttempt?: number;
 }
 
 /** Where a queued run stands: `position` is 1 for the next run to start, and `ahead` is the queued runs before it. */
@@ -443,13 +449,26 @@ export interface JourneyRunLaunch {
   runner?: RunnerPlace;
   /** The sites this run changes (its workspace and host). Runs that share one wait for each other. Absent: it changes nothing, or only inside its own write scope. */
   writesTo?: string[];
+  /** The pull check this run belongs to. A preview is driven only by a run that carries one, of the same product. */
+  pullCheck?: PullCheckRun;
+}
+
+/** A pull check's execution. `preview`: on the pull request's own preview. `comparison`: the same journey version on the test environment, to see whether it fails there too. */
+export interface PullCheckRun {
+  id: string;
+  /** Which execution of its journey in the check this is, from 1. A comparison takes the next number too. */
+  attempt: number;
+  on: 'preview' | 'comparison';
+  /** How the customer's own runner gets past the preview's sign-in page: the header to send to that origin, and the name of the secret it sends. Never a value. */
+  access?: { origin: string; header: string; secret: string };
 }
 
 /**
  * Which runners may take a run. Hoʻike decides it when it queues the run. `customer`: a runner with a key of this workspace, for this product or
  * for all of them; it takes no hosted browser. `hosted`: Hoʻike's own runner, and the run takes a hosted browser place like any other.
+ * `pullCheckId`: only the runner inside that check's CI job, whose key names the check, may take it.
  */
-export type RunnerPlace = { productId: string; kind: 'journey' | 'sweep' | 'crawl' | 'sign_in_check' | 'session' } & ({ runsOn: 'customer'; workspace: string } | { runsOn: 'hosted' });
+export type RunnerPlace = { productId: string; kind: 'journey' | 'sweep' | 'crawl' | 'sign_in_check' | 'session' } & ({ runsOn: 'customer'; workspace: string; pullCheckId?: string } | { runsOn: 'hosted' });
 
 /** At most `limit` of a `group`'s runs hold a browser at once: a product's "Browsers a run may use", for what auto-start queues. */
 export interface BrowserShare {
@@ -467,11 +486,15 @@ export interface JourneyRunOrigin {
   tokenId?: string;
   /** An agent's drafting try: it goes to the journey's open proposal, if there is one when the row is written. */
   linkProposal?: boolean;
+  /** This execution cleans up after that journey run. Written with the row, so it is never itself cleaned up after. */
+  cleanupOf?: string;
   /**
    * A journey run of a run (purpose `journey_run`). `attempt` undefined takes the next one for its journey in the run, in the
    * statement that writes the row. `quarantined`: the journey was quarantined when it was queued, so it does not count.
    */
   run?: { id: string; journeyId: string; attempt?: number; quarantined?: boolean };
+  /** The pull check it belongs to (purpose `pull_request` only, which always has one). */
+  pullCheck?: Pick<PullCheckRun, 'id' | 'attempt'>;
 }
 
 /** What a diagnosis can say the failure is. Claude Code picks one; Hoʻike only stores it. */

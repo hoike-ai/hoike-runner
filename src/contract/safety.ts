@@ -281,11 +281,15 @@ function jobWriteVerdict(origins: readonly string[], settings: RunnerSettings): 
 /**
  * May this write mode be used? `from` is who asks: a job from Hoʻike, or Claude using the runner directly. `open` needs a customer's runner and no origin marked live. A job
  * needs nothing more, and no host of it may be marked live anywhere. Direct use also needs each origin marked a test site and `allowOpenWrites`. `origins` are all the job
- * would open.
+ * would open. Hoʻike's own runner takes `open` only from a job, and only when every one of those is on a host the job says is verified (`verifiedHosts`).
  */
-export function writeModeVerdict(mode: ContractWriteMode, at: { from: 'job' | 'direct'; keyType: RunnerKeyType; origins: readonly string[]; settings: RunnerSettings }): WriteModeVerdict {
+export function writeModeVerdict(mode: ContractWriteMode, at: { from: 'job' | 'direct'; keyType: RunnerKeyType; origins: readonly string[]; settings: RunnerSettings; verifiedHosts?: readonly string[] | undefined }): WriteModeVerdict {
   if (mode === 'none') return { ok: true };
-  if (at.keyType === 'hosted') return { ok: false, why: 'Hoʻike\'s own runner changes data only on a site whose domain is verified, and domain verification isn’t available yet. Use your own runner.' };
+  if (at.keyType === 'hosted') {
+    const verified = new Set((at.verifiedHosts ?? []).map(bareHost));
+    const proved = at.origins.length > 0 && at.origins.every((o) => { const h = hostOf(o); return h !== undefined && verified.has(h); });
+    if (mode !== 'open' || at.from !== 'job' || !proved) return { ok: false, why: 'Hoʻike\'s own runner changes data only for a journey, and only where the domain of every address is verified. Verify them in Settings › General, or use your own runner.' };
+  }
   const live = at.origins.find((o) => siteMarking(o, at.settings) === 'live');
   if (live !== undefined) return { ok: false, why: `${live} is marked as a live site, so the runner only looks at it.` };
   if (mode === 'scoped') return at.from === 'job' ? { ok: true } : { ok: false, why: 'Scoped writes need Hoʻike, which keeps the list of what to clean up.' };

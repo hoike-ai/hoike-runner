@@ -90,6 +90,34 @@ docker build -t hoike/runner .
 
 arm64 is built and run. amd64 builds from the same file but has not been verified on a real x86 machine.
 
+## Check pull requests from CI
+
+Hoʻike runs the journeys a pull request affects on its preview and says whether they still work. In GitHub Actions:
+
+```yaml
+on: pull_request
+permissions: { contents: read, pull-requests: write, id-token: write }
+jobs:
+  hoike:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      # deploy the preview here, or start the app
+      - uses: hoike-ai/hoike-runner/check@v1
+        with:
+          product: your-product-key
+          url: ${{ steps.deploy.outputs.url }}   # or http://localhost:3000 with runner: here
+```
+
+There is no secret to copy: the job proves which repository it is with its own identity token. An admin first adds the repository and turns pull request checks on in Hoʻike.
+
+With `runner: here` the journeys run inside the job, for an app with no public address. Hoʻike gives the job a key that works for this one check and ends after an hour. Give test passwords as `HOIKE_SECRET_<NAME>` in the step's `env`, and use test accounts only: anyone who can push a branch can read them.
+
+Other CI systems run `hoike-runner check --help`, set `HOIKE_CI_SECRET` to the product's CI signing secret, and give the repository, pull request number and commit.
+
+The command exits 0 when the check passed or Hoʻike could not finish, 1 for confirmed failures (or when your product holds the merge until Hoʻike finishes), and 2 when the setup needs fixing.
+
 ## `hoike-runner mcp`
 
 Claude starts it and talks to it over standard input and output (add it to your MCP client's configuration as a stdio server running `node bin/hoike-runner.mjs mcp`). There is no token and no listening address, so a page under test cannot call it.
@@ -192,6 +220,14 @@ hoike-runner secrets set admin_password --site https://login.example-idp.com
 ```
 
 It asks you to confirm each new site (`Type the password for admin_password on https://login.example-idp.com? [y/N]`), so it needs a terminal. Then it adds the site and keeps the value (it asks for one only when the name has none yet). A job whose recipe visits a site a secret wasn't allowed on ends before any browser opens, and its error names the site. Check it with whoever set up sign-in, and allow it only if you sign in there.
+
+**Protected previews.** Some hosting services put their own sign-in page in front of a pull request's preview. An admin names, in Hoʻike, the header that opens it (such as `x-vercel-protection-bypass`) and the name of a secret; the value stays on this computer:
+
+```sh
+hoike-runner secrets set preview_bypass
+```
+
+The runner sends it as that header to the preview's own origin, over https, and to no other site. It is taken out of logs and results, and a page that shows it is kept in no picture. A secret with `origins` goes only to a preview you allowed; the refusal gives the line that allows it. This needs macOS or Linux.
 
 ## Development
 
