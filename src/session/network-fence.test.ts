@@ -15,7 +15,7 @@ async function site(hits: string[] = []): Promise<{ port: number; hits: string[]
   return { port: (s.address() as AddressInfo).port, hits };
 }
 async function fence(o: Partial<NetworkFenceOptions> = {}): Promise<NetworkFence> {
-  const f = await startNetworkFence({ origins: [], productionHosts: [], lookup: async () => [{ address: '127.0.0.1', family: 4 }], ...o });
+  const f = await startNetworkFence({ origins: [], refusedHosts: [], lookup: async () => [{ address: '127.0.0.1', family: 4 }], ...o });
   closers.push(() => f.close());
   return f;
 }
@@ -50,9 +50,9 @@ describe('the network of a session', () => {
     expect(f.takeRefused()).toEqual([]);
   });
 
-  it('never reaches a production host, however it is written, even as an allowed origin', async () => {
+  it('never reaches a refused host, however it is written, even as an allowed origin', async () => {
     const a = await site();
-    const f = await fence({ origins: ['http://live.test'], productionHosts: ['Live.test'] });
+    const f = await fence({ origins: ['http://live.test'], refusedHosts: ['Live.test'] });
     for (const host of ['live.test', 'LIVE.test', 'live.test.']) {
       expect((await ask(f, `http://${host}:${String(a.port)}/`)).status).toBe(403);
       expect(await tunnel(f, `${host}:443`)).toBe(403);
@@ -60,10 +60,10 @@ describe('the network of a session', () => {
     expect(a.hits).toEqual([]);
   });
 
-  it('never reaches a production host or a site marked live in another spelling, and remembers what it refused', async () => {
+  it('never reaches a refused host or a site marked live in another spelling, and remembers what it refused', async () => {
     const a = await site();
     for (const [host, spellings] of [['localhost', ['127.0.0.1', '[::1]', 'app.localhost', '[::ffff:7f00:1]']], ['203.0.113.5', ['203.0.113.5', '[::ffff:cb00:7105]']]] as const) {
-      for (const [o, why] of [[{ productionHosts: [host] }, 'production host'], [{ liveHosts: [host] }, 'marked as a live site']] as const) {
+      for (const [o, why] of [[{ refusedHosts: [host] }, 'refused host'], [{ liveHosts: [host] }, 'marked as a live site']] as const) {
         const f = await fence({ origins: ['http://app.test'], ...o });
         for (const s of spellings) {
           expect((await ask(f, `http://${s}:${String(a.port)}/order`, 'POST')).status, s).toBe(403);
@@ -95,11 +95,11 @@ describe('the network of a session', () => {
     up.on('connect', (req, s) => { seen.push(`CONNECT ${req.url ?? ''}`); s.end(req.url === 'ok.test:443' ? 'HTTP/1.1 200 OK\r\n\r\n' : 'HTTP/1.1 403 Forbidden\r\n\r\n'); });
     await new Promise<void>((r) => up.listen(0, '127.0.0.1', r));
     closers.push(async () => { up.closeAllConnections(); await new Promise<void>((r) => up.close(() => r())); });
-    const f = await fence({ upstream: `http://127.0.0.1:${String((up.address() as AddressInfo).port)}`, productionHosts: ['live.test'], lookup: async () => { throw new Error('the upstream resolves names'); } });
+    const f = await fence({ upstream: `http://127.0.0.1:${String((up.address() as AddressInfo).port)}`, refusedHosts: ['live.test'], lookup: async () => { throw new Error('the upstream resolves names'); } });
     expect((await ask(f, 'http://app.test/a?b')).body).toBe('from upstream');
     expect([await tunnel(f, 'ok.test:443'), await tunnel(f, 'no.test:443'), await tunnel(f, 'live.test:443')]).toEqual([200, 403, 403]);
     expect(seen).toEqual(['http://app.test/a?b', 'CONNECT ok.test:443', 'CONNECT no.test:443']);
-    await expect(startNetworkFence({ origins: [], productionHosts: [], upstream: 'socks5://x:1' })).rejects.toThrow(/http/);
+    await expect(startNetworkFence({ origins: [], refusedHosts: [], upstream: 'socks5://x:1' })).rejects.toThrow(/http/);
   });
 
   // One 503 of the customer's own egress proxy hid every later write to that host.

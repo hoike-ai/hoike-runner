@@ -5,7 +5,7 @@ import { PNG } from 'pngjs';
 import type { PictureFingerprint } from '../contract/shared.js';
 import type { A11ySnapshot, ScreenshotImage } from '../core/driver.js';
 
-// M2: a small summary of a picture, enough to tell whether the next one differs.
+// M2 (keep a picture only when it matters): a small summary of a picture, enough to tell whether the next one differs.
 // Average color over a grid of blocks (it sees a color or layout change that the page signature, which ignores styling, cannot), a checksum of the visible text
 // (a $10.00 to $100.00 change moves almost no pixels), and the page signature. The text itself is never in it.
 

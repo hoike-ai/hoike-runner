@@ -90,33 +90,49 @@ docker build -t hoike/runner .
 
 arm64 is built and run. amd64 builds from the same file but has not been verified on a real x86 machine.
 
-## Check pull requests from CI
+## Run journeys from your pipeline
 
-Hoʻike runs the journeys a pull request affects on its preview and says whether they still work. In GitHub Actions:
+`hoike-runner run` asks Hoʻike to run your journeys on an environment and, with `--wait`, ends with their verdict. Put it after your deploy. In GitHub Actions:
 
 ```yaml
-on: pull_request
-permissions: { contents: read, pull-requests: write, id-token: write }
 jobs:
   hoike:
+    needs: deploy
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      # deploy the preview here, or start the app
-      - uses: hoike-ai/hoike-runner/check@v1
+      - uses: actions/setup-node@v4
         with:
-          product: your-product-key
-          url: ${{ steps.deploy.outputs.url }}   # or http://localhost:3000 with runner: here
+          node-version: 22
+      - name: Run the journeys
+        run: |
+          npx -y -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main \
+            hoike-runner run --product 'your-product' --environment 'Staging' --wait
 ```
 
-There is no secret to copy: the job proves which repository it is with its own identity token. An admin first adds the repository and turns pull request checks on in Hoʻike.
+The job proves which repository it is with its own identity token, for a repository listed in Hoʻike's Settings, Builds and CI. For any other repository, leave out `permissions` and give the step the product's CI signing secret as `HOIKE_CI_SECRET`.
 
-With `runner: here` the journeys run inside the job, for an app with no public address. Hoʻike gives the job a key that works for this one check and ends after an hour. Give test passwords as `HOIKE_SECRET_<NAME>` in the step's `env`, and use test accounts only: anyone who can push a branch can read them.
+In GitLab, with the signing secret as a masked CI/CD variable named `HOIKE_CI_SECRET`:
 
-Other CI systems run `hoike-runner check --help`, set `HOIKE_CI_SECRET` to the product's CI signing secret, and give the repository, pull request number and commit.
+```yaml
+hoike:
+  stage: .post
+  image: node:22
+  script:
+    - |
+      npx -y -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main \
+        hoike-runner run --product 'your-product' --environment 'Staging' --wait
+```
 
-The command exits 0 when the check passed or Hoʻike could not finish, 1 for confirmed failures (or when your product holds the merge until Hoʻike finishes), and 2 when the setup needs fixing.
+Anywhere else, with Node 22 or newer and `HOIKE_CI_SECRET` set:
+
+```sh
+npx -y -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main \
+  hoike-runner run --product 'your-product' --environment 'Staging' --wait
+```
+
+It exits 0 when every journey passed, 1 when a journey failed, and 2 when there is no verdict: the run could not finish, Hoʻike could not be reached, or the setup needs fixing. With `--allow-unavailable` an outage passes with a warning; a failed journey still exits 1. `hoike-runner run --help` lists the other options.
 
 ## `hoike-runner mcp`
 
@@ -163,7 +179,7 @@ These hold in both modes. A page, a script or a raw command cannot get around th
 - **No writes by default.** A POST, PUT, PATCH or DELETE from the page is refused and reported. Looking, following links, typing and filling forms work.
 - **`open` writes.** Writes go through only when the site is marked a test site, you pass `writes: "open"`, **and** `allowOpenWrites` is true in the runner's own settings. Writes are listed in the result and never cleaned up.
 - **Unattended writes from a server.** A job from a server may write only when you allow it per site: the site is marked `test` and has `"unattendedWrites": true`, no host of the job is marked `live`, the runner is your own (a hosted runner never writes), and the job is a journey. Otherwise the job is refused with the setting and site named. Absent means no.
-- **One site.** The browser stays on the origins you opened. Production hosts you list are never opened.
+- **One site.** The browser stays on the origins you opened. Hosts you list as refused are never opened.
 - **Private addresses.** A hosted runner refuses private and internal addresses (an address check plus the egress proxy). Only a customer's own runner may reach them.
 - **Secrets are typed by name.** Steps say `{{secret.owner_password}}`; the runner looks the value up at the keystroke and removes it from logs, results and text data. A secret is never read back or written to a file. Passwords never come from the model or from a job.
 - **Scrubbing.** Cookies, storage values, request and response bodies and raw network recordings never leave the runner. Pictures and page text do; scrubbing does not blur pictures.
@@ -179,14 +195,14 @@ Kept on your computer and never sent anywhere. Default path: `$XDG_CONFIG_HOME/h
     { "origin": "https://www.example.com", "marking": "live" }
   ],
   "allowOpenWrites": false,
-  "productionHosts": ["www.example.com"]
+  "refusedHosts": ["www.example.com"]
 }
 ```
 
 - `sites`: the answer for each site, `"test"` or `"live"`.
 - `allowOpenWrites`: permission for `open` writes on sites marked `test`. Default `false`. It never allows a job from a server.
 - `unattendedWrites` (on a site): journeys sent by a server may change data on this test site with nobody watching. Default `false`; a file from before this setting reads as `false`.
-- `productionHosts`: hosts that stay refused whatever a site is marked.
+- `refusedHosts`: hosts that stay refused whatever a site is marked. A file that calls it `productionHosts`, its old name, still works.
 
 A settings file that exists but cannot be read is a problem to fix, never "no settings": every address but localhost is refused until it is.
 
@@ -221,7 +237,7 @@ hoike-runner secrets set admin_password --site https://login.example-idp.com
 
 It asks you to confirm each new site (`Type the password for admin_password on https://login.example-idp.com? [y/N]`), so it needs a terminal. Then it adds the site and keeps the value (it asks for one only when the name has none yet). A job whose recipe visits a site a secret wasn't allowed on ends before any browser opens, and its error names the site. Check it with whoever set up sign-in, and allow it only if you sign in there.
 
-**Protected previews.** Some hosting services put their own sign-in page in front of a pull request's preview. An admin names, in Hoʻike, the header that opens it (such as `x-vercel-protection-bypass`) and the name of a secret; the value stays on this computer:
+**Protected previews.** Some hosting services put their own sign-in page in front of a preview. An admin names, in Hoʻike, the header that opens it (such as `x-vercel-protection-bypass`) and the name of a secret; the value stays on this computer:
 
 ```sh
 hoike-runner secrets set preview_bypass

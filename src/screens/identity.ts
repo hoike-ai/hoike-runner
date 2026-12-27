@@ -16,7 +16,7 @@ export interface IdentifiedElement extends SnapshotElement {
 /** The serialisable form used in diffs, MCP output and fix guards. */
 export type Candidate = DiffCandidate;
 
-/** The element a step acted on (recorded on the transcript entry). */
+/** The element a step acted on, as its result records it. */
 export interface ResolvedTarget extends Candidate {
   ref: string;
 }

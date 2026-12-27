@@ -11,7 +11,7 @@ import type { BlockKind, Layout, LayoutBand, LayoutBlock } from './layout.js';
 
 const W = 390;
 const H = 844;
-const fp = makeFingerprinter({ domainId: 'd', screenKey: 's', deviceClass: 'phone' });
+const fp = makeFingerprinter({ productId: 'd', screenKey: 's', deviceClass: 'phone' });
 
 const blk = (band: number, x: number, y: number, w: number, h: number, kind: BlockKind = 'text', extra: Partial<LayoutBlock> = {}): LayoutBlock => ({ band, box: { x, y, w, h }, edges: { left: x, right: x + w }, kind, ...extra });
 function bnd(index: number, blocks: LayoutBlock[], extra: Partial<LayoutBand> = {}): LayoutBand {
@@ -322,7 +322,7 @@ describe('thresholds and the catalog', () => {
     const a = one(run(layout(icky())), 'hk:lonely-control');
     const b = one(run(layout(icky())), 'hk:lonely-control');
     expect(a.fingerprint).toBe(b.fingerprint);
-    const other = runCompositionChecks({ layout: layout(icky()), basis: 'image', platform: 'ios', deviceClass: 'phone', fingerprint: makeFingerprinter({ domainId: 'd', screenKey: 'other', deviceClass: 'phone' }) });
+    const other = runCompositionChecks({ layout: layout(icky()), basis: 'image', platform: 'ios', deviceClass: 'phone', fingerprint: makeFingerprinter({ productId: 'd', screenKey: 'other', deviceClass: 'phone' }) });
     expect(one(other, 'hk:lonely-control').fingerprint).not.toBe(a.fingerprint);
   });
 });

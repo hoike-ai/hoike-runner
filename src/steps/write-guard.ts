@@ -1,4 +1,4 @@
-import type { ClassifiedRequest, WritePolicy } from '../core/fixtures.js';
+import type { ClassifiedRequest, WritePolicy } from '../core/write-policy.js';
 import type { WriteMode } from '../control/types.js';
 import type { Violation } from './guards.js';
 import type { StepObservation } from '../replay/scrub.js';
@@ -141,7 +141,7 @@ export function writeViolations(w: ClassifiedWrites): WriteViolations {
     const list = plain(`${notAllowed.map(show).join('; ')}${w.whyNot.length > 0 ? ` (${w.whyNot.join('; ')})` : ''}`);
     out.notAllowed = {
       label: 'Every write request is one this journey is allowed to make', expected: 'writes on the adapter allowlist', actual: list,
-      warning: `write outside the allowlist, allowed and recorded as uncontained: ${list}`,
+      warning: `write outside the allowlist: ${list}`,
     };
   }
   // A write Hoʻike blocked is not a page change cancelling a request: it fails like a 4xx, whatever strict says.

@@ -3,7 +3,7 @@ import { fingerprintOf, makeFingerprinter, normalizeAnchor } from './fingerprint
 
 // "the same issue in the same place" ignores the wording and the volatile parts of the anchor, and differs by device class and category.
 
-const base = { domainId: 'example', screenKey: 'scr_1', deviceClass: 'phone' as const, categoryLeaf: 'UX.INPUT.TARGETS', anchor: 'button "Save" in main' };
+const base = { productId: 'example', screenKey: 'scr_1', deviceClass: 'phone' as const, categoryLeaf: 'UX.INPUT.TARGETS', anchor: 'button "Save" in main' };
 
 describe('normalizeAnchor', () => {
   it('turns digits into #, dates into @date, removes the scope tag and folds case and whitespace', () => {
@@ -33,19 +33,19 @@ describe('fingerprintOf', () => {
     expect(fingerprintOf({ ...base, anchor: 'link "Group hk000001"' })).toBe(fingerprintOf({ ...base, anchor: 'link "Group hkabcdef"' }));
   });
 
-  it('differs by domain, screen, device class, category and anchor', () => {
+  it('differs by product, screen, device class, category and anchor', () => {
     const f = fingerprintOf(base);
-    for (const over of [{ domainId: 'other' }, { screenKey: 'scr_2' }, { deviceClass: 'desktop' as const }, { categoryLeaf: 'UX.LAYOUT.CHROME' }, { anchor: 'button "Cancel" in main' }]) {
+    for (const over of [{ productId: 'other' }, { screenKey: 'scr_2' }, { deviceClass: 'desktop' as const }, { categoryLeaf: 'UX.LAYOUT.CHROME' }, { anchor: 'button "Cancel" in main' }]) {
       expect(fingerprintOf({ ...base, ...over })).not.toBe(f);
     }
   });
 
   it('does not let one field bleed into the next', () => {
-    expect(fingerprintOf({ ...base, domainId: 'a', screenKey: 'bc' })).not.toBe(fingerprintOf({ ...base, domainId: 'ab', screenKey: 'c' }));
+    expect(fingerprintOf({ ...base, productId: 'a', screenKey: 'bc' })).not.toBe(fingerprintOf({ ...base, productId: 'ab', screenKey: 'c' }));
   });
 
   it('makeFingerprinter fixes the capture and takes the leaf and anchor per observation', () => {
-    const fp = makeFingerprinter({ domainId: base.domainId, screenKey: base.screenKey, deviceClass: base.deviceClass });
+    const fp = makeFingerprinter({ productId: base.productId, screenKey: base.screenKey, deviceClass: base.deviceClass });
     expect(fp(base.categoryLeaf, base.anchor)).toBe(fingerprintOf(base));
   });
 });

@@ -64,23 +64,38 @@ const PAGE_TEXT = `(function () { return document.documentElement ? document.doc
 
 /**
  * No picture of a page that shows the value: a page can repeat the headers it was asked with, and nothing can be taken out of a picture. The page is read after the picture is
- * taken, and the value is looked for here, never in the page. A page that can't be read counts as showing it.
+ * taken, and the value is looked for here, never in the page. A page that can't be read counts as showing it. `wall` is the browser as the job uses it: a batch still goes through
+ * it, so what its programs answer is redacted as before, and only its pictures are held back here.
  */
-export function withoutPicturesOf(raw: BrowserDriver, value: string): Pick<BrowserDriver, 'screenshot'> {
-  if (raw.screenshot === undefined) return {};
+export function withoutPicturesOf(raw: BrowserDriver, wall: BrowserDriver, value: string): Pick<BrowserDriver, 'screenshot' | 'reviewBatch'> {
   const holds = (v: unknown): boolean => { const text = JSON.stringify(v) ?? ''; return redactSecrets(text, { value }) !== text; };
+  /** Why no picture of the page as it is now may be kept, or undefined. */
+  const shown = async (): Promise<string | undefined> => {
+    const seen: unknown[] = [await raw.snapshot()];
+    if (raw.reviewBatch !== undefined) {
+      const [text] = await raw.reviewBatch([{ kind: 'eval', script: PAGE_TEXT }]);
+      if (text?.ok !== true) return 'no picture was kept: Hoʻike could not tell whether the page shows the secret that opens this preview';
+      seen.push(text.value);
+    }
+    return seen.some(holds) ? 'no picture was kept: the page shows the secret that opens this preview' : undefined;
+  };
   return {
-    screenshot: async (): Promise<ScreenshotImage> => {
-      const image = await raw.screenshot!();
-      const seen: unknown[] = [await raw.snapshot()];
-      if (raw.reviewBatch !== undefined) {
-        const [text] = await raw.reviewBatch([{ kind: 'eval', script: PAGE_TEXT }]);
-        if (text?.ok !== true) throw new Error('no picture was kept: Hoʻike could not tell whether the page shows the secret that opens this preview');
-        seen.push(text.value);
-      }
-      if (seen.some(holds)) throw new Error('no picture was kept: the page shows the secret that opens this preview');
-      return image;
-    },
+    ...(raw.screenshot !== undefined ? {
+      screenshot: async (): Promise<ScreenshotImage> => {
+        const image = await raw.screenshot!();
+        const why = await shown();
+        if (why !== undefined) throw new Error(why);
+        return image;
+      },
+    } : {}),
+    ...(wall.reviewBatch !== undefined ? {
+      reviewBatch: async (commands, opts) => {
+        const answers = await wall.reviewBatch!(commands, opts);
+        if (!commands.some((c) => c.kind === 'screenshot')) return answers;
+        const why = await shown();
+        return why === undefined ? answers : answers.map((a, i) => (commands[i]?.kind === 'screenshot' ? { ok: false, error: why } : a));
+      },
+    } : {}),
   };
 }
 

@@ -4,7 +4,7 @@ import { stepObservations } from './step-observations.js';
 
 // What the step engine and the browser layer already saw becomes observations beside the bundle's.
 
-const ctx = { fingerprint: makeFingerprinter({ domainId: 'd', screenKey: 's', deviceClass: 'phone' }), version: 'hoike-measure@abcd1234' };
+const ctx = { fingerprint: makeFingerprinter({ productId: 'd', screenKey: 's', deviceClass: 'phone' }), version: 'hoike-measure@abcd1234' };
 
 describe('stepObservations', () => {
   it('records a native dialog as a signal with the answer, and a write on open as a failure', () => {

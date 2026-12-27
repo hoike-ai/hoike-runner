@@ -7,7 +7,7 @@ import { encodePng } from './raster.js';
 // The composition checks must stay quiet on a screen a design expert would call good: the iOS Messages and Mail pattern the calibration case is told to
 // follow (one navigation bar, a large title, rows of a title, a preview and a date with inset separators, one content margin).
 
-const fp = makeFingerprinter({ domainId: 'supplied', screenKey: 'good/list', deviceClass: 'phone' });
+const fp = makeFingerprinter({ productId: 'supplied', screenKey: 'good/list', deviceClass: 'phone' });
 
 function messagesList(rowCount: number): Canvas {
   const c = canvas(390, 844, 3);

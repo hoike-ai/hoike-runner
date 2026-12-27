@@ -40,7 +40,8 @@ export interface SuppliedMeta {
   /** `default`, `empty`, `error`, `loading`, `long-content`, `dialog-open`. */
   state?: string;
   source?: SuppliedSource;
-  build?: string;
+  /** The app's version, in the uploader's words. */
+  version?: string;
   osVersion?: string;
   /** Points. Defaults come from the platform (iOS 54 on a notched phone, Android 24). */
   statusBarHeight?: number;

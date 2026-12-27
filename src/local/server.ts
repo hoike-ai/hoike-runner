@@ -41,7 +41,7 @@ const GUARDS = [
   'A live site is for looking: click and type only to look around. Scripts and raw commands are refused on it, and nothing is saved.',
   'Nothing that saves data goes through by itself: a POST, PUT, PATCH or DELETE from the page is refused and reported. Looking, clicking links, typing and filling in forms all work. Only when the person allowed it in this runner\'s settings, the site is marked a test site and you pass writes "open" do writes go through; they are listed, and never cleaned up.',
   'Passwords and other secrets are typed by name only, as {{secret.name}}: the person keeps the values in this runner, and you never see them. Never ask the person for a password, and never type one yourself.',
-  'The browser stays on the one site you opened. A production host is never opened. A secret is never read back or written to a file. Scripts and raw commands cannot get around any of this.',
+  'The browser stays on the one site you opened. A refused host is never opened. A secret is never read back or written to a file. Scripts and raw commands cannot get around any of this.',
 ].join('\n');
 
 /** How the agent records a sign-in without ever touching a value. */
@@ -139,7 +139,7 @@ export class LocalTools {
     const origin = originOf(url);
     if (origin === undefined || !/^https?:/.test(origin)) throw new Said('Only http and https addresses are opened.');
     this.loaded = loadSettings(this.settingsFile);
-    const isLocal = directUseVerdict(url, { sites: [], allowOpenWrites: false, productionHosts: [] }).verdict === 'open';
+    const isLocal = directUseVerdict(url, { sites: [], allowOpenWrites: false, refusedHosts: [] }).verdict === 'open';
     if (this.loaded.problem !== undefined && !isLocal) throw new Said(`${this.loaded.problem} Nothing but localhost is opened until it is fixed.`);
     const v = directUseVerdict(url, this.loaded.settings);
     if (v.verdict === 'refused') throw new Said(`${url} was not opened: ${v.why}. This is a rule nobody can turn off.`);
@@ -200,7 +200,7 @@ export class LocalTools {
       contract: CONTRACT_VERSION, jobId, leaseId: 'lease', kind: 'session', capture: 'full', maxSeconds,
       target: {
         product: { id: 'local' }, environment: { id: 'local', name: marking === 'live' ? 'Live site' : 'Test site', kind: 'tested' },
-        baseUrl, baseUrls: { web: baseUrl }, allowedOrigins: [origin], productionHosts: this.loaded.settings.productionHosts,
+        baseUrl, baseUrls: { web: baseUrl }, allowedOrigins: [origin], refusedHosts: this.loaded.settings.refusedHosts,
       },
       signIn: (recipe ?? { how: 'visitor', role: 'anonymous' }) satisfies SignIn,
       // Used directly, the person's own secrets are all for this session (their names are listed to Claude when it opens), the sign-in's first.
@@ -234,7 +234,7 @@ export class LocalTools {
     if (v.ok) return;
     throw new Said(`Writes were not turned on: ${v.why} ${this.loaded.settings.allowOpenWrites
       ? `Ask the person whether ${origin} is a test site, and pass their answer as site.`
-      : `Only the person can allow them, by setting "allowOpenWrites": true in ${this.settingsFile} (a file with "sites", "allowOpenWrites" and "productionHosts"). Ask them; do not edit that file yourself.`}`);
+      : `Only the person can allow them, by setting "allowOpenWrites": true in ${this.settingsFile} (a file with "sites", "allowOpenWrites" and "refusedHosts"). Ask them; do not edit that file yourself.`}`);
   }
 
   /** In a session that may write: the requests that may have changed the app since the last look, besides those its steps already listed. */

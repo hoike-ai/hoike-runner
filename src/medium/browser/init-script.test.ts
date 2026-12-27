@@ -6,8 +6,8 @@ import { staticInitScriptPart, type InitScriptContext } from './init-script-part
 
 // The assembler: one script per browser, from named parts, in order, each in its own try, with a sentinel written last that a check reads back.
 
-const ctx: InitScriptContext = { role: 'leader', readOnly: true, deviceClass: 'phone', origins: ['https://staging.example.com'] };
-const SPEC: RequestGuardSpec = { origins: ['https://staging.example.com'], blockUnsafe: true, allowUnsafePaths: [], deniedProcedures: [], deniedPaths: [] };
+const ctx: InitScriptContext = { role: 'leader', readOnly: true, deviceClass: 'phone', origins: ['https://staging.example.test'] };
+const SPEC: RequestGuardSpec = { origins: ['https://staging.example.test'], blockUnsafe: true, allowUnsafePaths: [], deniedProcedures: [], deniedPaths: [] };
 
 describe('assembleInitScript', () => {
   it('puts the request guard first, then the dialog shim, then what other lanes hand in, by order', () => {
@@ -37,7 +37,7 @@ describe('assembleInitScript', () => {
     for (const guard of [undefined, SPEC]) {
       const a = assembleInitScript(builtinInitParts({ requestGuard: guard, extra }), ctx);
       expect(() => new Script(a.source)).not.toThrow();
-      const win: Record<string, unknown> = { location: { href: 'https://staging.example.com/', origin: 'https://staging.example.com', pathname: '/' }, document: { addEventListener: () => undefined }, console: { info: () => undefined, error: () => undefined }, navigator: {} };
+      const win: Record<string, unknown> = { location: { href: 'https://staging.example.test/', origin: 'https://staging.example.test', pathname: '/' }, document: { addEventListener: () => undefined }, console: { info: () => undefined, error: () => undefined }, navigator: {} };
       win['window'] = win;
       runInNewContext(a.source, { ...win, window: win, URL });
       const seen = readSentinel(runInNewContext(initSentinelScript(), { window: win }) as unknown);

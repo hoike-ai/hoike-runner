@@ -14,7 +14,7 @@ const journeyFileSchema = z.object({
   journey: z.object({
     id: z.string().min(1).max(200), name: z.string().min(1), description: z.string().optional(), role: z.string().min(1),
     steps: z.array(journeyStepSchema).max(2000),
-    device: deviceSchema.optional(), fixture: z.unknown().optional(), writes: z.string().optional(), story: storySchema.optional(), guards: guardSettingsSchema.optional(),
+    device: deviceSchema.optional(), writes: z.string().optional(), story: storySchema.optional(), guards: guardSettingsSchema.optional(),
   }).strict(),
 }).strict();
 export type JourneyFile = z.infer<typeof journeyFileSchema>;

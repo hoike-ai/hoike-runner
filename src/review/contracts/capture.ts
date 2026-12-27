@@ -5,12 +5,9 @@ import type { SuppliedMeta } from './supplied.js';
 
 // A review capture is one screen on one device in one state, captured for review (or supplied). Id `cap_…`.
 
-// A journey run's capture is `journey_run` (was `run`, which a rolled-back image may still write).
-export const CAPTURE_ORIGINS = ['journey_run', 'session', 'supplied'] as const;
+// `compare`: the After page of a comparison, copied when a difference on it became a finding.
+export const CAPTURE_ORIGINS = ['journey_run', 'crawl', 'session', 'supplied', 'compare'] as const;
 export type CaptureOrigin = (typeof CAPTURE_ORIGINS)[number];
-
-/** The env id a supplied capture has: it has no environment, so no staging fence applies to it. */
-export const SUPPLIED_ENV_ID = 'supplied';
 
 /** One viewport screenshot of a scroll position. A segment knows its `scrollY`, so an element box maps onto any segment. */
 export interface CaptureSegment {
@@ -73,11 +70,13 @@ export interface ReviewCaptureRecord {
   /** The image block map. Computed for supplied captures and for captured pages. */
   blocks?: BlockMap;
   runId?: string;
+  crawlId?: string;
   stepIndex?: number;
   sessionId?: string;
-  domainId: string;
-  /** `supplied` for a supplied capture. */
-  envId: string;
+  /** Absent on the screen of one of Hoʻike's own sample cases, which every product shares. */
+  productId?: string;
+  /** The environment it was taken on, or the comparison's preview. Absent on a supplied capture. */
+  envId?: string;
   screenId?: string;
   /** The structural signature at capture time. */
   sig?: string;

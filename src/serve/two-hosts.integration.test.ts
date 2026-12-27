@@ -39,7 +39,7 @@ describe.skipIf(!AB_BIN)('a writing journey whose page also calls another host, 
     const origin = `http://localhost:${port}`;
     const job = {
       contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 100,
-      target: { product: { id: 'p' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: origin, baseUrls: { web: origin }, allowedOrigins: [origin], productionHosts: [] },
+      target: { product: { id: 'p' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: origin, baseUrls: { web: origin }, allowedOrigins: [origin], refusedHosts: [] },
       signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'open', rules: readOnlyRules([origin]) }, browser: { device: 'Desktop' },
       work: {
         journeyId: 'j', name: 'Buy', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [],
@@ -49,7 +49,7 @@ describe.skipIf(!AB_BIN)('a writing journey whose page also calls another host, 
     const events: JobEvent[] = [];
     await makeExecutor({
       keyType: 'customer', version: '1.0.0', env: priv.env, lookup: async () => [{ address: '127.0.0.1', family: 4 }],
-      settings: { sites: [{ origin, marking: 'test', unattendedWrites: true }, ...more], allowOpenWrites: false, productionHosts: [] },
+      settings: { sites: [{ origin, marking: 'test', unattendedWrites: true }, ...more], allowOpenWrites: false, refusedHosts: [] },
       createDriver: (session, o) => {
         const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript, requestGuard: o.requestGuard });
         made.push({ session, driver });

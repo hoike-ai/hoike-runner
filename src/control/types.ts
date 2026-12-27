@@ -1,6 +1,6 @@
-import type { EngineEvent, TestStatus } from '../core/types.js';
+import type { EngineEvent } from '../core/types.js';
 import type { Landmark } from '../core/driver.js';
-import type { AppBuild, JourneyRunEnvironment } from '../replay/types.js';
+import type { JourneyRunEnvironment } from '../replay/types.js';
 import type { DeviceName } from './devices.js';
 
 // ---- Live authoring. Shapes only: step-schema.ts validates them.
@@ -22,24 +22,20 @@ export interface CustomDevice {
   userAgent?: string;
 }
 
-/** A fixture a journey or session starts with: a catalogue name and its string params. */
-export interface FixtureRef {
-  name: string;
-  params?: Record<string, string>;
-}
-
+/** The step engine's write mode. `scoped`: only the writes its `WritePolicy` allows, which for an `open` journey is every write to the site under test. */
 export type WriteMode = 'none' | 'scoped';
 /**
- * A journey's own write mode. `open`: it changes data on the site and nothing is cleaned up. It runs only on the owner's own runner, on any site that runner's settings
- * do not mark live, where the environment lets Hoʻike change data. A browser, a session and the step engine never have this mode: see `WriteMode`.
+ * A journey's own write mode. `open`: it changes data on the site and nothing is cleaned up. It runs only on a runner, on any site that runner's settings
+ * do not mark live, where the environment lets Hoʻike change data.
  */
-export type JourneyWriteMode = WriteMode | 'open';
+export type JourneyWriteMode = 'none' | 'open';
 /**
  * How much a run captures. `review` is `full` plus a review capture at every step that lands on a screen: a screenshot
  * per scroll segment, the measurement bundle, a scrubbed snapshot and the element boxes. Run code treats it as `full` until lane M adds the
  * review capture (DR-L0-12), so test for `light` (`capture !== 'light'`), not for `full`.
+ * `compare` judges nothing: it holds each page still and measures it, so that the same page of another build can be laid beside it.
  */
-export type CaptureLevel = 'light' | 'full' | 'review' | 'recheck';
+export type CaptureLevel = 'light' | 'full' | 'review' | 'compare';
 
 /** Where a text condition looks: landmark ancestors the line or element must sit in, in order (a subsequence). */
 export type ConditionRegion = Landmark[];
@@ -66,7 +62,7 @@ export interface NativeDialogRecord {
   /** `accept` and `dismiss` answer a confirm or prompt; `leave` answers a beforeunload; `none` is an alert or a print (nothing to answer). */
   answer: 'accept' | 'dismiss' | 'leave' | 'none';
   /**
-   * True when a prompt was answered with text the step gave. The text itself is never kept: it is the step's own word, often a fixture's value (an invite code, a member's
+   * True when a prompt was answered with text the step gave. The text itself is never kept: it is the step's own word (an invite code, a member's
    * address), and the record goes on to the outcome, the observations and the kit.
    */
   answered?: true;
@@ -84,7 +80,7 @@ export interface StepRanCondition { kind: 'stepRan'; stepId: string; ran?: boole
 
 /**
  * In `when` and `checks` only: an earlier step's wait (or the check named by `in`) held through the `branch`-th branch of an `any` (or the `branch`-th phrase of a
- * `textLoose` `anyOf`), 1-based. This is how a journey follows a branchy ending ("Echo drafted" or "Echo asked a question") deterministically.
+ * `textLoose` `anyOf`), 1-based. This is how a journey follows a branchy ending ("the assistant drafted" or "the assistant asked a question") deterministically.
  */
 export interface MatchedCondition { kind: 'matched'; stepId: string; branch: number; in?: string }
 
@@ -120,7 +116,7 @@ export type Predicate = UrlCondition | TextCondition | TextLooseCondition | Elem
 export interface AnyCondition { kind: 'any'; of: Predicate[] }
 export type Condition = Predicate | AnyCondition;
 
-/** A condition plus an optional id (`step:<id>` in the transcript) and a label. */
+/** A condition plus an optional id (`step:<id>` in the step's results) and a label. */
 export type Check = Condition & { id?: string; label?: string };
 
 export type StepAllow = 'no-change' | 'failed-request';
@@ -135,7 +131,7 @@ export type GuardMode = 'on' | 'warn' | 'off';
 
 /**
  * Guard overrides: per step (`JourneyStep.guards`), per session or per journey (`Journey.guards`). `strict: true` is the
- * spec's fail behaviour for a scoped write outside the allowlist (otherwise it is allowed, recorded `uncontained` and warned).
+ * spec's fail behaviour for a scoped write outside the allowlist (otherwise it is allowed and warned).
  */
 export type GuardSettings = Partial<Record<GuardName, GuardMode>> & {
   strict?: boolean;
@@ -167,7 +163,7 @@ export interface CapturePoint { name?: string; state?: string }
 
 export interface StepWhen { if: Condition; withinMs?: number }
 export interface StepWait { for: Condition; timeoutMs?: number }
-/** A resume point set by recording: the post-step address (fixture outputs as tokens) and its route pattern. */
+/** A resume point set by recording: the post-step address and its route pattern. */
 export interface SavePoint { url: string; route: string }
 
 /** The story a journey tells, approved with the journey itself. `doneWhen` is evaluated deterministically. */
@@ -222,19 +218,35 @@ export interface JourneyStep {
   note?: string;
 }
 
+/** A journey step that uses a leg: the leg's own steps, as its latest version has them, take this step's place when a run's job is built. */
+export interface LegUse {
+  /** Stable slug, unique in the journey, as a step's is. */
+  id?: string;
+  leg: {
+    id: string;
+    /** A value for each input the leg asks for. One it has a default for may be left out. */
+    inputs?: Record<string, string>;
+  };
+}
+
+/** What a journey in the library is made of: its own steps, and legs. A runner only ever gets plain steps. */
+export type LibraryStep = JourneyStep | LegUse;
+
+/** A journey is active from the moment it is saved. A retired one is kept in the library and left out of runs. */
+export const JOURNEY_LIFECYCLES = ['active', 'retired'] as const;
+export type JourneyLifecycle = (typeof JOURNEY_LIFECYCLES)[number];
+
 export interface Journey {
   id: string;
   name: string;
   description?: string;
   role: string;
-  steps: JourneyStep[];
-  lifecycle: TestStatus;
-  /** Plain-language summary. Agent-written text stays `draft` until a person approves or edits it. */
+  steps: LibraryStep[];
+  lifecycle: JourneyLifecycle;
+  /** Plain-language summary. */
   summary?: string;
-  summaryStatus?: 'none' | 'draft' | 'approved';
   /** The device every run of this journey uses. Absent = Desktop. */
   device?: DeviceSpec;
-  fixture?: FixtureRef;
   /** Absent = 'none' (read-only). Stored rows always carry it (column default 'none'). */
   writes?: JourneyWriteMode;
   story?: Story;
@@ -242,8 +254,6 @@ export interface Journey {
   guards?: GuardSettings;
   /** The journey's default answer to a native dialog. Absent: dismiss. */
   dialogPolicy?: DialogAnswer;
-  /** The files or folders behind its behavior, as the agent that saved it supplied them. Not part of the definition: no approval, no new version. */
-  codeRefs?: string[];
   /**
    * The product the journey belongs to, as stored; absent on a journey stored with none, which is the default product's.
    * A run of it is that product's. Not part of the definition: export and import leave it out.
@@ -253,48 +263,43 @@ export interface Journey {
   updatedAt: string;
 }
 
-/** Input to create a journey (engine fills timestamps + defaults lifecycle 'proposed'). */
+/** Input to create a journey, which is active once saved. */
 export interface JourneyInput {
   id: string;
   name: string;
   description?: string;
   role: string;
-  steps: JourneyStep[];
-  lifecycle?: TestStatus;
+  steps: LibraryStep[];
   device?: DeviceSpec;
-  fixture?: FixtureRef;
   /** Default 'none'. */
   writes?: JourneyWriteMode;
   story?: Story;
   guards?: GuardSettings;
   dialogPolicy?: DialogAnswer;
-  /** Repository paths behind the journey's behavior (M3). */
-  codeRefs?: string[];
 }
 
-/**
- * Today's run is the journey run: one browser execution, a row of `journey_runs`. Its kind and target say what it ran,
- * and its purpose why. The pass over a release's build is the run (`Run`, below).
- */
-export type JourneyRunKind = 'expectation' | 'journey' | 'crawl' | 'selection';
-/** `cancelled` is a status of its own: before it, a cancel was `error` with `summary.cancelled`, which backfill `cancelled` rewrites. */
+// A journey run is one execution of a journey in a browser: a row of `journey_runs`, whose target is the journey and whose purpose says why it was made.
+// A run (`Run`, below) is made of them. A crawl is not one: it has its own row (src/crawls/store.ts).
 export const JOURNEY_RUN_STATUSES = ['queued', 'running', 'passed', 'failed', 'error', 'cancelled'] as const;
 export type JourneyRunStatus = (typeof JOURNEY_RUN_STATUSES)[number];
 /** The statuses a journey run ends in. */
 export const JOURNEY_RUN_ENDED: ReadonlySet<string> = new Set(['passed', 'failed', 'error', 'cancelled']);
-/** Why a journey run was cancelled: a person or an agent asked, its run was cancelled, a new build stopped its run, or it timed out; its release shipped, or auto-start was turned off. `not_allowed`: it was refused before anything was opened; the summary's `message` says why and what to change. `superseded`: a newer commit of its pull request is checked instead, or the pull request was closed. */
-export const CANCEL_REASONS = ['person', 'agent', 'run_cancelled', 'build_moved', 'timeout', 'release_shipped', 'auto_start_off', 'not_allowed', 'superseded'] as const;
+/** Why a journey run was cancelled: a person or an agent asked, its run was cancelled, or it timed out. `not_allowed`: it was refused before anything was opened; the summary's `message` says why and what to change. */
+export const CANCEL_REASONS = ['person', 'agent', 'run_cancelled', 'timeout', 'not_allowed'] as const;
 export type CancelReason = (typeof CANCEL_REASONS)[number];
 /**
- * A run: one pass over a release's build, Run 1, Run 2, numbered per release. It has a journey run per journey
- * in its scope, each with attempts. At most one run per product is running. `stopped`: ended early by its release's ship or by
- * auto-start being turned off, and `end_reason` says which.
+ * A run: one or more journeys, run at one environment because someone asked, numbered per environment. It has a journey run per journey in its scope, each with attempts. At most one
+ * run per environment is running.
  */
-export const RUN_STATES = ['running', 'finished', 'cancelled', 'stopped_new_build', 'stopped'] as const;
+export const RUN_STATES = ['running', 'finished', 'cancelled'] as const;
 export type RunState = (typeof RUN_STATES)[number];
-export const RUN_TRIGGERS = ['auto_start', 'agent'] as const;
-export type RunTrigger = (typeof RUN_TRIGGERS)[number];
-/** A journey's result in a run or a release, on pages and in tools (`passed_on_retry`: T4). */
+/** Who asks for a run: a person in the dashboard, a person's agent, or a step of the product's own pipeline. */
+export const ASKED_VIA = ['person', 'agent', 'pipeline'] as const;
+export type AskedVia = (typeof ASKED_VIA)[number];
+/** What a run that ended says of the app. `could_not_finish`: nothing failed, and not every journey that counts got its answer. */
+export const RUN_VERDICTS = ['passed', 'failed', 'could_not_finish'] as const;
+export type RunVerdict = (typeof RUN_VERDICTS)[number];
+/** A journey's result in a run, on pages and in tools (`passed_on_retry`: T4). */
 export const JOURNEY_RESULTS = ['passed', 'passed_on_retry', 'failed', 'not_run'] as const;
 export type JourneyResult = (typeof JOURNEY_RESULTS)[number];
 
@@ -312,15 +317,15 @@ export interface RunCounts {
 export interface Run {
   id: string;
   productId: string;
-  releaseId: string;
+  /** Where it ran. Its results are that environment's. */
+  environmentId: string;
+  /** Of its environment's runs, in the order they started. It never changes. */
   number: number;
-  /** The tested build at start. */
-  buildId: string;
-  trigger: RunTrigger;
-  /** The person (a token's owner); absent for auto-start. */
-  startedBy?: string;
-  /** `mcp`, or `hoike` for auto-start. */
-  startedVia?: string;
+  /** What was deployed there, in the words of whoever asked, else of the last deploy report. Nothing depends on it. */
+  version?: string;
+  /** The person who asked, themselves or through their agent. Absent on a pipeline's run. */
+  askedBy?: string;
+  askedVia: AskedVia;
   tokenId?: string;
   capture: CaptureLevel;
   /** The journeys queued at start: the run's scope. */
@@ -328,20 +333,23 @@ export interface Run {
   state: RunState;
   /** Who cancelled it. */
   endedBy?: string;
-  /** Why it ended early: who cancelled it, or the build that stopped it. */
+  /** Why it was cancelled: one of `CANCEL_REASONS`. */
   endReason?: string;
   startedAt: string;
   finishedAt?: string;
   counts: RunCounts;
-  version: number;
+  /** Absent while it is running. */
+  verdict?: RunVerdict;
+  /** The runner chosen for it: a runner key's id, or `hoike` for Hoʻike's own. Absent: nobody chose, and the product's keys decide. */
+  runner?: string;
 }
 /**
- * Why an execution was made. `journey_run` belongs to a run; `legacy` is from before purposes, or a test. `pull_request` belongs to a pull check: it
- * never counts, and it says nothing about the test environment or a release.
+ * Why an execution was made. `journey_run` belongs to a run; `legacy` is a run from before purposes, and nothing writes it now. `compare` only takes
+ * pictures and measurements of pages, and judges nothing.
  */
-export const JOURNEY_RUN_PURPOSES = ['journey_run', 'drafting_try', 'verification', 'recheck', 'discovery', 'sign_in_check', 'legacy', 'pull_request'] as const;
+export const JOURNEY_RUN_PURPOSES = ['journey_run', 'drafting_try', 'verification', 'sign_in_check', 'legacy', 'compare'] as const;
 export type JourneyRunPurpose = (typeof JOURNEY_RUN_PURPOSES)[number];
-export const JOURNEY_RUN_TRIGGERS = ['run', 'rerun', 'drafting', 'analysis', 'verification', 'recapture', 'sign_in_check', 'legacy', 'pull_request'] as const;
+export const JOURNEY_RUN_TRIGGERS = ['run', 'rerun', 'drafting', 'verification', 'recapture', 'sign_in_check', 'legacy', 'compare'] as const;
 export type JourneyRunTrigger = (typeof JOURNEY_RUN_TRIGGERS)[number];
 
 /**
@@ -354,28 +362,24 @@ export function parseJourneyRunStatus(v: unknown): JourneyRunStatus {
 
 export interface JourneyRunRecord {
   id: string;
-  kind: JourneyRunKind;
   targetId: string;
   status: JourneyRunStatus;
   /** Why it ran and how it was started. Absent on runs from before, until a backfill. */
   purpose?: JourneyRunPurpose;
   trigger?: JourneyRunTrigger;
-  /** A drafting try's proposal: the journey version it shows in. */
-  proposalVersionId?: string;
-  /** Environment the run targeted (`fixture` in fixture mode). Absent on rows from before screens. */
+  /** The environment it ran on, or the comparison's preview. Absent: the built-in fixture, or an environment that is gone. */
   envId?: string;
-  /** Domain the run belongs to. Absent on rows from before domains. */
-  domainId?: string;
+  /** The product it belongs to. Every stored one has it. */
+  productId?: string;
   summary?: unknown;
   /** Set on a rerun: the run it was started from, and (journeys) the 0-based step it targeted. */
   rerunOf?: string;
   rerunStep?: number;
-  /** Which example.com images staging was running. Absent on older runs. */
-  appBuild?: AppBuild;
-  /** Live authoring. Absent on older runs: full capture, the journey's own device, no write scope. */
+  /** A crawl's: what was deployed, as its environment last reported it. A journey run of a run has its run's. */
+  version?: string;
+  /** Live authoring. Absent on older runs: full capture, the journey's own device. */
   capture?: CaptureLevel;
   device?: DeviceSpec;
-  writeScopeId?: string;
   /** The 0-based step a resumed run recorded from. */
   fromStep?: number;
   /** The 0-based step a ranged run stopped after. */
@@ -394,9 +398,6 @@ export interface JourneyRunRecord {
   attempt?: number;
   cancelReason?: CancelReason;
   journeyId?: string;
-  /** The pull check it belongs to, and which execution of its journey there it is (purpose `pull_request` only). */
-  pullCheckId?: string;
-  pullAttempt?: number;
 }
 
 /** Where a queued run stands: `position` is 1 for the next run to start, and `ahead` is the queued runs before it. */
@@ -406,71 +407,54 @@ export interface QueuePosition {
 }
 
 /**
- * What rebuilds a run's job after a restart: kind, target and where it runs, never a secret.
- * `kind` is the run's kind; for a crawl `targetId` is its start address and `crawl` holds its role and size.
+ * What rebuilds a journey run's job after a restart: its target and where it runs, never a secret.
  */
 export interface JourneyRunLaunch {
   v: 1;
-  kind: 'expectation' | 'journey' | 'crawl';
   targetId: string;
-  domainId?: string;
+  productId?: string;
   envId?: string;
   capture?: CaptureLevel;
   fromStep?: number;
   toStep?: number;
-  /** Run a journey on this device instead of its own (a verification re-capture runs on the device the finding was seen on). Journeys only. */
+  /** Run the journey on this device instead of its own (a verification re-capture runs on the device the finding was seen on). */
   device?: DeviceSpec;
-  /** The run this one repeats, and (journeys) the single step it reruns. */
+  /** The run this one repeats, and the single step it reruns. */
   rerun?: { of: string; step?: number };
-  /**
-   * A crawl's role and size. Discovery: `startUrls`, every address it starts from (the role's discovery start paths on the
-   * environment); `buildId`, the build what it sees is observed on; `analysisJobId`, the analysis job that asked for it.
-   */
-  crawl?: {
-    role: string; maxStates?: number; startUrls?: string[]; buildId?: string; analysisJobId?: string;
-    /** the person who asked, whose daily crawls are counted. Absent for a crawl Hoʻike started itself. */
-    requestedBy?: string;
-  };
-  /** Journeys, with the `journey_versions` flag on: the version pinned when the run was queued, which it executes whatever lands meanwhile. */
+  /** The version pinned when the run was queued, which it executes whatever lands meanwhile. */
   journeyVersionId?: string;
-  /** Flag `queue_priorities`: the browser share this run counts against (auto-start), kept here so a restart holds to it. */
+  /** The version of each leg the journey used when the run was queued, which it keeps in the same way. Absent: it uses none. */
+  legVersions?: string[];
+  /** The browser share this run counts against (a comparison's), kept here so a restart holds to it. */
   share?: BrowserShare;
   /**
    * Nobody asked for this run; Hoʻike queued it itself. It waits behind everything a person or an agent started. A run with a
    * `share` is automatic without saying so.
    */
   automatic?: boolean;
-  /**
-   * A person asked for this journey run in the dashboard; not Hoʻike by itself, and not an agent. Only such a run may send a journey that changes the site again after it did
-   * not pass in the release. Absent reads as no, so a caller that forgets it is refused, never let through.
-   */
-  byPerson?: boolean;
   /** The runner that does this run. Absent: this process, as ever. Kept here so a restart never moves a run to another kind of runner. */
   runner?: RunnerPlace;
-  /** The sites this run changes (its workspace and host). Runs that share one wait for each other. Absent: it changes nothing, or only inside its own write scope. */
+  /** The sites this run changes (its workspace and host). Runs that share one wait for each other. Absent: it changes nothing. */
   writesTo?: string[];
-  /** The pull check this run belongs to. A preview is driven only by a run that carries one, of the same product. */
-  pullCheck?: PullCheckRun;
+  /** What this run takes its pictures for. It changes nothing and judges nothing. */
+  comparison?: ComparisonRun;
 }
 
-/** A pull check's execution. `preview`: on the pull request's own preview. `comparison`: the same journey version on the test environment, to see whether it fails there too. */
-export interface PullCheckRun {
-  id: string;
-  /** Which execution of its journey in the check this is, from 1. A comparison takes the next number too. */
-  attempt: number;
-  on: 'preview' | 'comparison';
-  /** How the customer's own runner gets past the preview's sign-in page: the header to send to that origin, and the name of the secret it sends. Never a value. */
-  access?: { origin: string; header: string; secret: string };
+/** An execution that captures pages for one side of a comparison. */
+export interface ComparisonRun {
+  of: { id: string; side: 'before' | 'after' };
+  /** The addresses to open one after another, as paths, instead of a stored journey's steps. */
+  pages?: { role: string; paths: string[] };
 }
 
 /**
  * Which runners may take a run. Hoʻike decides it when it queues the run. `customer`: a runner with a key of this workspace, for this product or
  * for all of them; it takes no hosted browser. `hosted`: Hoʻike's own runner, and the run takes a hosted browser place like any other.
- * `pullCheckId`: only the runner inside that check's CI job, whose key names the check, may take it.
+ * `runnerKeyId`: only the runner with that key may take it, because what it opens is on that runner's own computer.
  */
-export type RunnerPlace = { productId: string; kind: 'journey' | 'sweep' | 'crawl' | 'sign_in_check' | 'session' } & ({ runsOn: 'customer'; workspace: string; pullCheckId?: string } | { runsOn: 'hosted' });
+export type RunnerPlace = { productId: string; kind: 'journey' | 'sweep' | 'crawl' | 'sign_in_check' | 'session' } & ({ runsOn: 'customer'; workspace: string; runnerKeyId?: string } | { runsOn: 'hosted' });
 
-/** At most `limit` of a `group`'s runs hold a browser at once: a product's "Browsers a run may use", for what auto-start queues. */
+/** At most `limit` of a `group`'s runs hold a browser at once: a product's comparisons, so they never take every browser. */
 export interface BrowserShare {
   group: string;
   limit: number;
@@ -480,85 +464,15 @@ export interface BrowserShare {
 export interface JourneyRunOrigin {
   purpose: JourneyRunPurpose;
   trigger?: JourneyRunTrigger;
-  /** The old kind of a `legacy` execution. */
-  legacyPurpose?: string;
-  /** The access token that asked, so the next proposal can take its tries. An id, never the token. */
+  /** The access token that asked. An id, never the token. */
   tokenId?: string;
-  /** An agent's drafting try: it goes to the journey's open proposal, if there is one when the row is written. */
-  linkProposal?: boolean;
   /** This execution cleans up after that journey run. Written with the row, so it is never itself cleaned up after. */
   cleanupOf?: string;
   /**
    * A journey run of a run (purpose `journey_run`). `attempt` undefined takes the next one for its journey in the run, in the
-   * statement that writes the row. `quarantined`: the journey was quarantined when it was queued, so it does not count.
+   * statement that writes the row.
    */
-  run?: { id: string; journeyId: string; attempt?: number; quarantined?: boolean };
-  /** The pull check it belongs to (purpose `pull_request` only, which always has one). */
-  pullCheck?: Pick<PullCheckRun, 'id' | 'attempt'>;
-}
-
-/** What a diagnosis can say the failure is. Claude Code picks one; Hoʻike only stores it. */
-export const TRIAGE_CATEGORIES = ['app-bug', 'stale-test', 'flake', 'environment', 'unknown'] as const;
-export type TriageCategory = (typeof TRIAGE_CATEGORIES)[number];
-
-export interface TriageRecord {
-  id: string;
-  runId: string;
-  expectationId: string;
-  category: string;
-  rootCause: string;
-  confidence: number;
-  suggestedAction: string;
-  /** 0-based index of the failing step in a journey run. Absent on old rows and on test runs. */
-  failedStepIndex?: number;
-  /** Who recorded the diagnosis (an admin's account id) and through which surface. Absent on rows from before 0008. */
-  recordedBy?: string;
-  via?: string;
-  createdAt: string;
-}
-
-export type FixTargetKind = 'journey' | 'expectation';
-export type FixStatus = 'proposed' | 'applied' | 'superseded' | 'stale' | 'reverted' | 'dismissed';
-
-export interface TriageMessage {
-  id: string;
-  triageId: string;
-  role: 'user' | 'assistant';
-  body: string;
-  /** Set on an assistant turn that proposed a fix. */
-  fixId?: string;
-  /** The actor for user turns; absent for assistant turns. */
-  author?: string;
-  usage?: unknown;
-  createdAt: string;
-}
-
-/** A proposed change to a journey/test definition: a list of typed ops (see brain/fix-ops.ts), never free-form. */
-export interface TriageFix {
-  id: string;
-  triageId: string;
-  /** The chat turn that proposed it; absent when it came from the initial triage. */
-  messageId?: string;
-  targetKind: FixTargetKind;
-  targetId: string;
-  ops: unknown[];
-  rationale: string;
-  status: FixStatus;
-  appliedBy?: string;
-  appliedAt?: string;
-  revertedBy?: string;
-  revertedAt?: string;
-  createdAt: string;
-}
-
-export interface DefinitionChange {
-  id: string;
-  targetKind: FixTargetKind;
-  targetId: string;
-  before: unknown;
-  after: unknown;
-  source: 'triage-fix' | 'triage-fix-revert';
-  sourceId?: string;
-  actor: string;
-  createdAt: string;
+  run?: { id: string; journeyId: string; attempt?: number };
+  /** The comparison it captures for (purpose `compare` only). A run that keeps a build's pictures belongs to none. */
+  comparisonId?: string;
 }

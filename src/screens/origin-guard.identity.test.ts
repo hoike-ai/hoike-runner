@@ -8,9 +8,9 @@ import type { BotCheckResult } from './bot-check.js';
 // The identity provider's hosted pages are reachable only as the caller allows them (the live-run factory adds them to the allowed origins only
 // with the in-page guard verified), and a bot check on one is never touched: it is read, reported, and the step stops. Any other origin is still refused.
 
-const APP = 'https://staging.example.com';
-const PORTAL = 'https://accounts.example.com';
-const IDP = 'https://idp.example.com';
+const APP = 'https://staging.example.test';
+const PORTAL = 'https://accounts.example.test';
+const IDP = 'https://idp.example.test';
 const spec: FixtureSpec = {
   start: 'home',
   states: [
@@ -51,7 +51,7 @@ describe('the origin guard and the identity provider\'s pages', () => {
     await guarded.dispatch({ kind: 'navigate', payload: `${APP}/` });
     await guarded.dispatch({ kind: 'navigate', payload: `${IDP}/v1/client` });
     expect(opened).toEqual([`${PORTAL}/sign-in`]);
-    for (const bad of ['https://evil.example/', 'https://accounts.example.com.evil.example/', 'http://accounts.example.com/sign-in', `${PORTAL}:8443/x`]) {
+    for (const bad of ['https://evil.example/', 'https://accounts.example.test.evil.example/', 'http://accounts.example.test/sign-in', `${PORTAL}:8443/x`]) {
       await expect(guarded.open(bad), bad).rejects.toThrow(/outside this environment/);
     }
   });
@@ -74,7 +74,7 @@ describe('the origin guard and the identity provider\'s pages', () => {
     const { guarded, dispatched, checks } = harness({ found: false });
     await guarded.open(`${PORTAL}/sign-in`);
     await guarded.snapshot();
-    await guarded.dispatch({ kind: 'fill', target: { ref: '@e1' }, payload: 'leader@example.com' });
+    await guarded.dispatch({ kind: 'fill', target: { ref: '@e1' }, payload: 'leader@example.test' });
     await guarded.dispatch({ kind: 'click', target: { ref: '@e2' } });
     expect(dispatched.map((e) => e.kind)).toEqual(['fill', 'click']);
     expect(checks).toHaveLength(2);
@@ -148,7 +148,7 @@ describe('onIdentityPage', () => {
   it('is true for a page of an identity origin, by origin and nothing looser', () => {
     expect(onIdentityPage(`${PORTAL}/sign-in?redirect_url=x`, [PORTAL])).toBe(true);
     expect(onIdentityPage(`${APP}/`, [PORTAL])).toBe(false);
-    expect(onIdentityPage('https://accounts.example.com.evil.example/', [PORTAL])).toBe(false);
+    expect(onIdentityPage('https://accounts.example.test.evil.example/', [PORTAL])).toBe(false);
     expect(onIdentityPage(undefined, [PORTAL])).toBe(false);
     expect(onIdentityPage('not a url', [PORTAL])).toBe(false);
     expect(onIdentityPage(`${PORTAL}/`, [])).toBe(false);

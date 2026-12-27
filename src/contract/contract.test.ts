@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LookupAll } from '../net/public-address.js';
 import {
-  CONTRACT_VERSION, DEFAULT_RUNNER_SETTINGS, NEVER_OVERRIDABLE, acceptEvent, acceptJob, addressVerdict, checkRunnerVersion, claimRequestSchema, claimResponseSchema, classifyRequest,
+  CONTRACT_VERSION, MIN_CONTRACT_VERSION, DEFAULT_RUNNER_SETTINGS, NEVER_OVERRIDABLE, acceptEvent, acceptJob, addressVerdict, checkRunnerVersion, claimRequestSchema, claimResponseSchema, classifyRequest,
   directUseVerdict, eventKey, eventsRequestSchema, guardSpecOf, heartbeatRequestSchema, heartbeatResponseSchema, jobSchema, pictureFingerprintSchema, readOnlyRules, runnerSettingsSchema,
   MAX_JOB_SECRETS, liveOnSameHost, secretsFoundIn, secretsNamed, secretsTypedBy, siteMarking, signInSchema, uploadRequestSchema, uploadResponseSchema, writeModeVerdict, writePolicyOf, type AcceptContext, type RequestRules, type RunnerSettings,
 } from './index.js';
@@ -14,7 +14,7 @@ type Raw = Record<string, any>; // a job as it arrives: not yet checked
 const job = (change: (j: Raw) => void = () => undefined): Raw => {
   const j: Raw = {
     contract: CONTRACT_VERSION, jobId: 'jr_1', leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 600,
-    target: { product: { id: 'books' }, environment: { id: 'books-staging', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/shop`, baseUrls: { web: `${SITE}/shop` }, allowedOrigins: [SITE], productionHosts: ['www.books.test'] },
+    target: { product: { id: 'books' }, environment: { id: 'books-staging', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/shop`, baseUrls: { web: `${SITE}/shop` }, allowedOrigins: [SITE], refusedHosts: ['www.books.test'] },
     signIn: { how: 'visitor', role: 'anonymous' },
     // What `recipe()` types: a list may hold a name the job does not use.
     secrets: ['owner_email', 'owner_password'],
@@ -59,6 +59,12 @@ describe('versions', () => {
     expect(checkRunnerVersion({ contract: 8, version: '1.0.0' })).toEqual({ ok: true });
   });
 
+  it('a runner that can\'t do compare captures (contract 8) is still taken, beside the current one', () => {
+    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([11, 8]);
+    for (const contract of [9, 10, 11]) expect(checkRunnerVersion({ contract, version: '1.0.0' })).toEqual({ ok: true });
+    expect(checkRunnerVersion({ contract: 12,version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
+  });
+
   it('compares releases as numbers; an unreadable version or a pre-release of the minimum is too old', () => {
     const verdict = (version: string): boolean => checkRunnerVersion({ contract: CONTRACT_VERSION, version }, { minRunner: '1.10.0' }).ok;
     expect([verdict('1.10.0'), verdict('1.11.0'), verdict('2.0.0'), verdict('1.9.9'), verdict('1.10.0-rc.1'), verdict('latest')]).toEqual([true, true, true, false, false, false]);
@@ -92,12 +98,11 @@ describe('what a job may ask for', () => {
     expect(await answer(job((j) => { j.work.guards = { 'sensitive-field': 'off' }; }))).toBe('invalid');
   });
 
-  it('refuses an environment that is not tested, and a production host in any address', async () => {
-    expect(await answer(job((j) => { j.target.environment.kind = 'production'; }))).toBe('env_not_staging');
-    expect(await answer(job((j) => { j.target.environment.kind = 'other'; }))).toBe('env_not_staging');
-    for (const keyType of ['hosted', 'customer'] as const) expect(await answer(job(moveTo('https://WWW.books.test'.toLowerCase())), { keyType })).toBe('env_not_staging');
-    expect(await answer(job(moveTo('https://www.books.test.')))).toBe('env_not_staging');
-    expect(await answer(job(), { keyType: 'customer', settings: { ...DEFAULT_RUNNER_SETTINGS, productionHosts: ['books.test'] } })).toBe('env_not_staging');
+  it('takes an environment of any kind, and refuses a denied host in any address', async () => {
+    for (const kind of ['tested', 'production', 'other']) expect(await answer(job((j) => { j.target.environment.kind = kind; })), kind).toBe('ok');
+    for (const keyType of ['hosted', 'customer'] as const) expect(await answer(job(moveTo('https://WWW.books.test'.toLowerCase())), { keyType })).toBe('env_refused');
+    expect(await answer(job(moveTo('https://www.books.test.')))).toBe('env_refused');
+    expect(await answer(job(), { keyType: 'customer', settings: { ...DEFAULT_RUNNER_SETTINGS, refusedHosts: ['books.test'] } })).toBe('env_refused');
   });
 
   it('holds the hosted runner to reads: no scoped writes, and no exception to the rule', async () => {
@@ -124,7 +129,7 @@ describe('what a job may ask for', () => {
   });
 
   it('takes the other kinds, and lets none that only look write', async () => {
-    const sweep = (j: Raw): void => { j.kind = 'sweep'; j.capture = 'recheck'; };
+    const sweep = (j: Raw): void => { j.kind = 'sweep'; j.capture = 'compare'; };
     const crawl = (j: Raw): void => { j.kind = 'crawl'; j.work = { role: 'anonymous', startUrls: [SITE], maxStates: 40, stopWhenFull: true, checks: [] }; };
     const check = (j: Raw): void => { j.kind = 'sign_in_check'; j.signIn = recipe(); j.work = { role: 'owner' }; };
     const session = (j: Raw): void => { j.kind = 'session'; j.work = { role: 'anonymous', idleSeconds: 600 }; };
@@ -164,7 +169,7 @@ describe('a journey on a protected preview', () => {
 
 describe('an open job from Hoʻike: it changes data, with no setting needed', () => {
   const site = (origin: string, over: Raw = {}): Raw => ({ origin, marking: 'test', ...over });
-  const settings = (...sites: Raw[]): RunnerSettings => runnerSettingsSchema.parse({ sites, allowOpenWrites: false, productionHosts: [] });
+  const settings = (...sites: Raw[]): RunnerSettings => runnerSettingsSchema.parse({ sites, allowOpenWrites: false, refusedHosts: [] });
   const open = (change: (j: Raw) => void = () => undefined): Raw => job((j) => { change(j); j.safety.writes = 'open'; });
   const asked = async (raw: Raw, ctx: Partial<AcceptContext>): Promise<{ ok: boolean; code?: string; message?: string }> => acceptJob(raw, { keyType: 'customer', lookup, ...ctx });
 
@@ -189,7 +194,7 @@ describe('an open job from Hoʻike: it changes data, with no setting needed', ()
     const wider = (j: Raw): void => { j.target.allowedOrigins = [...j.target.allowedOrigins, 'https://elsewhere.test']; j.safety.rules.origins = [...j.safety.rules.origins, 'https://elsewhere.test']; };
     expect(await asked(verified([host], wider), { keyType: 'hosted' })).toMatchObject({ ok: false, code: 'writes_not_allowed' });
     // A verified host that is a production one, or a private address, is refused all the same.
-    expect(await asked(verified([host], (j) => { j.target.productionHosts = [host]; }), { keyType: 'hosted' })).toMatchObject({ ok: false, code: 'env_not_staging' });
+    expect(await asked(verified([host], (j) => { j.target.refusedHosts = [host]; }), { keyType: 'hosted' })).toMatchObject({ ok: false, code: 'env_refused' });
     expect(await acceptJob(verified([host]), { keyType: 'hosted', lookup: async () => [{ address: '10.0.0.1', family: 4 }] })).toMatchObject({ ok: false, code: 'env_not_public' });
   });
 
@@ -202,7 +207,7 @@ describe('an open job from Hoʻike: it changes data, with no setting needed', ()
 
   it('a settings file that still has unattendedWrites loads, and the key changes nothing', async () => {
     for (const v of [true, false]) {
-      const old = runnerSettingsSchema.parse({ sites: [{ origin: SITE, marking: 'test', unattendedWrites: v }], allowOpenWrites: false, productionHosts: [] });
+      const old = runnerSettingsSchema.parse({ sites: [{ origin: SITE, marking: 'test', unattendedWrites: v }], allowOpenWrites: false, refusedHosts: [] });
       expect(await asked(open(), { settings: old })).toMatchObject({ ok: true });
     }
   });
@@ -222,31 +227,32 @@ describe('an open job from Hoʻike: it changes data, with no setting needed', ()
     ['a mapped address', 'http://203.0.113.5:3000', 'http://[::ffff:203.0.113.5]'],
   ])('is refused when the same host is marked live: %s', async (_name, origin, live) => {
     const sites = origin === live ? [site(origin, { marking: 'live' })] : [site(origin), { origin: live, marking: 'live' }];
-    const s = { sites, allowOpenWrites: true, productionHosts: [] } as unknown as RunnerSettings;
+    const s = { sites, allowOpenWrites: true, refusedHosts: [] } as unknown as RunnerSettings;
     expect(await asked(open(moveTo(origin)), { settings: s })).toMatchObject({ ok: false, code: 'writes_not_allowed', message: expect.stringContaining('live') });
   });
 
-  it('is refused on a production host, from the job or the settings, before any permission', async () => {
+  it('is refused on a refused host, from the job or the settings, before any permission', async () => {
     const s = settings(site(SITE));
-    expect(await asked(open((j) => { j.target.productionHosts = ['books.test']; }), { settings: s })).toMatchObject({ ok: false, code: 'env_not_staging' });
-    expect(await asked(open(), { settings: { ...s, productionHosts: ['books.test'] } })).toMatchObject({ ok: false, code: 'env_not_staging' });
-    expect(await asked(open((j) => { j.target.environment.kind = 'production'; }), { settings: s })).toMatchObject({ ok: false, code: 'env_not_staging' });
+    expect(await asked(open((j) => { j.target.refusedHosts = ['books.test']; }), { settings: s })).toMatchObject({ ok: false, code: 'env_refused' });
+    expect(await asked(open(), { settings: { ...s, refusedHosts: ['books.test'] } })).toMatchObject({ ok: false, code: 'env_refused' });
+    // What the environment is called decides nothing.
+    expect(await asked(open((j) => { j.target.environment.kind = 'production'; }), { settings: s })).toMatchObject({ ok: true });
   });
 
   it.each([
     ['203.0.113.5', 'https://203.0.113.5'], ['203.0.113.5', 'https://[::ffff:cb00:7105]'], ['[::ffff:203.0.113.5]', 'https://203.0.113.5'],
     ['localhost', 'http://127.0.0.1'], ['127.0.0.1', 'http://localhost:3000'], ['LOCALHOST.', 'http://[::1]:3000'], ['Books.test.', 'https://books.test'],
-  ])('is refused on a production host in another spelling: %s is %s', async (host, origin) => {
+  ])('is refused on a refused host in another spelling: %s is %s', async (host, origin) => {
     const s = settings(site(origin));
-    expect(await asked(open((j) => { moveTo(origin)(j); j.target.productionHosts = [host]; }), { settings: s })).toMatchObject({ ok: false, code: 'env_not_staging' });
-    expect(await asked(open(moveTo(origin)), { settings: { ...s, productionHosts: [host] } })).toMatchObject({ ok: false, code: 'env_not_staging' });
-    expect(addressVerdict(`${origin}/x`, { allowedOrigins: [origin], productionHosts: [host] })).toMatchObject({ ok: false, rule: 'refuse_production_hosts' });
-    expect(await asked(open(moveTo(origin)), { settings: { ...s, productionHosts: ['203.0.113.6', 'other.test'] } })).toMatchObject({ ok: true });
+    expect(await asked(open((j) => { moveTo(origin)(j); j.target.refusedHosts = [host]; }), { settings: s })).toMatchObject({ ok: false, code: 'env_refused' });
+    expect(await asked(open(moveTo(origin)), { settings: { ...s, refusedHosts: [host] } })).toMatchObject({ ok: false, code: 'env_refused' });
+    expect(addressVerdict(`${origin}/x`, { allowedOrigins: [origin], refusedHosts: [host] })).toMatchObject({ ok: false, rule: 'never_open_refused_hosts' });
+    expect(await asked(open(moveTo(origin)), { settings: { ...s, refusedHosts: ['203.0.113.6', 'other.test'] } })).toMatchObject({ ok: true });
   });
 
   it('is for a journey only: no sweep, crawl, sign-in check or live session', async () => {
     const kinds: Array<(j: Raw) => void> = [
-      (j) => { j.kind = 'sweep'; j.capture = 'recheck'; },
+      (j) => { j.kind = 'sweep'; j.capture = 'compare'; },
       (j) => { j.kind = 'crawl'; j.work = { role: 'anonymous', startUrls: [SITE], stopWhenFull: true, checks: [] }; },
       (j) => { j.kind = 'sign_in_check'; j.signIn = recipe(); j.work = { role: 'owner' }; },
       (j) => { j.kind = 'session'; j.work = { role: 'anonymous', idleSeconds: 600 }; },
@@ -260,7 +266,7 @@ describe('an open job from Hoʻike: it changes data, with no setting needed', ()
 
   it('on Hoʻike\'s side the sites are left to the runner, and everything the job itself says is still checked', async () => {
     expect(await asked(open(), { sitesCheckedByRunner: true })).toMatchObject({ ok: true });
-    expect(await asked(open((j) => { j.target.productionHosts = ['books.test']; }), { sitesCheckedByRunner: true })).toMatchObject({ ok: false, code: 'env_not_staging' });
+    expect(await asked(open((j) => { j.target.refusedHosts = ['books.test']; }), { sitesCheckedByRunner: true })).toMatchObject({ ok: false, code: 'env_refused' });
   });
 });
 
@@ -321,13 +327,13 @@ describe('the rules as data', () => {
   });
 
   it('keeps the browser on the target and off production, in that order of words', () => {
-    const target = { allowedOrigins: [SITE, 'https://www.books.test'], productionHosts: ['www.books.test'] };
+    const target = { allowedOrigins: [SITE, 'https://www.books.test'], refusedHosts: ['www.books.test'] };
     expect(addressVerdict(`${SITE}/x`, target, rules)).toEqual({ ok: true });
-    expect(addressVerdict('https://www.books.test/x', target)).toMatchObject({ ok: false, rule: 'refuse_production_hosts' }); // even when it is listed as allowed
+    expect(addressVerdict('https://www.books.test/x', target)).toMatchObject({ ok: false, rule: 'never_open_refused_hosts' }); // even when it is listed as allowed
     expect(addressVerdict('https://evil.test/', target)).toMatchObject({ ok: false, rule: 'stay_on_allowed_origins' });
     expect(addressVerdict('javascript:alert(1)', target)).toMatchObject({ ok: false, rule: 'stay_on_allowed_origins' });
     expect(addressVerdict(`${SITE}/acct-1`, target, rules)).toMatchObject({ ok: false, rule: 'refused_address' });
-    expect(NEVER_OVERRIDABLE.map((r) => r.id)).toEqual(['stay_on_allowed_origins', 'refuse_production_hosts', 'never_record_secrets']);
+    expect(NEVER_OVERRIDABLE.map((r) => r.id)).toEqual(['stay_on_allowed_origins', 'never_open_refused_hosts', 'never_record_secrets']);
   });
 
   it('finds a secret by name anywhere in what is about to be sent', () => {
@@ -340,7 +346,7 @@ describe('the rules as data', () => {
 
 describe('using a runner directly', () => {
   const settings = (over: Partial<RunnerSettings> = {}): RunnerSettings => runnerSettingsSchema.parse({ ...DEFAULT_RUNNER_SETTINGS, ...over });
-  const marked = settings({ sites: [{ origin: SITE, marking: 'test' }, { origin: 'https://live.test', marking: 'live' }], allowOpenWrites: true, productionHosts: ['books.test'] });
+  const marked = settings({ sites: [{ origin: SITE, marking: 'test' }, { origin: 'https://live.test', marking: 'live' }], allowOpenWrites: true, refusedHosts: ['books.test'] });
 
   it('opens localhost, asks about any other address, and refuses production whatever it is marked', () => {
     for (const u of ['http://localhost:3000/x', 'http://127.0.0.1:8080', 'http://[::1]:3000', 'http://app.localhost']) expect(directUseVerdict(u, settings())).toEqual({ verdict: 'open' });

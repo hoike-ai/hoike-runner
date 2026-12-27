@@ -1,12 +1,12 @@
 import type { A11ySnapshot, BrowserDriver, Landmark, NetworkEntry, StorageRead } from '../core/driver.js';
 import type { Diff } from '../core/types.js';
-import type { ClassifiedRequest, WritePolicy } from '../core/fixtures.js';
+import type { ClassifiedRequest, WritePolicy } from '../core/write-policy.js';
 import type { ResolvedTarget } from '../screens/identity.js';
 import type { StepObservation } from '../replay/scrub.js';
 import type { SessionChecks } from '../review/measure/session-checks.js';
 import type { Check, Condition, DialogAnswer, GuardMode, GuardSettings, JourneyStep, LayoutCondition, NativeDialogRecord, TargetLocator, WriteMode } from '../control/types.js';
 
-// The step engine's shared contract. Sessions, scopes and services are Hoʻike's.
+// The step engine's shared contract. Sessions and services are Hoʻike's.
 
 /** One page, read once: the address, its route pattern, and the extended snapshot. */
 export interface PageState {
@@ -86,9 +86,9 @@ export interface StepOutcome {
   /** Scrubbed. */
   observation?: StepObservation;
   writes: ClassifiedRequest[];
-  /** Transcript form of the failures. */
+  /** The failures, each with what was expected and what was there. */
   diffs: Diff[];
-  /** The step as it should be recorded: minimal locator, fixture literals and the tag turned back into tokens. */
+  /** The step as it should be recorded: minimal locator, and the tag turned back into its token. */
   recordable: JourneyStep;
   /** `readyMs`: how long the step waited for its target to be there and enabled before it acted (absent when it did not wait). */
   timing: { actMs: number; waitMs: number; totalMs: number; readyMs?: number };
@@ -115,8 +115,8 @@ export interface StepContext {
   driver: BrowserDriver;
   baseUrl?: string;
   allowedOrigins?: string[];
-  /** The closed template vocabulary: fixture outputs and the `gen` values. */
-  templates: { fixture: Record<string, string>; gen: { tag: string; now(): Date } };
+  /** What the closed template vocabulary stands for. */
+  templates: { gen: { tag: string; now(): Date } };
   writes: WriteMode;
   writePolicy?: WritePolicy;
   capture: 'light' | 'full';

@@ -1,5 +1,5 @@
 import type { A11ySnapshot, BrowserDriver, ReviewCommand, ReviewCommandResult, ScreenshotImage } from '../../core/driver.js';
-import type { ClassifiedRequest } from '../../core/fixtures.js';
+import type { ClassifiedRequest } from '../../core/write-policy.js';
 import type { StepObservation } from '../../replay/scrub.js';
 import { reviewBatchOptions } from '../batch-budget.js';
 import { CAPTURE_LIMITS, type CaptureElement, type CaptureTimings } from '../contracts/capture.js';

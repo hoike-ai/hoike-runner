@@ -2,7 +2,7 @@ import type { Check, Condition, Predicate, TargetLocator } from '../control/type
 import { regionLabel } from '../screens/identity.js';
 import { describeLayout, describeSize } from './layout.js';
 
-// A condition in plain words. Pure. The transcript, the storyboard and the skipped-step reason all show these
+// A condition in plain words. Pure. The step results, the storyboard and the skipped-step reason all show these
 // sentences, so they are written for a person, not a parser.
 
 const q = (s: string): string => `"${s}"`;

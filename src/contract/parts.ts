@@ -16,8 +16,8 @@ type FieldsOf<T> = {
 export const objectOf = <T extends object>() => <S extends FieldsOf<T>>(shape: S & Record<Exclude<keyof S, keyof T>, never>): SchemaOf<T> =>
   z.object(shape as unknown as z.ZodRawShape).strict() as unknown as SchemaOf<T>;
 
-/** Why a job or an action is refused. `env_not_staging` and `env_not_public` are the codes Hoʻike's routes already answer with. */
-export const REFUSAL_CODES = ['contract_version', 'invalid', 'env_not_staging', 'env_not_public', 'writes_not_allowed'] as const;
+/** Why a job or an action is refused. `env_refused` and `env_not_public` are the codes Hoʻike's routes answer with too. */
+export const REFUSAL_CODES = ['contract_version', 'invalid', 'env_refused', 'env_not_public', 'writes_not_allowed'] as const;
 export type RefusalCode = (typeof REFUSAL_CODES)[number];
 export interface Refusal { code: RefusalCode; message: string }
 

@@ -141,7 +141,7 @@ export class SessionService {
     const abort = new AbortController();
     const held: Held = {
       job, tail: Promise.resolve(), waiting: 0, answers: new Map(), abort, stops: new Map(), signal: abort.signal, ran: new Set(), openWrites, did: 0,
-      templates: { fixture: {}, gen: { tag: tagFor(job.jobId), now: () => new Date() } },
+      templates: { gen: { tag: tagFor(job.jobId), now: () => new Date() } },
       life: setTimeout(() => void this.finish(held, 'time_up'), Math.min(job.maxSeconds * 1000, 2 ** 31 - 1)),
     };
     held.life.unref();
@@ -264,7 +264,7 @@ export class SessionService {
     try {
       if (h.end !== undefined) throw new Failure(h.end.code, h.end.message);
       if (command.kind !== 'open' && h.browser === undefined) throw new Failure('not_open', 'this session has no browser yet: send open first');
-      if ('templates' in command && command.templates !== undefined) h.templates = { fixture: command.templates.fixture, gen: { tag: command.templates.tag, now: () => new Date() } };
+      if ('templates' in command && command.templates !== undefined) h.templates = { gen: { tag: command.templates.tag, now: () => new Date() } };
       const body = await this.act(h, command);
       answer = { ...answered(command), ok: true, kind: command.kind, ...body } as SessionAnswer;
     } catch (err) {
@@ -301,8 +301,8 @@ export class SessionService {
   private async open(h: Held, c: SessionCommandOf<'open'>): Promise<Body<'open'>> {
     const { target, safety } = h.job;
     const url = c.at !== undefined && 'url' in c.at ? resolveNavigateTarget(c.at.url, target.baseUrl) : target.baseUrl;
-    const verdict = addressVerdict(url, { allowedOrigins: [...target.allowedOrigins, ...safety.rules.identityOrigins], productionHosts: [...target.productionHosts, ...this.settings.productionHosts] }, safety.rules);
-    if (!verdict.ok) throw new Failure(verdict.rule === 'refuse_production_hosts' ? 'env_not_staging' : 'invalid', `${url.slice(0, 200)} was not opened: ${verdict.why}`);
+    const verdict = addressVerdict(url, { allowedOrigins: [...target.allowedOrigins, ...safety.rules.identityOrigins], refusedHosts: [...target.refusedHosts, ...this.settings.refusedHosts] }, safety.rules);
+    if (!verdict.ok) throw new Failure(verdict.rule === 'never_open_refused_hosts' ? 'env_refused' : 'invalid', `${url.slice(0, 200)} was not opened: ${verdict.why}`);
 
     const first = h.browser === undefined;
     if (first) {

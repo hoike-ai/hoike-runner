@@ -12,7 +12,7 @@ type Raw = Record<string, any>; // a job as it arrives: not yet checked
 export function sessionJob(origin: string, change: (j: Raw) => void = () => undefined): Raw {
   const j: Raw = {
     contract: CONTRACT_VERSION, jobId: 'ses_1', leaseId: 'lease_1', kind: 'session', capture: 'light', maxSeconds: 600,
-    target: { product: { id: 'books' }, environment: { id: 'books-staging', name: 'staging', kind: 'tested' }, baseUrl: `${origin}/`, baseUrls: { web: `${origin}/` }, allowedOrigins: [origin], productionHosts: ['www.books-live.test'] },
+    target: { product: { id: 'books' }, environment: { id: 'books-staging', name: 'staging', kind: 'tested' }, baseUrl: `${origin}/`, baseUrls: { web: `${origin}/` }, allowedOrigins: [origin], refusedHosts: ['www.books-live.test'] },
     signIn: { how: 'visitor', role: 'anonymous' },
     safety: { writes: 'none', rules: readOnlyRules([origin]) },
     browser: { device: 'Desktop' },

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { writeFile } from 'node:fs/promises';
 import { AgentBrowserDriver } from './agent-browser-driver.js';
 import { AgentBrowserRefusedError, AgentBrowserTimeoutError, type CliRunner } from './cli.js';
-import { harClient, hideTypedText, scrubCommand, scrubConsoleInfo } from '../../replay/scrub.js';
+import { harClient, hideTypedText, scrubCommand, scrubConsoleInfo, withSecretPathSegments } from '../../replay/scrub.js';
 
 // The raw step log is every agent-browser command, scrubbed as it is noted; the HAR names the browser.
 
@@ -24,9 +24,15 @@ describe('scrubCommand', () => {
   });
 
   it('redacts secrets in every other argument, and keeps the rest readable', () => {
-    const out = scrubCommand(['open', 'https://x.test/m/abcdef?token=abc123']);
-    expect(out[1]).not.toContain('abcdef');
-    expect(out[1]).not.toContain('abc123');
+    const open = ['open', 'https://x.test/m/abcdef?token=abc123'];
+    // What follows a segment the environment names (Settings › General) is a secret; without the setting an ordinary path stays readable.
+    const named = withSecretPathSegments(['m'], () => scrubCommand(open));
+    expect(named[1]).toContain('https://x.test/m/');
+    expect(named[1]).not.toContain('abcdef');
+    expect(named[1]).not.toContain('abc123');
+    const plain = scrubCommand(open);
+    expect(plain[1]).toContain('https://x.test/m/abcdef');
+    expect(plain[1]).not.toContain('abc123');
     expect(scrubCommand(['click', '@e6'])).toEqual(['click', '@e6']);
     expect(scrubCommand(['fill', '@e1', 'password=hunter2'])[2]).toBe('password=[redacted]');
   });

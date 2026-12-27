@@ -78,11 +78,11 @@ const PAGE = (url: string, name = 'Go') => ({ origin: url, refs: { e1: { name, r
 
 describe('reading the page', () => {
   it('takes the address from the snapshot itself, and asks for it only when the snapshot has none', async () => {
-    const own = countingCli({ snapshot: PAGE('https://staging.example.com/groups/g1/meetings?x=1#top') });
-    expect((await new AgentBrowserDriver({ cli: own.cli }).snapshot()).url).toBe('https://staging.example.com/groups/g1/meetings?x=1#top');
+    const own = countingCli({ snapshot: PAGE('https://staging.example.test/groups/g1/meetings?x=1#top') });
+    expect((await new AgentBrowserDriver({ cli: own.cli }).snapshot()).url).toBe('https://staging.example.test/groups/g1/meetings?x=1#top');
     expect(own.processes).toEqual(['snapshot']);
-    const none = countingCli({ snapshot: PAGE('/p'), 'get url': { url: 'https://staging.example.com/p' } });
-    expect((await new AgentBrowserDriver({ cli: none.cli }).snapshot()).url).toBe('https://staging.example.com/p');
+    const none = countingCli({ snapshot: PAGE('/p'), 'get url': { url: 'https://staging.example.test/p' } });
+    expect((await new AgentBrowserDriver({ cli: none.cli }).snapshot()).url).toBe('https://staging.example.test/p');
     expect(none.processes).toEqual(['snapshot', 'get url']);
   });
 
@@ -157,14 +157,14 @@ describe('a step\'s commands share processes', () => {
   });
 
   it('a link target is read in ONE command: the address comes from the answer', async () => {
-    const { cli, processes } = countingCli({ 'get attr @e1 href': { origin: 'https://staging.example.com/groups/g1', value: '/groups/g1/meetings' } });
-    expect(await new AgentBrowserDriver({ cli }).hrefOf('@e1')).toBe('https://staging.example.com/groups/g1/meetings');
+    const { cli, processes } = countingCli({ 'get attr @e1 href': { origin: 'https://staging.example.test/groups/g1', value: '/groups/g1/meetings' } });
+    expect(await new AgentBrowserDriver({ cli }).hrefOf('@e1')).toBe('https://staging.example.test/groups/g1/meetings');
     expect(processes).toEqual(['get attr @e1 href']);
   });
 });
 
 describe('the origin guard reads a link once per click', () => {
-  const ORIGIN = 'https://staging.example.com';
+  const ORIGIN = 'https://staging.example.test';
   const spec: FixtureSpec = { start: 'a', states: [{ sig: 'a', url: `${ORIGIN}/a`, elements: [{ ref: '@e1', role: 'link', name: 'Go' }] }], transitions: [] };
   function guarded() {
     const inner = new FixtureDriver(spec);

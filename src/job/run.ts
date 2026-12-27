@@ -20,7 +20,7 @@ export class NotRunHere extends Error {
 
 export function runJob(job: Job, rawDeps: RunJobDeps): Promise<FinishedEvent> {
   // A job that is measured is measured as it says, unless the caller measures it otherwise.
-  const deps = job.capture === 'review' && job.kind !== 'session' && rawDeps.measuring === undefined ? { ...rawDeps, measuring: measuringOf(job) } : rawDeps;
+  const deps = (job.capture === 'review' || job.capture === 'compare') &&job.kind !== 'session' && rawDeps.measuring === undefined ? { ...rawDeps, measuring: measuringOf(job) } : rawDeps;
   switch (job.kind) {
     case 'journey':
     case 'sweep':

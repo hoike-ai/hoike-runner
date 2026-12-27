@@ -53,9 +53,9 @@ describe('when the step starts watching', () => {
     expect(log).not.toContain('begin');
   });
 
-  it('a step that is not valid, or whose token cannot be resolved, never starts watching', async () => {
+  it('a step that is not valid, or whose token is unknown, never starts watching', async () => {
     expect((await run({ event: { kind: 'wait' } })).log).not.toContain('begin'); // a wait step without a wait
-    const token = await run({ event: { kind: 'fill', payload: '{{fixture.nope.id}}' }, targetName: 'Go' });
+    const token = await run({ event: { kind: 'fill', payload: '{{nope.id}}' }, targetName: 'Go' });
     expect(token.outcome.status).toBe('fail');
     expect(token.log).not.toContain('begin');
   });

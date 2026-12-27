@@ -13,8 +13,8 @@ import type { CloseAndKillResult } from './session-kill.js';
 // What the driver does with the init script it was started with: reads its lines back into the step's observation, checks it ran, sets
 // the dialog answer, looks for a bot check, and closes the browser from outside. Over a fake command line: no browser.
 
-const SPEC: RequestGuardSpec = { origins: ['https://staging.example.com'], blockUnsafe: true, allowUnsafePaths: [], deniedProcedures: [], deniedPaths: [] };
-const CTX = { role: 'leader', readOnly: true, deviceClass: 'laptop' as const, origins: ['https://staging.example.com'] };
+const SPEC: RequestGuardSpec = { origins: ['https://staging.example.test'], blockUnsafe: true, allowUnsafePaths: [], deniedProcedures: [], deniedPaths: [] };
+const CTX = { role: 'leader', readOnly: true, deviceClass: 'laptop' as const, origins: ['https://staging.example.test'] };
 const assembled = assembleInitScript(builtinInitParts({ requestGuard: SPEC }), CTX);
 const shimOnly = assembleInitScript(builtinInitParts(), CTX);
 

@@ -3,7 +3,7 @@ import type { DeviceClass, IsoDateTime, JsonValue, LensId, Platform, ScreenKind 
 // The rubric: sources, requirements, categories and checks. Requirements are data, not code. They are loaded from
 // `rubric/` into these shapes; the kit builder picks the ones that apply.
 
-/** S1 open, S2 verbatim-only, S3 reference and paraphrase, S4 link-only; `ours` is Hoʻike's own text (the Example App layer, the mobile-web facts). */
+/** S1 open, S2 verbatim-only, S3 reference and paraphrase, S4 link-only; `ours` is Hoʻike's own text (a product's local layer, the mobile-web facts). */
 export const STORAGE_CLASSES = ['S1', 'S2', 'S3', 'S4', 'ours'] as const;
 export type StorageClass = (typeof STORAGE_CLASSES)[number];
 
@@ -38,8 +38,8 @@ export interface RubricSource {
   unverified?: boolean;
   /** Where the source's requirements apply by default; a requirement may say otherwise. Absent means every platform. */
   platforms?: Platform[];
-  /** GS-14: the domain (customer) a `local`-layer source belongs to; only that domain may select it. Required on every local source (the loader refuses one without), absent on the others. */
-  domainId?: string;
+  /** GS-14: the product (customer) a `local`-layer source belongs to; only that product may select it. Required on every local source (the loader refuses one without), absent on the others. */
+  productId?: string;
   note?: string;
 }
 
@@ -56,7 +56,7 @@ export const TEXT_KINDS = ['verbatim', 'open', 'none'] as const;
 /** What `text` is, by the source's storage class: S2 stores `verbatim` text, S1 `open` text, S3 and S4 and `ours` store none (the paraphrase is a separate field). */
 export type TextKind = (typeof TEXT_KINDS)[number];
 
-export const REQUIREMENT_STATUSES = ['draft', 'active', 'retired'] as const;
+export const REQUIREMENT_STATUSES = ['active', 'retired'] as const;
 export type RequirementStatus = (typeof REQUIREMENT_STATUSES)[number];
 
 /** Where a requirement applies. A field left out means "everywhere". */
@@ -101,10 +101,8 @@ export interface RubricRequirement {
   layer: RubricLayer;
   status: RequirementStatus;
   rubricVersion?: string;
-  /** `loader` for a requirement loaded from `rubric/`; otherwise the person or agent who drafted it. */
+  /** `loader` for a requirement loaded from `rubric/`; otherwise the person or agent who wrote it. */
   writtenBy: string;
-  approvedBy?: string;
-  approvedAt?: IsoDateTime;
 }
 
 export const CHECK_ENGINES = ['axe', 'hoike', 'web-vitals', 'lighthouse'] as const;
@@ -158,7 +156,7 @@ export interface RubricVersion {
 }
 
 /** `rubric/sources/<key>.json`: one source and its requirements. The loader computes `id`, `sourceKey`, `layer`, `status` and `writtenBy`. */
-export type RubricRequirementInput = Omit<RubricRequirement, 'id' | 'sourceKey' | 'layer' | 'status' | 'rubricVersion' | 'writtenBy' | 'approvedBy' | 'approvedAt' | 'floor' | 'rev'> & {
+export type RubricRequirementInput = Omit<RubricRequirement, 'id' | 'sourceKey' | 'layer' | 'status' | 'rubricVersion' | 'writtenBy' | 'floor' | 'rev'> & {
   floor?: boolean;
   rev?: number;
 };

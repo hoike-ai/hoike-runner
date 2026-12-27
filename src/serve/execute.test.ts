@@ -19,13 +19,13 @@ const specOf = (path: string): FixtureSpec => ({
   ],
   transitions: [{ fromSig: 'home', eventKind: 'navigate', toSig: path === '/bad' ? 'bad' : 'a' }],
 });
-const jobOf = (path: string, over: { capture?: 'light' | 'full'; tests?: unknown[] } = {}): Job => ({
+const jobOf = (path: string, over: { capture?: 'light' | 'full' } = {}): Job => ({
   contract: CONTRACT_VERSION, jobId: 'job1', leaseId: 'lease1', kind: 'journey', capture: over.capture ?? 'full', maxSeconds: 60,
-  target: { product: { id: 'p' }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE], productionHosts: [] },
+  target: { product: { id: 'p' }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE], refusedHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
   work: {
     journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, pictures: [], steps: [{ event: { kind: 'navigate', payload: path } }],
-    checks: over.tests !== undefined ? [{ route: path, role: 'anonymous', tests: over.tests }] : [],
+    checks: [],
   },
 } as unknown as Job);
 
@@ -44,16 +44,6 @@ describe('a job\'s checks', () => {
     expect(steps[0]!.screenChecks.find((c) => c.checkId === 'ui/no-error-surface')?.status).toBe('fail');
     expect((await run('/a')).finished.status).toBe('passed');
   });
-
-  it('one this runner cannot do ends the job in error, never passed', async () => {
-    const sig = (await run('/a')).steps[0]!.after!.sig;
-    const test = (data: object) => ({ id: 't1', surface: { route: '/a', role: 'anonymous' }, pre: { ui: { value: sig }, data }, event: { kind: 'scroll' }, outcome: { invariants: [] }, lifecycle: 'active' });
-    expect((await run('/a', { tests: [test({})] })).finished.status).toBe('passed');
-    // It reads the product's data, which no runner has. An empty table would have let this one pass.
-    const { finished, steps } = await run('/a', { tests: [test({ rows: { books: { exactly: 0 } } })] });
-    expect(finished).toMatchObject({ status: 'error', summary: { error: 'checks_not_done', reason: expect.stringContaining('step 1') } });
-    expect(steps[0]!.screenChecks.find((c) => c.testId === 't1')).toMatchObject({ status: 'skipped', reason: expect.stringContaining('data') });
-  });
 });
 
 describe('a job\'s pictures', () => {
@@ -71,7 +61,7 @@ describe('a job\'s pictures', () => {
 });
 
 describe('a journey that changes the site', () => {
-  const allowed: RunnerSettings = { sites: [{ origin: SITE, marking: 'test', unattendedWrites: true }], allowOpenWrites: false, productionHosts: [] };
+  const allowed: RunnerSettings = { sites: [{ origin: SITE, marking: 'test', unattendedWrites: true }], allowOpenWrites: false, refusedHosts: [] };
   const open = (jobId: string): Job => { const j = jobOf('/a'); return { ...j, jobId, safety: { ...j.safety, writes: 'open' } } as Job; };
   const executor = (settings: RunnerSettings | undefined, opened: string[], gate: Promise<void> = Promise.resolve()) => {
     let n = 0;
@@ -140,7 +130,7 @@ describe('a journey that changes the site', () => {
     await new Promise<void>((r) => server.close(() => r()));
     return { arrived: arrived.map((x) => x.replaceAll(port, 'P')), writes: finished.summary.writes?.map((w) => ({ ...w, ...(w.host !== undefined ? { host: w.host.replace(port, 'P') } : {}) })), finished };
   };
-  const none: RunnerSettings = { sites: [], allowOpenWrites: false, productionHosts: [] };
+  const none: RunnerSettings = { sites: [], allowOpenWrites: false, refusedHosts: [] };
 
   it('never reaches a second site marked live from the page it changes, and does not list what was stopped as a write', async () => {
     const r = await twoHosts({ ...none, sites: [{ origin: 'http://x.test', marking: 'live' }] });

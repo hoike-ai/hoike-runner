@@ -78,13 +78,13 @@ export const VIAS = ['mcp', 'dashboard', 'measurement', 'seed', 'loader'] as con
 export type Via = (typeof VIAS)[number];
 
 /** The ledger scopes a ruling, decision or pattern exception can have. */
-export const SCOPE_KINDS = ['finding', 'screen', 'component', 'role', 'device', 'app', 'domain'] as const;
+export const SCOPE_KINDS = ['finding', 'screen', 'component', 'role', 'device', 'app', 'product'] as const;
 export type ScopeKind = (typeof SCOPE_KINDS)[number];
 
 /** A scope is a conjunction: every field present must match; absent means "any". `kind` says how specific it is meant to be. */
 export interface Scope {
   kind: ScopeKind;
-  domainId: string;
+  productId: string;
   app?: string;
   screenId?: string;
   componentId?: string;
@@ -94,7 +94,7 @@ export interface Scope {
 
 /** What a question about knowledge is asked of: one screen on one device (or one supplied screenshot). */
 export interface SubjectFacts {
-  domainId: string;
+  productId: string;
   app?: string;
   platform: Platform;
   screenId?: string;

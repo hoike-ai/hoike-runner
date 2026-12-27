@@ -6,15 +6,14 @@ import { writePolicyOf, type ContractWriteMode, type RequestRules } from '../con
 import { CONTRACT_VERSION } from '../contract/version.js';
 import type { CaptureLevel, JourneyStep, WriteMode } from '../control/types.js';
 import type { A11ySnapshot, BrowserDriver, ScreenshotImage } from '../core/driver.js';
-import type { ClassifiedRequest, WritePolicy } from '../core/fixtures.js';
+import type { WritePolicy } from '../core/write-policy.js';
 import { InvariantRegistry, hasUrlInvariant } from '../core/invariants.js';
-import type { RowStore } from '../core/oracle.js';
 import { registerStructuralInvariants } from '../core/structural-invariants.js';
 import type { Diff } from '../core/types.js';
 import { parseTarget } from '../medium/browser/target-ref.js';
 import { hideTypedText, redactText, scrubUrl, type StepObservation } from '../replay/scrub.js';
 import type { ReplayLogEntry } from '../replay/types.js';
-import { ScreenChecker, checkNotDone, type CheckResult } from '../screens/checker.js';
+import { checkScreen, type ScreenCheckConfig } from '../screens/checker.js';
 import { screenIdFor } from '../screens/screen-id.js';
 import { describeAction } from '../screens/step-resolver.js';
 import { describeConditionClause } from '../steps/describe-condition.js';
@@ -42,7 +41,7 @@ import { measureStep, type Measuring } from './measure.js';
  */
 export interface JourneyJob {
   jobId: string;
-  /** `recheck` acts and waits and says where it landed. It judges nothing. */
+  /** `compare` acts and waits, says where it landed and measures the page after every recorded step. It judges nothing. */
   capture: CaptureLevel;
   target: {
     /** Absent: no screens library, so a step cannot say which screen it landed on. */
@@ -58,7 +57,7 @@ export interface JourneyJob {
 
 export type { PictureSink } from '../picture/keeper.js';
 
-/** A recorded step as the review capture sees it, right after the step's picture and before the screen's checks (which may move the page). */
+/** A recorded step as the review capture sees it, right after the step's picture and before the screen's checks. */
 export interface ReviewedStep {
   index: number;
   step: JourneyStep;
@@ -86,11 +85,8 @@ export interface JourneyJobDeps {
   pictureKeep?: PictureKeepPolicy;
   /** How a picture is fingerprinted. Default: on this thread. A long-lived server passes one that decodes on a worker thread. */
   fingerprint?: (image: ScreenshotImage, snapshot: A11ySnapshot) => PictureFingerprint | undefined | Promise<PictureFingerprint | undefined>;
-  /**
-   * Absent: the screens' checks are not run. `required`: a run with a check that should have run and could not ends in error instead of passing. A runner elsewhere says so,
-   * because Hoʻike sent it the checks and reads its pass as theirs.
-   */
-  screenChecks?: { store: RowStore; guard: { canMutate(): boolean }; required?: boolean };
+  /** Check the screen each step lands on. Absent: not done, as in a `light` or `compare` job. */
+  screenChecks?: boolean;
   /** Default: worked out from the job's rules. */
   writePolicy?: WritePolicy;
   /** Was this address refused by the network fence? A write to it never arrived, so it is not listed. */
@@ -102,19 +98,10 @@ export interface JourneyJobDeps {
   /** The clock the `{{gen.date}}` tokens count from. */
   now?: () => Date;
   signal?: AbortSignal;
-  /**
-   * A sweep takes one picture of each screen. Default: a screen is seen once this job has landed on it. Hoʻike in-process says when an observation was really stored, so a
-   * screen whose observation was not kept is tried again.
-   */
-  screenSeen?: (route: string) => boolean;
-  /** In-process only, until the contract carries them: the writes of every step, replayed ones too, before the next one starts (the ledger of a scoped run). */
-  onWrites?: (writes: ClassifiedRequest[], urlAfter: string) => Promise<void>;
-  /** An earlier step is being replayed to reach the first recorded one. */
-  onReplay?: (step: number) => void;
   /** In-process only, until the measurements are put in the contract: called for every recorded step of a `review` job, skipped ones too. It must not throw. */
   review?: (step: ReviewedStep) => Promise<void>;
   /**
-   * For a job whose capture is `review`: each recorded step that lands on a screen is measured, and the step's event carries what was seen (`measurement`) with its screenshots kept
+   * For a job whose capture is `review` or `compare`: each recorded step that lands on a screen is measured, and the step's event carries what was seen (`measurement`) with its screenshots kept
    * through `pictures`. Hoʻike's half judges it. Use this or `review`, not both.
    */
   measuring?: Measuring;
@@ -147,7 +134,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
   if (signal?.aborted) return finish('error', { steps: total, cancelled: true, cancelledAt: 0, failed: false, failedSteps: [] });
 
   const viewport = deps.viewport ?? await driver.viewport?.().catch((): undefined => undefined);
-  if (deps.pictures && job.capture !== 'review') {
+  if (deps.pictures && job.capture !== 'review' && job.capture !== 'compare') {
     const policy = deps.pictureKeep ?? (work.pictureMode !== undefined ? { mode: work.pictureMode, last: work.pictures ?? [] } : undefined) ?? await deps.pictures.policy?.({
       journeyId: work.journeyId, scope: pictureScopeOf(steps, viewport),
       ...(target.product !== undefined ? { productId: target.product.id } : {}), ...(target.environment !== undefined ? { envId: target.environment.id } : {}),
@@ -158,20 +145,14 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
   const engine = deps.engine ?? createStepEngine();
   // `review` is `full` and more: everything `full` does, and the review capture.
   const full = job.capture !== 'light';
-  const judged = job.capture !== 'recheck';
+  const judged = job.capture !== 'compare';
   const writePolicy = deps.writePolicy ?? (job.safety.rules !== undefined ? writePolicyOf(job.safety.rules, job.safety.writes) : undefined);
   // To the step engine, open writes are scoped ones whose list is everything on the target (`writePolicyOf` in mode `open`): each is allowed, and each is in its step's event.
   const writes: WriteMode = job.safety.writes === 'open' ? 'scoped' : job.safety.writes;
   if (job.safety.writes === 'open' && writePolicy === undefined) return finish('error', { steps: total, error: 'writes_not_allowed', reason: 'This journey changes data, and there are no rules here to judge its writes by.' });
   const allowedOrigins = target.allowedOrigins !== undefined ? [...target.allowedOrigins] : undefined;
   const at = { ...(target.baseUrl !== undefined ? { baseUrl: target.baseUrl } : {}), ...(allowedOrigins !== undefined ? { allowedOrigins } : {}) };
-  const checker = deps.screenChecks && full && judged
-    ? new ScreenChecker({
-        driver, store: deps.screenChecks.store, guard: deps.screenChecks.guard, invariants: standardInvariants(), ...at,
-        ...(target.environment !== undefined ? { envId: target.environment.id } : {}),
-        ...(writes === 'scoped' ? { scopedWrites: true } : {}),
-      })
-    : undefined;
+  const invariants = deps.screenChecks === true && full && judged ? standardInvariants() : undefined;
 
   const { window } = work;
   const only = 'only' in window ? window.only : undefined;
@@ -184,14 +165,10 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
   const failedSteps: number[] = [];
   const skippedSteps: number[] = [];
   /** Steps with a screen check that could not be done, and the first reason. */
-  const unchecked: number[] = [];
-  let whyUnchecked = '';
   const ranSteps = new Set<string>();
-  const seenRoutes = new Set<string>();
-  const screenSeen = deps.screenSeen ?? ((route: string): boolean => seenRoutes.has(route));
   let ended: string | undefined;
   let brokenAt: { step: number; reason: string } | undefined;
-  const templates = { fixture: work.templates.fixture, gen: { tag: work.templates.tag, now: deps.now ?? (() => new Date()) } };
+  const templates = { gen:{ tag: work.templates.tag, now: deps.now ?? (() => new Date()) } };
   const ctxFor = (step: JourneyStep): StepContext => ({
     driver, templates, writes, capture: full ? 'full' : 'light', ranSteps, deadline: Date.now() + stepBudgetMs(step, guards), ...at,
     ...(writePolicy !== undefined ? { writePolicy } : {}),
@@ -218,15 +195,6 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
       const known = left.indexOf(`${w.method} ${w.path}`);
       if (known >= 0) left.splice(known, 1);
       else written.push({ step: i, ...w, ...(r.status !== undefined ? { status: r.status } : {}) });
-    }
-  };
-  const noteWrites = async (i: number, outcome: StepOutcome): Promise<void> => {
-    await listWrites(i, outcome);
-    if (!deps.onWrites) return;
-    try {
-      await deps.onWrites(outcome.writes, outcome.after.url);
-    } catch (err) {
-      console.error('runs: could not record a step\'s writes (continuing):', messageOf(err));
     }
   };
   const progressOf = (outcome: StepOutcome): ReturnType<typeof evaluateStory> | undefined => (story !== undefined && story.doneWhen.length > 0
@@ -256,8 +224,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     const step = steps[i]!;
     const asRun = judged ? step : unjudged(step);
     if (i < recordFrom) {
-      deps.onReplay?.(i);
-      const failure = await replayStep(engine, asRun, ctxFor(step), (o) => noteWrites(i, o));
+      const failure = await replayStep(engine, asRun, ctxFor(step), (o) => listWrites(i, o));
       if (failure !== undefined) return finish('error', { steps: total, ...range, replayFailedAt: i, reason: failure });
       continue;
     }
@@ -285,7 +252,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     }
     // The step's own checks were judged inside the engine; the screen's are judged below.
     const judgedAt = Date.now();
-    await noteWrites(i, outcome);
+    await listWrites(i, outcome);
     if (outcome.status !== 'skipped') for (const k of ranKeysOf(step.id, outcome)) ranSteps.add(k);
 
     const post = outcome.after.snapshot;
@@ -313,8 +280,8 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     let picture: StepPicture | undefined;
     // With a keeper the picture is taken now and decided once the step's verdict is known.
     let taken: Taken | undefined;
-    // A sweep keeps one picture of each screen, and one of where its path broke.
-    if (deps.pictures && (judged || !screenSeen(after.route) || outcome.status === 'fail')) {
+    // A compare capture has its own pictures of every page, and keeps only one of these: where its path broke.
+    if (deps.pictures && (judged || outcome.status === 'fail')) {
       // Light capture reads boxes only when something failed on an element the step can point to.
       const found = judged && (outcome.diffs.some((d) => d.element !== undefined) || outcome.checks.some((c) => c.status === 'fail' && c.element !== undefined));
       if (keeper) {
@@ -323,10 +290,11 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
         else taken = got;
       } else picture = await pictureOf(deps.pictures, driver, post, i, full || found, usage);
     }
-    seenRoutes.add(after.route);
     if (job.capture === 'review') await deps.review?.({ index: i, step, outcome, page: after, storyDone: progressOf(outcome)?.done ?? false });
     // The measurement scrolls the page, so it comes after the picture and before the screen's checks.
-    const measurement = job.capture === 'review' && deps.measuring && deps.pictures
+    // Where a compare capture's path broke there is no page to lay beside the other build's.
+    const measured = job.capture === 'review' || (!judged && outcome.status !== 'fail');
+    const measurement = measured && deps.measuring && deps.pictures
       ? await measureStep(deps.measuring, {
         driver, snapshot: post, step: i, pictures: deps.pictures,
         ...(writePolicy !== undefined ? { judgeWrites: (o) => classifyWrites(o, writes, writePolicy, { before: post.url, after: post.url }).writes } : {}),
@@ -347,17 +315,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
       });
     }
 
-    let screenChecks: CheckResult[] = [];
-    if (checker) {
-      try {
-        screenChecks = await checker.check(checksOn(work, after.route, post));
-        const not = screenChecks.find(checkNotDone);
-        if (not !== undefined && unchecked.push(i) === 1) whyUnchecked = `“${not.description}” ${not.reason ?? ''}`;
-      } catch (err) {
-        if (unchecked.push(i) === 1) whyUnchecked = messageOf(err);
-        console.error('screens: checks failed to run (continuing):', messageOf(err));
-      }
-    }
+    const screenChecks = invariants !== undefined ? checkScreen(invariants, post, checksOn(work, after.route)) : [];
     const screenChecked = screenChecks.length > 0 ? Date.now() : undefined;
 
     // The step's own checks and the guards that failed or warned, then the story at the journey's last step.
@@ -407,7 +365,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
   if (!judged) {
     // No result and no failure either way. A run that could not finish its path is an error, with where it stopped; no usable page is one too.
     return finish(brokenAt !== undefined || ended !== undefined ? 'error' : 'passed', {
-      steps: total, recheck: true, failed: false, failedSteps: [],
+      steps: total, failed: false, failedSteps: [],
       ...(brokenAt !== undefined ? { brokenAtStep: brokenAt.step, reason: brokenAt.reason } : {}),
       ...(ended !== undefined ? { ended } : {}),
       ...(to !== undefined ? { toStep: to } : {}),
@@ -415,12 +373,6 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
   }
   const failed = failedSteps.length > 0;
   const replayed = only ?? from;
-  if (!failed && unchecked.length > 0 && deps.screenChecks?.required === true) {
-    return finish('error', {
-      steps: total, failed, failedSteps, ...range, error: 'checks_not_done',
-      reason: redactText(`No step failed, but a check of the screen at step ${String(unchecked[0]! + 1)} could not be done: ${whyUnchecked}`, 500),
-    });
-  }
   return finish(failed ? 'failed' : 'passed', {
     steps: total, failed, failedSteps, ...range,
     ...(replayed !== undefined ? { replayed } : {}),
@@ -449,17 +401,10 @@ export const reported = (o: StepObservation): NonNullable<StepEvent['observation
   console: o.console, network: o.network, ...(o.info ? { info: o.info } : {}), ...(o.client ? { client: o.client } : {}), ...(o.startedMs !== undefined ? { startedMs: o.startedMs } : {}),
 });
 
-/** The checks the job carries for the screen a step landed on. A screen the job does not name gets the standard ones. */
-function checksOn(work: JourneyJob['work'], route: string, snapshot: A11ySnapshot): Parameters<ScreenChecker['check']>[0] {
+/** What the job says to check on the screen a step landed on. A screen the job does not name has nothing set up. */
+function checksOn(work: JourneyJob['work'], route: string): ScreenCheckConfig {
   const set = work.checks.find((c) => c.route === route && c.role === work.role);
-  return {
-    snapshot,
-    screen: {
-      routePattern: route, role: work.role,
-      checkConfig: { ...(set?.navHasNames ? { navHasNames: { names: set.navHasNames } } : {}), ...(set?.formHasControls ? { formHasControls: { roles: set.formHasControls } } : {}) },
-    },
-    tests: set?.tests ?? [],
-  };
+  return { ...(set?.navHasNames ? { navHasNames: { names: set.navHasNames } } : {}), ...(set?.formHasControls ? { formHasControls: { roles: set.formHasControls } } : {}) };
 }
 
 export async function pictureOf(sink: PictureSink, driver: BrowserDriver, snapshot: A11ySnapshot, step: number, boxes: boolean, usage: FinishedEvent['usage']): Promise<StepPicture> {
@@ -495,7 +440,7 @@ async function takeOnly(driver: BrowserDriver, snapshot: A11ySnapshot, step: num
 }
 
 /**
- * A step as a sweep runs it: what it does and what it waits for, without its checks or the guards that judge the page. The guards that say
+ * A step as a compare capture runs it: what it does and what it waits for, without its checks or the guards that judge the page. The guards that say
  * the action did not happen, and the write and secret guards, stay.
  */
 function unjudged(step: JourneyStep): JourneyStep {
@@ -525,10 +470,10 @@ function actionErrorOf(outcome: StepOutcome): string | undefined {
  * Replays one earlier step: the same engine, guards and rules as a recorded step, with nothing said of it. Returns why it failed, or undefined when the browser is now where
  * the step leaves it. A replay that cannot reach the state means no verdict on the recorded steps is trustworthy, so the caller ends the run in error instead.
  */
-async function replayStep(engine: StepEngine, step: JourneyStep, ctx: StepContext, noteWrites: (o: StepOutcome) => Promise<void>): Promise<string | undefined> {
+async function replayStep(engine: StepEngine, step: JourneyStep, ctx: StepContext, listWrites: (o: StepOutcome) => Promise<void>): Promise<string | undefined> {
   try {
     const outcome = await engine.execute(step, ctx);
-    await noteWrites(outcome);
+    await listWrites(outcome);
     if (outcome.status !== 'fail') return undefined;
     // A dispatch error reads as the error itself, as it always has.
     return (outcome.reason ?? 'the step failed').replace(/^step could not be performed: /, '');

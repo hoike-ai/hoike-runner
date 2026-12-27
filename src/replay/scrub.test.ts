@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { looksSecret, redactText, scrubConsole, scrubHar, scrubUrl } from './scrub.js';
+import { looksSecret, redactText, scrubConsole, scrubHar, scrubUrl, withSecretPathSegments } from './scrub.js';
 
 const fx = (n: string): unknown => JSON.parse(readFileSync(new URL(`./fixtures/${n}.json`, import.meta.url), 'utf8'));
 const STEP_START = Date.parse('2026-10-30T10:00:00.000Z');
@@ -92,8 +92,31 @@ describe('redactText', () => {
   });
 });
 
+describe('a secret in a longer name (finding 1)', () => {
+  const rows: Array<[string, string]> = [
+    ['refresh_token=short-1 was refused', 'short-1'],
+    ['client_secret=Zx81kQpL', 'Zx81kQpL'],
+    ['401 {"accessToken":"tok_9f8e7d"}', 'tok_9f8e7d'],
+    ['x-api-key: k-123', 'k-123'],
+    ['userPassword="two words"', 'two words'],
+  ];
+  it('is redacted in text, a console error and a page error, and stays the same text the second time', () => {
+    for (const [text, secret] of rows) {
+      const once = redactText(text);
+      expect(once, text).not.toContain(secret);
+      expect(redactText(once), text).toBe(once);
+      expect(JSON.stringify(scrubConsole([{ type: 'error', text }], [text])), text).not.toContain(secret);
+    }
+    expect(redactText('refresh_token=short-1 was refused')).toBe('refresh_token=[redacted] was refused');
+  });
+  it('the short names still count only as whole words', () => {
+    expect(redactText('pwd=a1 pass=b2 auth=c3 session=d4 sid=e5')).toBe('pwd=[redacted] pass=[redacted] auth=[redacted] session=[redacted] sid=[redacted]');
+    for (const text of ['bypass=yes', 'inside=1', 'author=Jane', 'compass: north']) expect(redactText(text), text).toBe(text);
+  });
+});
+
 describe('redactText on addresses', () => {
-  const url = 'https://staging.example.com/groups/0b5c3c7e-1111-4222-8333-444455556666/meetings/new';
+  const url = 'https://staging.example.test/groups/0b5c3c7e-1111-4222-8333-444455556666/meetings/new';
   it('keeps an address with an id in its path readable, even inside a sentence', () => {
     expect(redactText(url)).toBe(url);
     expect(redactText(`The address is ${url}`)).toBe(`The address is ${url}`);
@@ -112,17 +135,17 @@ describe('redactText on addresses', () => {
 describe('an address that does not parse still loses the tokens in it', () => {
   const TOKEN = 'k8Hq2ZpL0vRtYw3XcB7nMa9Ds5FgJe1UiO4h';
   it('scrubUrl and redactText never return a long token that sits in an address new URL cannot parse', () => {
-    for (const bad of [`https://staging.example.com:99999/x?q=${TOKEN}`, `https://host:NaN/callback?code=${TOKEN}`, `https://[::1/x?code=${TOKEN}`]) {
+    for (const bad of [`https://staging.example.test:99999/x?q=${TOKEN}`, `https://host:NaN/callback?code=${TOKEN}`, `https://[::1/x?code=${TOKEN}`]) {
       expect(scrubUrl(bad), bad).not.toContain(TOKEN);
       expect(redactText(bad), bad).not.toContain(TOKEN);
       expect(redactText(`GET ${bad} failed with 500`), bad).not.toContain(TOKEN);
     }
     // The same address with a valid port was already scrubbed the ordinary way.
-    expect(scrubUrl(`https://staging.example.com:443/x?q=${TOKEN}`)).toBe('https://staging.example.com/x?q=…');
+    expect(scrubUrl(`https://staging.example.test:443/x?q=${TOKEN}`)).toBe('https://staging.example.test/x?q=…');
   });
   it('keeps what is not secret in such an address, and does not change an address that parses', () => {
     expect(redactText('GET https://host:NaN/callback?step=2 failed')).toBe('GET https://host:NaN/callback?step=2 failed');
-    const ok = 'https://staging.example.com/groups/0b5c3c7e-1111-4222-8333-444455556666/meetings/new';
+    const ok = 'https://staging.example.test/groups/0b5c3c7e-1111-4222-8333-444455556666/meetings/new';
     expect(redactText(`see ${ok}`)).toBe(`see ${ok}`);
   });
 });
@@ -136,8 +159,7 @@ describe('looksSecret', () => {
   });
 });
 
-// The first live staging acceptance run: a step that went to `{{fixture.group.path}}` was shown as "Go to /[redacted]" and a write as
-// "POST /[redacted]". A path with a UUID in it is one long run of letters, digits and slashes, which the token rule took for a secret.
+// A step that went to a group's page was once shown as "Go to /[redacted]" and a write as "POST /[redacted]". A path with a UUID in it is one long run of letters, digits and slashes, which the token rule took for a secret.
 describe('ordinary paths are not secrets', () => {
   const g = '0b5c3c7e-1111-4222-8333-444455556666';
   const m = '9c1d2e3f-aaaa-4bbb-8ccc-ddddeeeeffff';
@@ -161,13 +183,13 @@ describe('ordinary paths are not secrets', () => {
     for (const p of ['/api/trpc/groups.plannedBreaks.create?batch=1', '/api/trpc/projects.studies.createFromConversation', '/api/trpc/groups.occurrences.prepareForMeeting?batch=1', '/api/trpc/projects.studies.setSectionVisibility']) {
       expect(scrubUrl(p), p).toBe(p);
       expect(redactText(`POST ${p} (failed)`), p).toBe(`POST ${p} (failed)`);
-      expect(scrubUrl(`https://staging.example.com${p}`)).toBe(`https://staging.example.com${p}`);
+      expect(scrubUrl(`https://staging.example.test${p}`)).toBe(`https://staging.example.test${p}`);
     }
     expect(looksSecret('projects.studies.createFromConversation')).toBe(false);
   });
 
   it('keeps template tokens, alone, in a sentence and in front of a path', () => {
-    for (const token of ['{{fixture.group.path}}', '{{fixture.meeting.id}}', '{{fixture.group.name}}', '{{gen.tag}}', '{{gen.date:+14d}}', '{{gen.datetime:+14d@18:00}}', '{{gen.text:Chapter 3-4}}']) {
+    for (const token of ['{{gen.tag}}', '{{gen.date:+14d}}', '{{gen.datetime:+14d@18:00}}', '{{gen.text:Chapter 3-4}}']) {
       expect(redactText(token), token).toBe(token);
       expect(redactText(`Go to ${token}`), token).toBe(`Go to ${token}`);
       expect(redactText(`Go to ${token}/meetings/${m}`), token).toBe(`Go to ${token}/meetings/${m}`);
@@ -175,7 +197,7 @@ describe('ordinary paths are not secrets', () => {
   });
 
   it('is the same text when it runs twice', () => {
-    for (const text of [`Go to /groups/${g}/meetings/${m}?x=1`, 'Go to {{fixture.group.path}}', 'POST /api/trpc/groups.plannedBreaks.create?batch=1']) {
+    for (const text of [`Go to /groups/${g}/meetings/${m}?x=1`, 'Go to {{gen.tag}}', 'POST /api/trpc/groups.plannedBreaks.create?batch=1']) {
       const once = redactText(text);
       expect(redactText(once)).toBe(once);
     }
@@ -199,7 +221,7 @@ describe('real secrets are still redacted, in a path, a query string or text', (
   it('query values by name and by shape, including user ids and handshake tokens', () => {
     expect(redactText('GET /cb?token=abc&code=xyz&page=2')).toBe('GET /cb?token=[redacted]&code=…&page=2'); // `token` is a pair the text rule names; `code` is judged by the path rule
     expect(redactText(`GET /dashboard?__clerk_handshake=abc&__clerk_db_jwt=def&user=${USER_ID}&page=2`)).toBe('GET /dashboard?__clerk_handshake=…&__clerk_db_jwt=…&user=…&page=2');
-    expect(redactText(`GET https://staging.example.com/cb?ticket=abc&id=${USER_ID}`)).toBe('GET https://staging.example.com/cb?ticket=…&id=…');
+    expect(redactText(`GET https://staging.example.test/cb?ticket=abc&id=${USER_ID}`)).toBe('GET https://staging.example.test/cb?ticket=…&id=…');
   });
 
   it('JWTs, bearer and basic credentials, cookies, auth headers and key=value pairs in text', () => {
@@ -293,40 +315,45 @@ describe('a secret is redacted by its shape, whatever surrounds it', () => {
   it('leaves ids, procedure names and template tokens alone next to the same delimiters', () => {
     const g = '0b5c3c7e-1111-4222-8333-444455556666';
     for (const d of ['\\', '}', '|', '`', ';', '&', ',', '"']) {
-      for (const text of [`/groups/${g}${d}x`, `/api/trpc/groups.plannedBreaks.create${d}x`, `{{fixture.group.path}}${d}x`, `/studies/${g}/edit?meeting=${g}${d}`]) {
+      for (const text of [`/groups/${g}${d}x`, `/api/trpc/groups.plannedBreaks.create${d}x`, `{{gen.tag}}${d}x`, `/studies/${g}/edit?meeting=${g}${d}`]) {
         expect(redactText(text), text).toBe(text);
       }
     }
   });
 });
 
-describe('links that carry a token in the path', () => {
+describe('links that carry a token in the path, as the environment names them', () => {
   const g = '0b5c3c7e-1111-4222-8333-444455556666';
-  it('the segment after m, join, join-team, join-admins or review is a token, however short', () => {
+  const named = <T>(work: () => T): T => withSecretPathSegments(['w', 'guest-pass'], work);
+  it('the segment after a named one is a secret, however short and wherever it is in the path', () => {
     for (const [text, secret] of [
-      ['GET /m/AbCd1234EfGh5678', 'AbCd1234EfGh5678'],
-      ['GET /join/xyz98765', 'xyz98765'],
-      ['GET /join-team/Qw3rTy9u', 'Qw3rTy9u'],
-      ['GET /join-admins/Zx8cVb7n', 'Zx8cVb7n'],
-      [`GET /studies/${g}/review/AbCdEfGhIjKlMnOpQrStUv`, 'AbCdEfGhIjKlMnOpQrStUv'],
-      ['https://staging.example.com/m/AbCd1234EfGh5678', 'AbCd1234EfGh5678'],
+      ['GET /w/AbCd1234', 'AbCd1234'],
+      ['GET /W/AbCd1234', 'AbCd1234'],
+      [`GET /events/${g}/guest-pass/Qw3rTy9u/x`, 'Qw3rTy9u'],
+      ['https://staging.example.test/w/AbCd1234', 'AbCd1234'],
     ] as const) {
-      expect(redactText(text), text).not.toContain(secret);
-      expect(scrubUrl(text.replace(/^GET /, '')), text).not.toContain(secret);
+      expect(named(() => redactText(text)), text).not.toContain(secret);
+      expect(named(() => scrubUrl(text.replace(/^GET /, ''))), text).not.toContain(secret);
     }
-    expect(redactText('GET /m/AbCd1234EfGh5678')).toBe('GET /m/…');
-    expect(redactText(`GET /studies/${g}/review/AbCdEfGhIjKlMnOpQrStUv/x`)).toBe(`GET /studies/${g}/review/…/x`);
+    expect(named(() => redactText(`GET /events/${g}/guest-pass/Qw3rTy9u/x`))).toBe(`GET /events/${g}/guest-pass/…/x`);
+    const once = named(() => redactText('GET /w/AbCd1234?x=1'));
+    expect(named(() => redactText(once))).toBe(once);
   });
-  it('matches the word exactly, so members, meetings and reviews are ordinary paths', () => {
-    for (const text of ['GET /members/jane', '/groups/x/meetings/new', 'GET /reviews/list', '/joined/yes', `GET /studies/${g}/review`, '/m']) expect(redactText(text), text).toBe(text);
+  it('matches the segment whole, so longer words and a path that ends there are ordinary', () => {
+    for (const text of ['GET /ways/jane', '/groups/x/guest-passes/new', `GET /events/${g}/guest-pass`, '/w']) expect(named(() => redactText(text)), text).toBe(text);
+  });
+  it('holds through the awaits of its own work, and for nothing outside it', async () => {
+    const other = withSecretPathSegments(['v'], async () => { await Promise.resolve(); return redactText('/w/AbCd1234 /v/AbCd1234'); });
+    const mine = named(async () => { await Promise.resolve(); return redactText('/w/AbCd1234 /v/AbCd1234'); });
+    expect([await mine, await other]).toEqual(['/w/… /v/AbCd1234', '/w/AbCd1234 /v/…']);
+    expect(redactText('GET /w/AbCd1234')).toBe('GET /w/AbCd1234');
   });
 });
 
 describe('what the scrubber keeps by design', () => {
-  it('a template token is exempt only for the fixture outputs the catalogue lists, so a long token dressed as one is redacted', () => {
+  it('only the known template tokens are exempt, so a long token dressed as one is redacted', () => {
     const HEX = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08';
-    expect(redactText('Go to {{fixture.group.path}} and {{fixture.meeting.id}} on {{fixture.meeting.date}}')).toBe('Go to {{fixture.group.path}} and {{fixture.meeting.id}} on {{fixture.meeting.date}}');
-    expect(redactText(`{{fixture.a${HEX}}}`)).not.toContain(HEX); // letters then digits: it fits the grammar, not the catalogue
+    expect(redactText(`{{gen.a${HEX}}}`)).not.toContain(HEX);
   });
   it('a pair is split at the equals sign: a secret written as aaaa=bbbb with each side under 32 characters is not one long run (it was not redacted before either)', () => {
     expect(redactText('x aaaaaaaaaaaaaaaa1=bbbbbbbbbbbbbbbb2 y')).toBe('x aaaaaaaaaaaaaaaa1=bbbbbbbbbbbbbbbb2 y');

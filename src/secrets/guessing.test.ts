@@ -105,8 +105,8 @@ describe('naming a secret the job does not list', () => {
     return { driver, sent, reads: () => reads };
   }
   const step = (name: string) => ({ event: { kind: 'fill' as const, payload: `{{secret.${name}}}` }, targetName: 'Password' });
-  /** The outcome with what the name alone changes taken out, so two outcomes compare whole: message, shape and every field. */
-  const shapeOf = (o: unknown, name: string): string => JSON.stringify(o).split(name).join('<name>').replace(/"(\w*Ms)":\d+/g, '"$1":0').replace(/"takenAt":"[^"]*"/g, '"takenAt":""');
+  /** The outcome with what the name alone changes taken out, and the wait that is there only when it took a millisecond, so two outcomes compare whole: message, shape and every field. */
+  const shapeOf = (o: unknown, name: string): string => JSON.stringify(o).split(name).join('<name>').replace(/,"readyMs":\d+/g, '').replace(/"(\w*Ms)":\d+/g, '"$1":0').replace(/"takenAt":"[^"]*"/g, '"takenAt":""');
 
   it('a saved secret the job does not list and one that is not saved fail the same way: same outcome, same reads, nothing typed', async () => {
     const results: Array<{ shape: string; reads: number }> = [];

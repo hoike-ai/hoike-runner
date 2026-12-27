@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ClassifiedRequest } from '../core/fixtures.js';
+import type { ClassifiedRequest } from '../core/write-policy.js';
 import type { Diff, DiffCandidate } from '../core/types.js';
 import type { NativeDialogRecord } from '../control/types.js';
 import { GUARD_NAMES, NATIVE_DIALOG_TYPES, SELECTOR_KINDS } from '../control/types.js';
@@ -12,6 +12,7 @@ import { CAPTURE_GAP_CODES, type CaptureGap } from '../review/measure/capture-ga
 import type { CaptureElement, CaptureTimings } from '../review/contracts/capture.js';
 import type { ReviewDevice } from '../review/contracts/device.js';
 import { parseBundleResult, type BundleResult } from '../review/measure/result.js';
+import { COMPARE_LIMITS, REVIEW_SEGMENTS, layoutSchema } from './compare.js';
 import { countSchema, idSchema, objectOf, sha256Schema, timeSchema, type SchemaOf } from './parts.js';
 import { box, engineEvent, landmark, pictureFingerprintSchema, refusedAddress, sizeSchema } from './shared.js';
 import { CONTRACT_VERSION } from './version.js';
@@ -51,7 +52,10 @@ const checkOutcome = objectOf<CheckOutcome>()({
   element: z.string().optional(),
 });
 
-/** A check of the screen the step landed on. */
+/**
+ * A check of the screen the step landed on. This runner's checks only pass or fail, and none sets `testId`. A released runner's contract has the other two statuses and the
+ * field, so a result that carries them is still read.
+ */
 export interface ScreenCheckOutcome {
   checkId: string;
   status: 'pass' | 'fail' | 'not-applicable' | 'skipped';
@@ -145,14 +149,16 @@ const measurementSchema = z.object({
   })).max(5000),
   snapshot: z.string().max(70_000).optional(),
   /** The screenshots, top to bottom. `index` is the place among the offsets the page was cut at: 0 is the first, which the image checks read. */
-  segments: z.array(z.object({ index: countSchema, scrollY: z.number().min(0), pictureId: idSchema, image: sizeSchema.optional() }).strict()).max(8),
+  segments: z.array(z.object({ index: countSchema, scrollY: z.number().min(0), pictureId: idSchema, image: sizeSchema.optional() }).strict()).max(COMPARE_LIMITS.segments),
+  /** A compare capture's list of what is on the page and where. It always has one, empty when it could not be read (a gap says why); a review capture never does. */
+  layout: layoutSchema.optional(),
   viewportHeight: z.number().positive(),
   pageHeight: z.number().min(0),
   gaps: z.array(objectOf<CaptureGap>()({ code: z.enum(CAPTURE_GAP_CODES), detail: z.string().max(300) })).max(100),
   /** Writes the page made while the capture scrolled it. */
   writes: z.array(write).optional(),
   timings: objectOf<CaptureTimings>()({ settleMs: z.number().optional(), segmentsMs: z.number().optional(), bundleMs: z.number().optional(), snapshotMs: z.number().optional(), blocksMs: z.number().optional(), totalMs: z.number().optional() }),
-}).strict();
+}).strict().refine((m) => m.layout !== undefined || m.segments.length <= REVIEW_SEGMENTS, { message: `only a compare capture has more than ${String(REVIEW_SEGMENTS)} screenshots`, path: ['segments'] });
 export type StepMeasurement = z.infer<typeof measurementSchema>;
 
 const viewport = z.object({ width: z.number().positive(), height: z.number().positive(), deviceScaleFactor: z.number().positive() }).strict();
@@ -211,7 +217,7 @@ const stepSchema = z.object({
   /** The browser commands, scrubbed. */
   log: z.array(objectOf<ReplayLogEntry>()({ args: z.array(z.string()), exit: z.number().int(), ms: z.number(), batch: z.number().int().optional() })).optional(),
   picture: picture.optional(),
-  /** The review capture of the screen the step landed on (a job whose capture is `review`). */
+  /** The review or compare capture of the screen the step landed on (a job whose capture is `review` or `compare`). */
   measurement: measurementSchema.optional(),
 }).strict();
 
@@ -239,7 +245,6 @@ const summarySchema = z.object({
   reason: z.string().optional(),
   cancelled: z.boolean().optional(),
   cancelledAt: countSchema.optional(),
-  recheck: z.boolean().optional(),
   brokenAtStep: countSchema.optional(),
   /** Only a run that may write openly: what reached the app, or another origin its pages write to, and may have changed it, steps that were only replayed too. `step` is 0-based. Nothing of it was cleaned up. */
   writes: z.array(writtenSchema).max(MAX_WRITES_LISTED).optional(),

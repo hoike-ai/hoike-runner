@@ -11,7 +11,7 @@ import { box, engineEvent, landmark, refusedAddress, sizeSchema } from './shared
 import { CONTRACT_VERSION } from './version.js';
 
 // A live session: a claimed job of kind `session`, then commands to it, each with one answer. The runner keeps the browser and nothing else. The
-// draft, undo, the write ledger and who may do what are Hoʻike's, so a command carries what the runner needs of them (which steps ran, what the fixture tokens stand for).
+// draft, undo and who may do what are Hoʻike's, so a command carries what the runner needs of them (which steps ran, what the tokens stand for).
 
 const step = journeyStepSchema as unknown as SchemaOf<JourneyStep>;
 const story = storySchema as unknown as SchemaOf<Story>;
@@ -28,7 +28,7 @@ const keyed = {
   /** A command that arrives twice is done once: the second is given the first one's answer. */
   commandId: idSchema,
 };
-/** What the `{{fixture.*}}` and `{{gen.*}}` tokens stand for. Never a secret. */
+/** What the `{{gen.*}}` tokens stand for. Never a secret. `fixture` is always empty: a runner in the field refuses a command without it. */
 const templates = z.object({ fixture: z.record(z.string()), tag: z.string().min(1).max(40) }).strict();
 const look = {
   detail: z.enum(['summary', 'normal', 'full']).optional(),
@@ -178,7 +178,7 @@ const seen = {
 };
 
 /** `session_lost`: the browser is gone and nothing in it can be recovered. `session_ended`: it was closed, sat idle, or ran out of time. */
-export const SESSION_ERROR_CODES = ['contract_version', 'invalid', 'not_found', 'lease_lost', 'not_open', 'busy', 'session_lost', 'session_ended', 'env_not_staging', 'env_not_public', 'writes_not_allowed', 'open_failed', 'save_point_unreachable', 'invalid_step', 'unsupported_action', 'sensitive_field', 'browser_error'] as const;
+export const SESSION_ERROR_CODES = ['contract_version', 'invalid', 'not_found', 'lease_lost', 'not_open', 'busy', 'session_lost', 'session_ended', 'env_refused', 'env_not_public', 'writes_not_allowed', 'open_failed', 'save_point_unreachable', 'invalid_step', 'unsupported_action', 'sensitive_field', 'browser_error'] as const;
 export type SessionErrorCode = (typeof SESSION_ERROR_CODES)[number];
 
 /** How a closed session's browser ended. `not_killed`: something of it may still be running. */

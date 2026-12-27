@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { staticInitScriptPart, type InitScriptContext, type InitScriptPart } from './init-script-part.js';
 
-const ctx: InitScriptContext = { role: 'leader', readOnly: true, deviceClass: 'phone', origins: ['https://staging.example.com'] };
+const ctx: InitScriptContext = { role: 'leader', readOnly: true, deviceClass: 'phone', origins: ['https://staging.example.test'] };
 
 describe('InitScriptPart', () => {
   it('a static part says its name, version, order and script, and applies everywhere by default', () => {

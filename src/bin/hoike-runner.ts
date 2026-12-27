@@ -45,6 +45,7 @@ import { runUninstall } from '../setup/uninstall.js';
 //                                          store (Keychain, Credential Manager, Secret Service) or else <config>/hoike-runner/secrets.json (mode 600); --site lets it be typed on a
 //                                          site besides the app's own (an identity provider), after a y at the terminal; list says names, holders and sites only; clear-sessions deletes saved sign-ins
 // hoike-runner serve   long-polls Hoʻike for jobs and runs them (the hosted runner's container and a customer's)
+// hoike-runner run --product <key> --environment <name> [--wait]   in a pipeline: asks Hoʻike for a run and exits with its verdict
 // hoike-runner mcp     Claude's tools on this machine, over stdio, with files in .hoike/ and no Hoʻike account
 // In a container, an app on the computer around it is opened as http://localhost:<port>: list the ports in HOIKE_HOST_PORTS (default 3000).
 // Test passwords are read by name from HOIKE_SECRETS_FILE (a mounted file) or HOIKE_SECRET_<NAME>; only their names are ever said.
@@ -80,12 +81,12 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'unlock') return runUnlock();
   if (command === 'secrets') return runSecrets(argv.slice(1));
   if (command === 'serve') return runServe();
-  if (command === 'check') return (await import('../ci/check.js')).runCheck(argv.slice(1), { env: process.env, version: VERSION, say: (line) => { process.stderr.write(`${line}\n`); } });
+  if (command === 'run') return (await import('../ci/run.js')).runPipeline(argv.slice(1), { env: process.env, say: (line) => { process.stderr.write(`${line}\n`); } });
   // Only this command needs the MCP server's library: it is read when it is used.
   if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log, BUILD);
   // Asked for, the usage is the answer; otherwise it says what was wrong.
   const asked = command === undefined || command === '--help' || command === '-h';
-  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set <name> [--site <origin>] | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>] | check --product <key> [--url <address>] [--runner here] [--help]\n'
+  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set <name> [--site <origin>] | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>] | run --product <key> --environment <name> [--wait] [--help]\n'
     + '\n  setup                    adds the product to this computer’s one runner, which serves every product set up here, and starts it.\n'
     + '  setup --no-auto-update   the runner doesn’t install Hoʻike’s new releases by itself; it says when one is available. --auto-update turns it on again.\n'
     + '  stop --product <key>     the runner stops serving that product and goes on for the others. Without --product it stops.\n'

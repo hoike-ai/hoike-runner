@@ -124,7 +124,7 @@ const hoikeUrl = await listen(hoike);
 const rules = { origins: [site], everyPath: true, ignoredPaths: [], readPaths: [], allowed: [], whyNot: 'only looks', denied: { procedures: [], paths: [] }, blockedRoutes: [], identityOrigins: [], refusedAddresses: [] };
 const jobOf = (kind, capture, work, more = {}) => ({
   contract: CONTRACT, jobId: `job_${randomUUID()}`, leaseId: `lease_${randomUUID()}`, kind, capture, maxSeconds: 300,
-  target: { product: { id: 'shop' }, environment: { id: 'shop-local', name: 'local', kind: 'tested' }, baseUrl: site, baseUrls: { web: site }, allowedOrigins: [site], productionHosts: [] },
+  target: { product: { id: 'shop' }, environment: { id: 'shop-local', name: 'local', kind: 'tested' }, baseUrl: site, baseUrls: { web: site }, allowedOrigins: [site], refusedHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules }, browser: { device: 'Desktop' }, work, ...more,
 });
 const steps = [
@@ -149,7 +149,7 @@ const owner = {
 };
 const jobs = {
   journey: () => jobOf('journey', 'full', journeyWork()),
-  sweep: () => jobOf('sweep', 'recheck', journeyWork()),
+  sweep: () => jobOf('sweep', 'compare', journeyWork()),
   crawl: () => jobOf('crawl', 'full', { role: 'anonymous', startUrls: [`${site}/`], maxStates: 6, stopWhenFull: true, checks: [] }),
   sign_in_check: () => jobOf('sign_in_check', 'full', { role: 'owner', startPath: '/account' }, { signIn: owner }),
   session: () => jobOf('session', 'full', { role: 'anonymous', idleSeconds: 60 }),

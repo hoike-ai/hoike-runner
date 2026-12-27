@@ -92,7 +92,7 @@ describe.skipIf(!AB_BIN)('a live session in a real browser', () => {
         expect(now.screen?.url.startsWith(app.origin)).toBe(true);
       }
     }
-    expect(await refusal(service, 'open', { at: { url: 'http://www.books-live.test/' } })).toMatchObject({ code: 'env_not_staging' });
+    expect(await refusal(service, 'open', { at: { url: 'http://www.books-live.test/' } })).toMatchObject({ code: 'env_refused' });
     expect(evil.hits.slice(before)).toEqual([]);
   }, 300_000);
 

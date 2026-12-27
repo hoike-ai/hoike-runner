@@ -85,7 +85,7 @@ it('the abort signal ends an upload whose answer never comes', async () => {
 const SITE = 'https://books.test';
 const jobAt = (url: string): unknown => ({
   contract: CONTRACT_VERSION, jobId: 'jr_1', leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 60,
-  target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: url, baseUrls: { web: url }, allowedOrigins: [url], productionHosts: [] },
+  target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: url, baseUrls: { web: url }, allowedOrigins: [url], refusedHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([url]) }, browser: { device: 'Desktop' },
   work: { journeyId: 'j1', versionId: 'jv_1', name: 'Look', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [{ event: { kind: 'navigate', payload: '/a' } }] },
 }) as unknown as Job;

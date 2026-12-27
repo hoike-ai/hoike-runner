@@ -1,6 +1,6 @@
 import { FixtureDriver, type BrowserDriver, type FixtureSpec } from '../core/driver.js';
 import type { EngineEvent } from '../core/types.js';
-import type { ClassifiedRequest, WritePolicy } from '../core/fixtures.js';
+import type { ClassifiedRequest, WritePolicy } from '../core/write-policy.js';
 import type { StepContext } from './types.js';
 import { createStepEngine, type StepEngineOptions } from './engine.js';
 
@@ -30,7 +30,7 @@ export function spyDriver(spec: FixtureSpec): { driver: BrowserDriver & FixtureD
 export function stepCtx(driver: BrowserDriver, over: Partial<StepContext> = {}): StepContext {
   return {
     driver,
-    templates: { fixture: {}, gen: { tag: TAG, now: () => NOW } },
+    templates: { gen: { tag: TAG, now: () => NOW } },
     writes: 'none',
     capture: 'light',
     ranSteps: new Set<string>(),
@@ -45,7 +45,6 @@ export const engine = (opts: StepEngineOptions = {}) => createStepEngine({ pollM
 export const policy: WritePolicy = {
   classify: (method, url) => (/^(GET|HEAD|OPTIONS)$/i.test(method) || !url.includes('/api/') ? 'read' : 'write'),
   allowed: (req) => (req.path.startsWith('/api/groups') ? { ok: true } : { ok: false, why: `${req.path} is not on the allowlist` }),
-  attribute: (): never[] => [],
   blockedRoutes: [],
 };
 

@@ -1,29 +1,60 @@
 import type { ResolvedTarget } from '../screens/identity.js';
 import type { Box } from '../core/driver.js';
+import type { DiffCandidate } from '../core/types.js';
 
-/** One recorded step of a run, as the replay keeps it. Scrubbed and bounded at write time (src/replay/scrub.ts, bound.ts). */
-export interface ReplayStep {
+/** What became of a step. One its condition skipped did nothing. */
+export type StepStatus = 'passed' | 'failed' | 'skipped';
+export type CheckResultStatus = 'passed' | 'failed' | 'not_applicable' | 'skipped';
+
+/** One recorded step of a journey run: what became of it, what its checks said, and its replay. Scrubbed when it is written. */
+export interface ReplayStep extends StepEvidence {
   index: number;
+  status: StepStatus;
+  /** What it did, in words. */
   action: string;
+  /** What it is to do, in words, with the screen it is to land on. */
+  description?: string;
+  /** Why it was skipped. */
+  skipReason?: string;
+  /** Why the step itself could not be done, or did not land where it should. What its checks found is theirs. */
+  failure?: StepFailure[];
+  /** The element it acted on. */
   target?: ResolvedTarget;
+  /** The signature of the page it left, and the screen that page is. */
+  observedSig?: string;
+  screenId?: string;
+  screenshotId?: string;
+  /** The step's own checks, then its screen's. */
+  checks: ReplayCheck[];
+  /** Just before its action, and when its checks ended. */
+  startedAt?: string;
+  endedAt?: string;
+  timing?: ReplayTiming;
+}
+
+export interface StepFailure {
+  expected?: unknown;
+  actual?: unknown;
+  message: string;
+  /** Every element the step's name matched, when it could not be told which was meant. */
+  candidates?: DiffCandidate[];
+  /** Where the element it is about is on the step's screenshot, in the image's own pixels. */
+  box?: Box;
+}
+
+/** A step's replay: what the page asked for, said and showed. Bounded when it is written (src/replay/bound.ts), and what retention removes. */
+export interface StepEvidence {
   urlBefore?: string;
   urlAfter?: string;
   /** Identities, document order. */
   elementsBefore: string[];
   /** Only on the last recorded step; for step i < last, after(i) is before(i + 1). */
   elementsAfter?: string[];
-  screenshotId?: string;
   /** The target's box on the previous step's screenshot, when stored. */
   targetBox?: Box;
   console: ReplayConsole[];
   network: ReplayRequest[];
-  checks: ReplayCheck[];
-  verdict: 'pass' | 'fail';
-  startedAt: string;
-  durationMs: number;
-  /** When the step's checks ended. `startedAt` is just before its action. */
-  endedAt?: string;
-  timing?: ReplayTiming;
+  durationMs?: number;
   /** The action's kind, what failed when the action itself could not be done, and the selector of a step targeted by one: what Technical details needs and the words do not say. */
   eventKind?: string;
   actionError?: string;
@@ -32,7 +63,7 @@ export interface ReplayStep {
   log?: ReplayLogEntry[];
   /** When retention removed this step's replay: the console, network, element lists, selector and raw log. The record stays. */
   expired?: string;
-  truncated?: { console?: number; network?: number; elements?: number; checks?: number; log?: number; all?: boolean };
+  truncated?: { console?: number; network?: number; elements?: number; log?: number; all?: boolean };
 }
 
 export interface ReplayConsole {
@@ -57,12 +88,13 @@ export interface ReplayRequest {
 
 export interface ReplayCheck {
   id: string;
-  status: string;
+  status: CheckResultStatus;
+  /** What the check is, in words. */
+  label?: string;
   expected?: string;
   actual?: string;
+  /** Why it failed, or was not judged. */
   message?: string;
-  /** What the check is, in words (a passing screen check has no message). */
-  label?: string;
   /** Milliseconds from the step's start at which the check was judged. */
   atMs?: number;
   /** Where the element the check resolved is on the step's screenshot, in the image's own pixels. Absent: no one element, or not in the picture. */
@@ -90,26 +122,5 @@ export interface JourneyRunEnvironment {
   locale?: string;
   timezone?: string;
   account: string;
-  fixture?: string;
   image?: string;
-}
-
-// ---- app build --------------------------------------------------------------------------
-
-export interface AppBuildApp {
-  app: string;
-  image?: string;
-  tag?: string;
-  commit?: string;
-  rollingOut?: boolean;
-  error?: string;
-}
-
-export interface AppBuild {
-  capturedAt: string;
-  /** `readings`: read through the product's build sources by another method than Kubernetes. `apps[].app` is then the app key. */
-  source: 'k8s' | 'fixture' | 'readings';
-  apps: AppBuildApp[];
-  /** An app's image differed between run start and run end: a deploy landed mid-run. */
-  changedDuringRun?: boolean;
 }

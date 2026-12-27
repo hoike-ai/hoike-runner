@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DeviceClass } from '../contracts/common.js';
 
-// A fingerprint is "the same issue in the same place": the SHA-256 of the domain, the screen, the device class, the category leaf, and the anchor
+// A fingerprint is "the same issue in the same place": the SHA-256 of the product, the screen, the device class, the category leaf, and the anchor
 // with its volatile parts normalised. An observation's fingerprint is built the same way from the check's category leaf. The finding service
 // builds a finding's fingerprint with the same recipe; this is the one for observations, so they can meet (a finding's `observationRefs`, the
 // verification by a check passing on the same anchor).
@@ -24,7 +24,7 @@ export function normalizeAnchor(anchor: string): string {
 }
 
 export interface FingerprintParts {
-  domainId: string;
+  productId: string;
   /** The screen id, else the app and the screen name of a supplied screenshot (DR-L0-7). */
   screenKey: string;
   deviceClass: DeviceClass;
@@ -36,13 +36,13 @@ export interface FingerprintParts {
 
 /** 64 hex characters. */
 export function fingerprintOf(p: FingerprintParts): string {
-  const text = [p.domainId, p.screenKey, p.deviceClass, p.categoryLeaf, normalizeAnchor(p.anchor)].join('\u0000');
+  const text = [p.productId, p.screenKey, p.deviceClass, p.categoryLeaf, normalizeAnchor(p.anchor)].join('\u0000');
   return createHash('sha256').update(text).digest('hex');
 }
 
 /** The part of a fingerprint a capture fixes: the caller supplies the anchor and the category leaf per observation. */
 export type ObservationFingerprinter = (categoryLeaf: string, anchor: string) => string;
 
-export function makeFingerprinter(base: { domainId: string; screenKey: string; deviceClass: DeviceClass }): ObservationFingerprinter {
+export function makeFingerprinter(base: { productId: string; screenKey: string; deviceClass: DeviceClass }): ObservationFingerprinter {
   return (categoryLeaf, anchor) => fingerprintOf({ ...base, categoryLeaf, anchor });
 }

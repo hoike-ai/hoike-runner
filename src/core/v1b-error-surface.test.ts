@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { noErrorSurface } from './structural-invariants.js';
 
 // The standard "no error surface" check looks for its words anywhere in a name, so "Terror" reads as "error". It runs on every full run, on runners too, and failed
-// healthy pages of books.toscrape.com (4 of 4 catalogue journeys). Fails until a word has to match as a word
+// healthy pages of books.toscrape.com (4 of 4 catalogue journeys). Fails until a word has to match as a word.
 
 const page = (name: string, role = 'link') => ({ url: 'https://books.test/', sig: 's', elements: [{ ref: 'e1', role, name }] });
 

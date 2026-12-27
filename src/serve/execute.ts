@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { acceptJob, jobSecrets, type AcceptContext, type FinishedEvent, type Job, type JobEvent, type RunnerKeyType } from '../contract/index.js';
 import { DEFAULT_RUNNER_SETTINGS, sitesWritten, type RunnerSettings } from '../contract/safety.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
-import type { RowStore } from '../core/oracle.js';
 import { runJob } from '../job/run.js';
 import type { HostAccess } from '../net/host-forwarder.js';
+import { withSecretPathSegments } from '../replay/scrub.js';
 import type { SavedSessions } from '../secrets/saved-sessions.js';
 import { jobSecretsOf, secretsForProduct, type SecretStore } from '../secrets/store.js';
 import { allProducts, configDirOf } from '../setup/files.js';
@@ -75,11 +75,6 @@ function failed(job: Job, error: string, reason: string): FinishedEvent {
 }
 
 /**
- * No runner has the product's data. A test that reads some is not run on an empty table, which could pass: it says that it could not be done, and `required` ends the job in error.
- */
-const NO_DATA: RowStore = { query: async () => { throw new Error('it reads the product’s data, which this runner does not have'); } };
-
-/**
  * One writing journey at a time per site. Hoʻike already holds the second one back; this is the runner's own wall, for a job that comes anyway. A job takes all its sites at
  * once or waits, so two can't each hold what the other needs. Answers undefined when the wait was given up.
  */
@@ -114,7 +109,10 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     keyType: deps.keyType, env, settings, secrets: ownSecrets, onEnd: ends.onEnd, ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
     ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}), ...(deps.maxSessions !== undefined ? { maxSessions: deps.maxSessions } : {}),
   });
-  return async (claimed: Job, run: JobRun): Promise<void> => {
+  // Whatever a job says of an address leaves out the segments its environment calls secret.
+  return (claimed, run) => withSecretPathSegments(claimed.target.secretPathSegments, () => execute(claimed, run));
+
+  async function execute(claimed: Job, run: JobRun): Promise<void> {
     const given = deps.keyType === 'customer' ? ownSecrets : run.secrets;
     // This job's own: every saved value, and the values of a session from the login service once it has one.
     const held = given !== undefined ? jobSecretsOf(given) : undefined;
@@ -196,8 +194,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
         driver, emit, runner: { version: deps.version, where: deps.keyType }, writePolicy,
         // A crawl that runs out of time keeps what it found: it stops by itself, and only a cancel cuts it short.
         ...(job.kind === 'crawl' ? { signal: run.signal, beganAt } : { signal: limit.signal }), refused: (url) => fence.hasRefused(url), takeRefused: () => fence.takeRefused(),
-        // As in Hoʻike's own process: a run that may write runs no test on the way.
-        screenChecks: { store: NO_DATA, guard: { canMutate: () => job.safety.writes !== 'none' }, required: true },
+        screenChecks: true,
         // With nowhere to send them, each step says so: a picture that is not there is never left unsaid.
         pictures: { keep: run.keepPicture ?? (async () => { throw new Error('this runner can’t send pictures'); }) },
       });
@@ -215,5 +212,5 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       rmSync(dir, { recursive: true, force: true });
       release();
     }
-  };
+  }
 }

@@ -30,7 +30,7 @@ const jobOf = (id: string, product: string): Extract<ClaimResponse, { status: 'j
   status: 'job', heartbeatSeconds: 15, leaseExpiresAt: Date.now() + 60_000,
   job: {
     contract: CONTRACT_VERSION, jobId: id, leaseId: `lease-${id}`, kind: 'journey', capture: 'light', maxSeconds: 60,
-    target: { product: { id: product }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: 'https://x.test/', baseUrls: {}, allowedOrigins: ['https://x.test'], productionHosts: [] },
+    target: { product: { id: product }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: 'https://x.test/', baseUrls: {}, allowedOrigins: ['https://x.test'], refusedHosts: [] },
     signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules(['https://x.test']) }, browser: { device: 'Desktop' },
     work: { journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [] },
   } as unknown as Job,

@@ -123,11 +123,11 @@ describe('AgentBrowserCli allowlist', () => {
 
   it('also strips every other AGENT_BROWSER_* setting that would load a config, extensions, a proxy, init scripts or file access, and keeps the allowed-domains list', async () => {
     const base = {
-      PATH: '/bin', AGENT_BROWSER_EXECUTABLE_PATH: '/chrome', AGENT_BROWSER_ALLOWED_DOMAINS: 'staging.example.com',
+      PATH: '/bin', AGENT_BROWSER_EXECUTABLE_PATH: '/chrome', AGENT_BROWSER_ALLOWED_DOMAINS: 'staging.example.test',
       AGENT_BROWSER_CONFIG: '/c.json', AGENT_BROWSER_ARGS: '--no-sandbox', AGENT_BROWSER_INIT_SCRIPTS: '/i.js', AGENT_BROWSER_EXTENSIONS: '/e', AGENT_BROWSER_PROXY: 'http://p', AGENT_BROWSER_PROXY_BYPASS: 'x',
       AGENT_BROWSER_ACTION_POLICY: '/a.json', AGENT_BROWSER_ALLOW_FILE_ACCESS: '1', AGENT_BROWSER_DOWNLOAD_PATH: '/d', AGENT_BROWSER_SCREENSHOT_DIR: '/s', AGENT_BROWSER_ENGINE: 'x', AGENT_BROWSER_CDP: '9222',
     };
-    expect(scrubbedEnv(base)).toEqual({ PATH: '/bin', AGENT_BROWSER_EXECUTABLE_PATH: '/chrome', AGENT_BROWSER_ALLOWED_DOMAINS: 'staging.example.com' });
+    expect(scrubbedEnv(base)).toEqual({ PATH: '/bin', AGENT_BROWSER_EXECUTABLE_PATH: '/chrome', AGENT_BROWSER_ALLOWED_DOMAINS: 'staging.example.test' });
   });
 
   it('passes the per-command timeout (30 s by default) to the exec', async () => {

@@ -58,7 +58,7 @@ export async function runSessionChecks(
   const touch = /Mobi|iPhone|iPad|Android/.test(result.ua);
   const deviceClass = result.deviceClass ?? deviceClassOf(result.viewport.w, touch);
   const elements = await readElements(driver, snapshot, result.viewport.scrollY);
-  const fingerprint = makeFingerprinter({ domainId: 'session', screenKey: snapshot.url.replace(/^https?:\/\/[^/]+/, '').split('?')[0] ?? '/', deviceClass });
+  const fingerprint = makeFingerprinter({ productId: 'session', screenKey: snapshot.url.replace(/^https?:\/\/[^/]+/, '').split('?')[0] ?? '/', deviceClass });
   const mapped = mapBundleResult(result, { deviceClass, catalog, fingerprint, identities: identityIndexFrom(elements) });
   const list = mapped.observations.filter((o: Observation) => o.outcome !== 'pass-summary');
   list.sort((a, b) => ORDER[a.outcome] - ORDER[b.outcome]);

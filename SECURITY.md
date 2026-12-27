@@ -10,7 +10,7 @@ Include what you found, how to reproduce it, and the version (`hoike-runner` pri
 
 The runner opens web pages in a real browser, so its safety rules are the part that matters most:
 
-- Leaving the allowed origins, or opening a refused production host.
+- Leaving the allowed origins, or opening a refused host.
 - Reaching a private or internal address from a hosted runner (the SSRF guard and the egress proxy).
 - Any write (POST, PUT, PATCH, DELETE) getting through when writes are off.
 - A secret's value appearing in a log, result, event, file or picture's text data.

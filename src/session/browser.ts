@@ -5,7 +5,7 @@ import { addressVerdict, guardSpecOf, liveHosts, writePolicyOf, type ContractWri
 import type { DeviceSpec } from '../control/types.js';
 import { NAMED_DEVICES } from '../control/devices.js';
 import type { BrowserDriver, RequestGuardSpec } from '../core/driver.js';
-import type { WritePolicy } from '../core/fixtures.js';
+import type { WritePolicy } from '../core/write-policy.js';
 import { createAgentBrowserDriver } from '../medium/browser/agent-browser-driver.js';
 import { assembleInitScript, builtinInitParts, type AssembledInitScript } from '../medium/browser/init-script.js';
 import type { InitScriptContext, InitScriptPart } from '../medium/browser/init-script-part.js';
@@ -168,7 +168,7 @@ function initContext(job: Job, mode: ContractWriteMode): InitScriptContext {
 export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, started: (b: Pick<SessionBrowser, 'kill'>) => void, mode: ContractWriteMode = job.safety.writes): Promise<SessionBrowser> {
   const { target, safety, signIn, browser } = job;
   const { rules } = safety;
-  const productionHosts = [...target.productionHosts, ...deps.settings.productionHosts];
+  const refusedHosts = [...target.refusedHosts, ...deps.settings.refusedHosts];
   const allowedOrigins = [...new Set([...target.allowedOrigins, ...rules.identityOrigins])];
   if (signIn.how === 'recipe' && deps.secrets === undefined) throw new SignInFailed('This runner has no named secrets, so it cannot sign in with a recipe.');
   const access = target.previewAccess;
@@ -179,7 +179,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
   const upstream = deps.env['HOIKE_EGRESS_PROXY']?.trim();
   const fence = await startNetworkFence({
     origins: [...new Set([...allowedOrigins, ...(signIn.how === 'recipe' ? signIn.origins : [])])],
-    productionHosts,
+    refusedHosts,
     // Nobody watches a job, so a page that also calls a live site is stopped here. Direct use has a person, who was asked about the site.
     ...(safety.writes === 'open' ? { liveHosts: liveHosts(deps.settings) } : {}),
     ...(upstream !== undefined && upstream !== '' ? { upstream } : {}),
@@ -215,7 +215,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     // A session from the login service needs the wall too, secrets or none: what it holds is taken out of everything the page says.
     const wall = deps.secrets !== undefined && (deps.secrets.names().length > 0 || deps.loginService !== undefined) ? withNamedSecrets(raw, { secrets: secretsForJob(deps.secrets, jobSecrets(job)), allowedOrigins: () => here, siteless: () => (deps.secretsFromHoike === true ? here : target.allowedOrigins), typing: () => typingOpen }) : raw;
     // With `access` the runner has a secret, so `wall` is the named-secrets one: a plain object, which can be spread.
-    const d: BrowserDriver = access !== undefined ? { ...wall, ...withoutPicturesOf(raw, deps.secrets!.get(access.secret)!.value) } : wall;
+    const d: BrowserDriver = access !== undefined ? { ...wall, ...withoutPicturesOf(raw, wall, deps.secrets!.get(access.secret)!.value) } : wall;
     started({ kill });
 
     // agent-browser reads the init script and the proxy when the browser STARTS, which is this first command.
@@ -243,18 +243,18 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
       // A saved session is trusted only once the recipe's own check says it is signed in. Otherwise it is dropped, and the sign-in runs once, as with none.
       let reused = false;
       if (reuse !== undefined && await reuse.restore()) {
-        reused = await signedInAlready(job, { driver: d, productionHosts, engine: deps.engine, signal: deps.signal, doneMs: deps.reuseCheckMs });
+        reused = await signedInAlready(job, { driver: d, refusedHosts, engine: deps.engine, signal: deps.signal, doneMs: deps.reuseCheckMs });
         if (!reused) await reuse.forget();
       }
       if (!reused && service !== undefined) {
         // From the login service: asked once, put in, then checked as a saved one is. It never falls back to typing, so a refused password is one attempt, not two.
         await putSession(raw, await sessionFromLoginService(service, { secrets: deps.secrets!, redactToo: deps.redactToo, signal: deps.signal }));
-        if (!await signedInAlready(job, { driver: d, productionHosts, engine: deps.engine, signal: deps.signal, doneMs: deps.reuseCheckMs ?? LOGIN_SERVICE_CHECK_MS })) {
+        if (!await signedInAlready(job, { driver: d, refusedHosts, engine: deps.engine, signal: deps.signal, doneMs: deps.reuseCheckMs ?? LOGIN_SERVICE_CHECK_MS })) {
           await raw.clearCookies?.().catch(() => undefined);
           throw new SignInFailed(`The login service gave the role ${signIn.role} a session, but the app does not show it signed in: what the sign-in's doneWhen looks for did not appear at ${target.baseUrl}. Check "put" in this computer's sign-in file: the cookie or storage key must be the one the app reads.`);
         }
         await reuse?.keep();
-      } else if (!reused) await signInWithRecipe(job, { driver: d, key: signInKey, productionHosts, engine: deps.engine, signal: deps.signal, writesOnce: deps.signInWritesOnce, signedIn: reuse?.keep });
+      } else if (!reused) await signInWithRecipe(job, { driver: d, key: signInKey, refusedHosts, engine: deps.engine, signal: deps.signal, writesOnce: deps.signInWritesOnce, signedIn: reuse?.keep });
       here = allowedOrigins;
       if (deps.signInWritesOnce === true) typingOpen = false;
     }
@@ -263,7 +263,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     if (d.verifyInitScript !== undefined && !(await d.verifyInitScript()).applied) throw new Error('the guards did not run in the page');
 
     const refuse = (url: string): string | undefined => {
-      const v = addressVerdict(url, { allowedOrigins, productionHosts }, rules);
+      const v = addressVerdict(url, { allowedOrigins, refusedHosts }, rules);
       return v.ok || v.rule === 'stay_on_allowed_origins' ? undefined : v.why; // the origin guard has its own words for an address outside
     };
     const driver = withScriptFence(

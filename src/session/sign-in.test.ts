@@ -90,7 +90,7 @@ describe('a live session that signs in', () => {
 const journey = (change: (j: any) => void = () => undefined): Job => {
   const j: any = {
     contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 60,
-    target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], productionHosts: [] },
+    target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], refusedHosts: [] },
     signIn: recipe, secrets: ['owner_email', 'owner_password'], safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
     work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [{ id: 's1', event: { kind: 'navigate', payload: '/' } }] },
   };
@@ -147,7 +147,7 @@ describe('what a runner refuses a job from Hoʻike', () => {
   const at = (origin: string) => (j: any): void => { j.target.baseUrl = `${origin}/`; j.target.baseUrls = { web: `${origin}/` }; j.target.allowedOrigins = [origin]; j.safety.rules = readOnlyRules([origin]); };
 
   it('open writes: a hosted runner refuses the journey, and neither kind takes a session that writes open', async () => {
-    const settings: RunnerSettings = { sites: [{ origin: SITE, marking: 'test' }], allowOpenWrites: true, productionHosts: [] };
+    const settings: RunnerSettings = { sites: [{ origin: SITE, marking: 'test' }], allowOpenWrites: true, refusedHosts: [] };
     for (const keyType of ['hosted', 'customer'] as const) {
       const { end, b } = await execute(visitor((j) => { j.safety.writes = 'open'; }), { keyType, settings, env: { HOIKE_EGRESS_PROXY: 'http://egress:4750' } });
       if (keyType === 'hosted') {
@@ -169,14 +169,14 @@ describe('what a runner refuses a job from Hoʻike', () => {
   });
 
   it('a site its owner marked live, for writes, and a host its owner called production', async () => {
-    const settings: RunnerSettings = { sites: [{ origin: SITE, marking: 'live' }], allowOpenWrites: false, productionHosts: [] };
+    const settings: RunnerSettings = { sites: [{ origin: SITE, marking: 'live' }], allowOpenWrites: false, refusedHosts: [] };
     expect((await execute(visitor((j) => { j.safety.writes = 'scoped'; }), { settings })).end.summary.error).toBe('writes_not_allowed');
-    expect((await execute(visitor(), { settings: { ...settings, productionHosts: ['books.test'] } })).end.summary.error).toBe('env_not_staging');
+    expect((await execute(visitor(), { settings: { ...settings, refusedHosts: ['books.test'] } })).end.summary.error).toBe('env_refused');
   });
 });
 
 describe('open writes, asked for directly', () => {
-  const settings = (over: Partial<RunnerSettings> = {}): RunnerSettings => ({ sites: [{ origin: SITE, marking: 'test' }], allowOpenWrites: true, productionHosts: [], ...over });
+  const settings = (over: Partial<RunnerSettings> = {}): RunnerSettings => ({ sites: [{ origin: SITE, marking: 'test' }], allowOpenWrites: true, refusedHosts: [], ...over });
   it('needs the test mark, the person\'s permission and a customer\'s runner, all three', async () => {
     const ask = (over: Partial<SessionServiceDeps>) => service(over).s.holdDirect(sessionJob(SITE), { writes: 'open' });
     expect(await ask({ settings: settings() })).toMatchObject({ ok: true });

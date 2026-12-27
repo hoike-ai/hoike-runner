@@ -143,7 +143,7 @@ export function createStepEngine(opts: StepEngineOptions = {}): DefaultStepEngin
 export function evaluateStory(
   story: Story | undefined,
   state: PageState,
-  extras: { observation?: StepObservation; ranSteps?: ReadonlySet<string>; /** Resolves `{{fixture.*}}` and `{{gen.*}}` in the done conditions. */ templates?: TemplateValues } = {},
+  extras: { observation?: StepObservation; ranSteps?: ReadonlySet<string>; /** Resolves `{{gen.*}}` in the done conditions. */ templates?: TemplateValues } = {},
 ): StoryProgress {
   if (story === undefined || story.doneWhen.length === 0) return { done: true, unmet: [] };
   const env: EvalEnv = { state, observation: extras.observation, ranSteps: extras.ranSteps };

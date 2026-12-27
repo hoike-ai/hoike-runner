@@ -67,11 +67,10 @@ export async function acceptJob(raw: unknown, ctx: AcceptContext): Promise<Accep
   const job = parsed.value;
   const settings = ctx.settings ?? DEFAULT_RUNNER_SETTINGS;
 
-  const { environment, productionHosts } = job.target;
-  if (environment.kind !== 'tested') return refused('env_not_staging', `Hoʻike runs only against this product's test environment. '${environment.name}' is ${environment.kind}, not the test environment.`);
+  // Any of the product's environments may be opened, whatever its kind. What is refused is a host the job itself, or this runner's owner, says to stay away from.
   const addresses = addressesOf(job);
-  const production = addresses.find((u) => onHost(u, [...productionHosts, ...settings.productionHosts]));
-  if (production !== undefined) return refused('env_not_staging', `Hoʻike runs only against this product's test environment, ${environment.name}. ${new URL(production).hostname} is a production host, so it cannot be driven.`);
+  const denied = addresses.find((u) => onHost(u, [...job.target.refusedHosts, ...settings.refusedHosts]));
+  if (denied !== undefined) return refused('env_refused', `${new URL(denied).hostname} is on the list of hosts this runner never opens (refusedHosts), so the environment ${job.target.environment.name} can't be opened here.`);
 
   const { writes, rules } = job.safety;
   const leftToRunner = writes === 'open' && ctx.keyType === 'customer' && ctx.sitesCheckedByRunner === true;

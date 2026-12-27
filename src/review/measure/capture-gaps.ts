@@ -6,8 +6,10 @@
  * `timeout` (a browser command or the page checks ran out of time), `budget_exhausted` (the capture's own time ran out before its last segment),
  * `capture_failed` (a screenshot, the bundle or a store failed), `browser_closed` (the browser was closed under the capture), `write_during_capture`,
  * `not_checked` (the product's knowledge could not be reached, so no automatic findings were made).
+ * Three more only a compare capture has: `not_settled` (the page, its fonts or its pictures were still changing when the time ran out, so a difference may be only that),
+ * `layout_cut` (the page has more than the layout list holds) and `page_cut` (the page is longer than the screenshots reach).
  */
-export const CAPTURE_GAP_CODES = ['bot_check', 'timeout', 'budget_exhausted', 'capture_failed', 'browser_closed', 'write_during_capture', 'not_checked'] as const;
+export const CAPTURE_GAP_CODES = ['bot_check', 'timeout', 'budget_exhausted', 'capture_failed', 'browser_closed', 'write_during_capture', 'not_checked', 'not_settled', 'layout_cut', 'page_cut'] as const;
 export interface CaptureGap {
   code: (typeof CAPTURE_GAP_CODES)[number];
   detail: string;

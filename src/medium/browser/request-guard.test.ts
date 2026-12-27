@@ -9,7 +9,7 @@ import { BLOCKED_MARKER, allowDeniedScript, parseNewTabForm, parseNewTabFormCanc
 // sendBeacon and document), and in a real Chrome by the opt-in integration test. What matters: a call the guard refuses never reaches the real
 // fetch, a call it allows does, the other origins are never judged, and the reason is reported through the console, once.
 
-const ORIGIN = 'https://staging.example.com';
+const ORIGIN = 'https://staging.example.test';
 const SPEC: RequestGuardSpec = {
   origins: [ORIGIN],
   blockUnsafe: true,
@@ -182,7 +182,7 @@ describe('the in-page request guard script', () => {
   });
 
   it('cannot be switched off from the page: its settings are frozen, and the property it lives in cannot be replaced or removed', async () => {
-    const idp = 'https://accounts.example.com';
+    const idp = 'https://accounts.example.test';
     const page = fakePage(idp);
     page.run(requestGuardScript({ ...SPEC, blockUnsafe: false, deniedProcedures: [], deniedPaths: [], identityOrigins: [idp] }));
     const attempts = `(function () {
@@ -197,7 +197,7 @@ describe('the in-page request guard script', () => {
     })()`;
     expect(page.run(attempts)).toBe(true);
     const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
-    await expect(fetch('https://idp.example.com/v1/client/sign_ins', { method: 'POST' })).rejects.toThrow(/identity provider pages are read-only/); // still strict
+    await expect(fetch('https://idp.example.test/v1/client/sign_ins', { method: 'POST' })).rejects.toThrow(/identity provider pages are read-only/); // still strict
     expect(page.sent).toEqual([]);
   });
 
@@ -219,9 +219,9 @@ describe('the in-page request guard script', () => {
     // Reads, other origins and the app's own pages go through.
     await fetch('/api/groups');
     await fetch('/api/trpc/chat.threads?input=%7B%7D', { method: 'GET' });
-    await fetch('https://idp.staging.example.com/v1/client/sessions/s/tokens', { method: 'POST' });
+    await fetch('https://idp.staging.example.test/v1/client/sessions/s/tokens', { method: 'POST' });
     await fetch('/groups/abc', { method: 'POST' }); // not under /api/: a page or server action, which the guards after the step see
-    expect(page.calls()).toEqual(['GET /api/groups', 'GET /api/trpc/chat.threads?input=%7B%7D', 'POST https://idp.staging.example.com/v1/client/sessions/s/tokens', 'POST /groups/abc']);
+    expect(page.calls()).toEqual(['GET /api/groups', 'GET /api/trpc/chat.threads?input=%7B%7D', 'POST https://idp.staging.example.test/v1/client/sessions/s/tokens', 'POST /groups/abc']);
     expect(page.submit({ method: 'get', action: `${ORIGIN}/groups` }).prevented).toBe(false);
   });
 
@@ -301,36 +301,36 @@ describe('the in-page request guard script', () => {
   });
 
   it('an identity provider\'s page is judged strictly: nothing unsafe leaves it, to any origin, and no form submits', async () => {
-    const IDP = 'https://accounts.example.com';
+    const IDP = 'https://accounts.example.test';
     const page = fakePage(IDP);
     page.run(requestGuardScript({ ...SPEC, blockUnsafe: false, deniedProcedures: [], deniedPaths: [], identityOrigins: [IDP] }));
     const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
-    await expect(fetch('https://idp.example.com/v1/client/sign_ins', { method: 'POST' })).rejects.toThrow(/identity provider pages are read-only/);
+    await expect(fetch('https://idp.example.test/v1/client/sign_ins', { method: 'POST' })).rejects.toThrow(/identity provider pages are read-only/);
     await expect(fetch('/anything', { method: 'PUT' })).rejects.toThrow(/read-only/);
     await expect(fetch('https://elsewhere.example/collect', { method: 'POST' })).rejects.toThrow(/read-only/);
     expect((page.window['navigator'] as { sendBeacon(u: string): boolean }).sendBeacon('https://elsewhere.example/b')).toBe(false);
-    expect(page.xhr('POST', 'https://idp.example.com/v1/x').onerrorCalled).toBe(false);
+    expect(page.xhr('POST', 'https://idp.example.test/v1/x').onerrorCalled).toBe(false);
     await new Promise((r) => setTimeout(r, 5));
     const before = page.errors.length;
     expect(page.submit({ method: 'get', action: `${IDP}/sign-in` }).prevented).toBe(true); // even a GET form: the person types, Hoike reads
-    expect(page.submit({ method: 'post', action: 'https://idp.example.com/v1/client/sign_ins' }).prevented).toBe(true);
+    expect(page.submit({ method: 'post', action: 'https://idp.example.test/v1/client/sign_ins' }).prevented).toBe(true);
     page.scriptSubmit({ method: 'post', action: `${IDP}/sign-in` });
     // A refused form says it was a form (a refused GET is not a plain GET: reads are never refused), and the other refusals say the page is read-only.
     const whys = page.errors.slice(before).map((e) => (JSON.parse(e.slice(BLOCKED_MARKER.length)) as { m: string; w: string }));
     expect(whys.map((w) => `${w.m} ${w.w}`)).toEqual(Array(3).fill(null).map((_, i) => `${['GET', 'POST', 'POST'][i]!} a form on an identity provider page is never submitted`));
     await fetch(`${IDP}/sign-in`); // reads are the page itself
-    await fetch('https://idp.example.com/v1/environment');
-    expect(page.calls()).toEqual([`GET ${IDP}/sign-in`, 'GET https://idp.example.com/v1/environment']);
+    await fetch('https://idp.example.test/v1/environment');
+    expect(page.calls()).toEqual([`GET ${IDP}/sign-in`, 'GET https://idp.example.test/v1/environment']);
     expect(page.formSubmits).toEqual([]);
   });
 
   it('the identity rule follows the document: the same guard on the app\'s own page judges the app by its own rules', async () => {
     const page = fakePage(ORIGIN);
-    page.run(requestGuardScript({ ...SPEC, blockUnsafe: false, deniedProcedures: [], deniedPaths: [], identityOrigins: ['https://accounts.example.com'] }));
+    page.run(requestGuardScript({ ...SPEC, blockUnsafe: false, deniedProcedures: [], deniedPaths: [], identityOrigins: ['https://accounts.example.test'] }));
     const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
     await fetch('/api/groups', { method: 'POST' }); // a scoped browser may write on the app's page
-    await fetch('https://idp.example.com/v1/client/sessions/s/tokens', { method: 'POST' }); // and sign in
-    expect(page.calls()).toEqual(['POST /api/groups', 'POST https://idp.example.com/v1/client/sessions/s/tokens']);
+    await fetch('https://idp.example.test/v1/client/sessions/s/tokens', { method: 'POST' }); // and sign in
+    expect(page.calls()).toEqual(['POST /api/groups', 'POST https://idp.example.test/v1/client/sessions/s/tokens']);
   });
 
   it('every refusal is reported once through the console, with the reason', async () => {

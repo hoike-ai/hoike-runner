@@ -16,7 +16,7 @@ const STEPS = [{ event: { kind: 'navigate', payload: `${AUTH}/sign-in` } }, { ev
 
 const jobOf = (origins: string[], steps = STEPS): Job => ({
   contract: CONTRACT_VERSION, jobId: 'job1', leaseId: 'lease1', kind: 'journey', capture: 'light', maxSeconds: 60,
-  target: { product: { id: 'p' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${APP}/`, baseUrls: { web: `${APP}/` }, allowedOrigins: origins, productionHosts: [] },
+  target: { product: { id: 'p' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${APP}/`, baseUrls: { web: `${APP}/` }, allowedOrigins: origins, refusedHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, secrets: ['app_password'], safety: { writes: 'none', rules: readOnlyRules(origins) }, browser: { device: 'Desktop' },
   work: {
     journeyId: 'j', name: 'sign in', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, pictures: [], checks: [],

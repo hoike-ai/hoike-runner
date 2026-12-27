@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
+import type { CompareSettings, LayoutItem } from '../contract/compare.js';
 import type { ReviewSettings } from '../contract/job.js';
 import type { StepMeasurement } from '../contract/result.js';
 import type { DeviceSpec } from '../control/types.js';
 import { resolveReviewDevice } from '../review/measure/device.js';
 import type { A11ySnapshot, BrowserDriver } from '../core/driver.js';
-import type { ClassifiedRequest } from '../core/fixtures.js';
+import type { ClassifiedRequest } from '../core/write-policy.js';
 import type { StepObservation } from '../replay/scrub.js';
 import type { ReviewDevice } from '../review/contracts/device.js';
-import type { MeasureDeps } from '../review/measure/screen.js';
+import { measureForCompare, type CompareDeps } from '../review/measure/compare-screen.js';
+import type { MeasureDeps, ScreenMeasured } from '../review/measure/screen.js';
 import { boundElements, measureScreen } from '../review/measure/screen.js';
 import { scrubBundle } from '../review/measure/scrub-bundle.js';
 import type { PictureSink } from './journey.js';
@@ -18,6 +20,8 @@ import type { PictureSink } from './journey.js';
 /** What a job needs to measure its screens. */
 export interface Measuring extends MeasureDeps {
   device: ReviewDevice;
+  /** Set for a compare capture, which holds the page still and lists its layout instead of running the review checks. */
+  compare?: CompareDeps;
 }
 
 export interface MeasureStepInput {
@@ -34,10 +38,11 @@ export interface MeasureStepInput {
 /** Never throws: a screen that could not be measured at all is undefined, and a part that could not be is a gap in it. */
 export async function measureStep(measuring: Measuring, input: MeasureStepInput): Promise<StepMeasurement | undefined> {
   const { driver, snapshot, step, pictures } = input;
-  const { device, ...deps } = measuring;
-  let m;
+  const { device, compare, ...deps } = measuring;
+  const page = { device, ...(snapshot !== undefined ? { snapshot } : {}), ...(input.judgeWrites !== undefined ? { judgeWrites: input.judgeWrites } : {}) };
+  let m: (ScreenMeasured & { layout?: LayoutItem[] }) | undefined;
   try {
-    m = await measureScreen(driver, { device, ...(snapshot !== undefined ? { snapshot } : {}), ...(input.judgeWrites !== undefined ? { judgeWrites: input.judgeWrites } : {}) }, deps);
+    m = compare !== undefined ? await measureForCompare(driver, page, compare) : await measureScreen(driver, page, deps);
   } catch {
     return undefined;
   }
@@ -58,6 +63,7 @@ export async function measureStep(measuring: Measuring, input: MeasureStepInput)
     elements: boundElements(m.elements),
     ...(m.snapshot !== undefined ? { snapshot: m.snapshot } : {}),
     segments,
+    ...(m.layout !== undefined ? { layout: m.layout } : {}),
     viewportHeight: m.viewportHeight,
     pageHeight: m.pageHeight,
     gaps,
@@ -66,11 +72,12 @@ export async function measureStep(measuring: Measuring, input: MeasureStepInput)
   };
 }
 
-/** What a job measures its screens with: the device it runs on, and the numbers its `review` settings carry. */
-export function measuringOf(job: { browser?: { device?: DeviceSpec | undefined }; review?: ReviewSettings | undefined }): Measuring {
+/** What a job measures its screens with: the device it runs on, and the numbers its `review` settings, or the settings of its compare capture, carry. */
+export function measuringOf(job: { capture?: string; browser?: { device?: DeviceSpec | undefined }; review?: ReviewSettings | undefined; compare?: CompareSettings | undefined }): Measuring {
   const { review } = job;
   return {
     device: resolveReviewDevice(job.browser?.device),
+    ...(job.capture === 'compare' ? { compare: job.compare ?? {} } : {}),
     ...(review?.thresholds !== undefined ? { thresholds: review.thresholds } : {}),
     ...(review?.tokens !== undefined ? { tokens: review.tokens } : {}),
     ...(review?.primarySelector !== undefined ? { primarySelector: review.primarySelector } : {}),

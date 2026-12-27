@@ -81,7 +81,7 @@ const jobOf = (n: number): Extract<ClaimResponse, { status: 'job' }> => ({
   status: 'job', heartbeatSeconds: 1, leaseExpiresAt: 1,
   job: {
     contract: CONTRACT_VERSION, jobId: `job${String(n)}`, leaseId: `lease${String(n)}`, kind: 'journey', capture: 'light', maxSeconds: 60,
-    target: { product: { id: 'p' }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: 'https://x.test', baseUrls: {}, allowedOrigins: ['https://x.test'], productionHosts: [] },
+    target: { product: { id: 'p' }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: 'https://x.test', baseUrls: {}, allowedOrigins: ['https://x.test'], refusedHosts: [] },
     signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules(['https://x.test']) }, browser: { device: 'Desktop' },
     work: { journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [] },
   } as unknown as Job,

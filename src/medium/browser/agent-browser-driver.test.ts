@@ -163,7 +163,7 @@ describe('AgentBrowserDriver.setDateField', () => {
 });
 
 describe('AgentBrowserDriver.blockRoutes', () => {
-  const page = { url: 'https://staging.example.com/groups/g1?x=1' };
+  const page = { url: 'https://staging.example.test/groups/g1?x=1' };
 
   it('turns origin-relative globs into prefixes of the page origin and aborts them', async () => {
     const cli = new FakeCli({ get: page });
@@ -171,10 +171,10 @@ describe('AgentBrowserDriver.blockRoutes', () => {
     expect(res).toEqual({ applied: true });
     expect(cli.calls).toEqual([
       ['get', 'url'],
-      ['network', 'route', 'https://staging.example.com/api/billing/*', '--abort'],
-      ['network', 'route', 'https://staging.example.com/api/payments/*', '--abort'],
+      ['network', 'route', 'https://staging.example.test/api/billing/*', '--abort'],
+      ['network', 'route', 'https://staging.example.test/api/payments/*', '--abort'],
       ['network', 'route', 'https://other.example/pay/*', '--abort'],
-      ['network', 'route', 'https://staging.example.com/api/exact', '--abort'],
+      ['network', 'route', 'https://staging.example.test/api/exact', '--abort'],
     ]);
   });
 
@@ -184,7 +184,7 @@ describe('AgentBrowserDriver.blockRoutes', () => {
     const res = await new AgentBrowserDriver({ cli }).blockRoutes(['/api/*/billing', '/api/billing/*']);
     expect(res).toEqual({ applied: false });
     // The glob that could be translated is still applied; the other is never sent.
-    expect(cli.calls.filter((c) => c[0] === 'network')).toEqual([['network', 'route', 'https://staging.example.com/api/billing/*', '--abort']]);
+    expect(cli.calls.filter((c) => c[0] === 'network')).toEqual([['network', 'route', 'https://staging.example.test/api/billing/*', '--abort']]);
   });
 
   it('reports applied false when the page has no origin to join a relative glob to', async () => {

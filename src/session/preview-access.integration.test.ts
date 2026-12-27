@@ -84,7 +84,7 @@ describe.skipIf(!AB_BIN)('a protected preview, in a real browser', () => {
   const jobOf = (id: string, signIn: object = { how: 'visitor', role: 'anonymous' }): Job => ({
     contract: CONTRACT_VERSION, jobId: id, leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 100, secrets: 'steps' in signIn ? ['owner_password'] : [],
     target: {
-      product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${preview.origin}/`, baseUrls: { web: `${preview.origin}/` }, allowedOrigins: [preview.origin], productionHosts: [],
+      product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${preview.origin}/`, baseUrls: { web: `${preview.origin}/` }, allowedOrigins: [preview.origin], refusedHosts: [],
       previewAccess: { origin: preview.origin, header: HEADER, secret: 'preview_bypass' },
     },
     signIn, safety: { writes: 'none', rules: readOnlyRules([preview.origin]) }, browser: { device: 'Desktop' },

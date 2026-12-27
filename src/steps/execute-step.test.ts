@@ -187,7 +187,7 @@ describe('writes', () => {
     const warned = await run(s, click('Save'), { writes: 'scoped', writePolicy: policy });
     expect(warned.outcome.status).toBe('pass');
     expect(warned.outcome.writes).toMatchObject([{ path: '/api/billing/charge', class: 'not-allowed' }]);
-    expect(warned.outcome.warnings?.[0]).toContain('allowed and recorded as uncontained');
+    expect(warned.outcome.warnings?.[0]).toContain('write outside the allowlist');
     expect(warned.outcome.guardsSkipped).toBeUndefined(); // the default is not an override
 
     for (const guards of [{ strict: true }, { 'write-not-allowed': 'on' as const }]) {
@@ -470,22 +470,16 @@ describe('wait and checks', () => {
 });
 
 describe('templates', () => {
-  const fixture = { 'group.name': `Hoike QA ${TAG}`, 'group.id': 'g-abc123def', 'group.path': '/groups/g-abc123def' };
   const form = spec(
     [st('a', { elements: [{ ref: '@e1', role: 'textbox', name: 'Group name', region: MAIN, value: '' }] }), st('b', { elements: [{ ref: '@e1', role: 'textbox', name: 'Group name', region: MAIN, value: `Hoike QA ${TAG}` }] })],
     [tr('a', 'fill', 'b', '@e1')],
   );
-  const ctxWith = { templates: { fixture, gen: { tag: TAG, now: () => new Date('2026-11-22T12:00:00Z') } } };
+  const ctxWith = { templates: { gen:{ tag: TAG, now: () => new Date('2026-11-22T12:00:00Z') } } };
 
-  it('recordable step turns fixture literals and the tag back into tokens', async () => {
-    const literal = await run(form, { event: { kind: 'fill', payload: `Hoike QA ${TAG}` }, targetName: 'Group name' }, ctxWith);
-    expect(literal.outcome.status).toBe('pass');
-    expect(literal.outcome.recordable.event.payload).toBe('{{fixture.group.name}}');
-
-    const longest = await run(form, { event: { kind: 'fill', payload: `Hoike QA ${TAG}` }, targetName: 'Group name', checks: [{ kind: 'url', is: '/groups/g-abc123def/meetings' }, { kind: 'text', contains: `${TAG} and g-abc123def` }] }, ctxWith);
-    const checks = longest.outcome.recordable.checks!;
-    expect(checks[0]).toEqual({ kind: 'url', is: '{{fixture.group.path}}/meetings' }); // path (longest), not "/groups/{{fixture.group.id}}"
-    expect(checks[1]).toEqual({ kind: 'text', contains: '{{gen.tag}} and {{fixture.group.id}}' });
+  it('recordable step turns the tag back into its token', async () => {
+    const literal = await run(form, { event: { kind: 'fill', payload: `Hoike QA ${TAG}` }, targetName: 'Group name', checks: [{ kind: 'text', contains: `${TAG} and ${TAG}` }] }, ctxWith);
+    expect(literal.outcome.recordable.event.payload).toBe('Hoike QA {{gen.tag}}');
+    expect(literal.outcome.recordable.checks![0]).toEqual({ kind: 'text', contains: '{{gen.tag}} and {{gen.tag}}' });
 
     // Tokens the author wrote stay as written (a date token must not freeze into today's date).
     const dated = await run(form, { event: { kind: 'fill', payload: '{{gen.text:Hoike QA}}' }, targetName: 'Group name' }, ctxWith);
@@ -498,14 +492,12 @@ describe('templates', () => {
   });
 
   it('an unknown template token is invalid and never dispatches', async () => {
-    for (const payload of ['{{bogus.token}}', '{{fixture.nope}}', 'oops {{gen.tag']) {
+    for (const payload of ['{{bogus.token}}', '{{fixture.group.name}}', 'oops {{gen.tag']) {
       const { outcome, dispatched } = await run(form, { event: { kind: 'fill', payload }, targetName: 'Group name' }, ctxWith);
       expect(dispatched, payload).toEqual([]);
       expect(outcome.status).toBe('fail');
       expect(outcome.reason, payload).toMatch(/^invalid_step:/);
     }
-    const missing = await run(form, { event: { kind: 'fill', payload: '{{fixture.nope}}' }, targetName: 'Group name' }, ctxWith);
-    expect(missing.outcome.reason).toContain('this session\'s fixture produced group.name, group.id, group.path');
   });
 });
 
@@ -594,16 +586,16 @@ describe('escape hatches', () => {
   });
 
   it('a script that leaves the environment is sent back and fails', async () => {
-    const d = spyDriver(spec([st('a', { url: 'https://staging.example.com/a' }), st('away', { url: 'https://evil.example/' })]));
-    let url = 'https://staging.example.com/a';
+    const d = spyDriver(spec([st('a', { url: 'https://staging.example.test/a' }), st('away', { url: 'https://evil.example/' })]));
+    let url = 'https://staging.example.test/a';
     d.driver.snapshot = async () => ({ url, sig: 'a', elements: [] });
     d.driver.evalScript = async () => { url = 'https://evil.example/'; return { value: null, truncated: false }; };
     const opened: string[] = [];
     d.driver.open = async (u) => { opened.push(u); url = u; };
-    const o = await engine().execute({ event: { kind: 'script', payload: 'location.href="https://evil.example/"' } }, stepCtx(d.driver, { allowedOrigins: ['https://staging.example.com'] }));
+    const o = await engine().execute({ event: { kind: 'script', payload: 'location.href="https://evil.example/"' } }, stepCtx(d.driver, { allowedOrigins: ['https://staging.example.test'] }));
     expect(o.status).toBe('fail');
     expect(o.reason).toContain('left this environment');
-    expect(opened).toEqual(['https://staging.example.com/a']);
+    expect(opened).toEqual(['https://staging.example.test/a']);
   });
 
   it('a raw step runs an allowed verb and returns the CLI JSON; read verbs are not recordable', async () => {
@@ -622,14 +614,14 @@ describe('escape hatches', () => {
       ['upload', '@e1', '/etc/passwd'], ['open', 'https://evil.example/'], ['open', 'evil.example'], ['open', 'javascript:alert(1)'],
     ];
     for (const argv of refused) {
-      const { outcome, rawCalls } = await run(withResults, { event: { kind: 'raw', payload: argv } }, { allowedOrigins: ['http://fixture', 'https://staging.example.com'], baseUrl: 'https://staging.example.com' } /* the fixture page is on the environment too */);
+      const { outcome, rawCalls } = await run(withResults, { event: { kind: 'raw', payload: argv } }, { allowedOrigins: ['http://fixture', 'https://staging.example.test'], baseUrl: 'https://staging.example.test' } /* the fixture page is on the environment too */);
       expect(rawCalls, argv.join(' ')).toEqual([]);
       expect(outcome.status, argv.join(' ')).toBe('fail');
       expect(outcome.reason, argv.join(' ')).toMatch(/unsupported_action|invalid_step/);
     }
     // A path after open is made absolute on this environment.
-    const ok = await run(withResults, { event: { kind: 'raw', payload: ['open', '/groups'] } }, { allowedOrigins: ['http://fixture', 'https://staging.example.com'], baseUrl: 'https://staging.example.com' } /* the fixture page is on the environment too */);
-    expect(ok.rawCalls).toEqual([['open', 'https://staging.example.com/groups']]);
+    const ok = await run(withResults, { event: { kind: 'raw', payload: ['open', '/groups'] } }, { allowedOrigins: ['http://fixture', 'https://staging.example.test'], baseUrl: 'https://staging.example.test' } /* the fixture page is on the environment too */);
+    expect(ok.rawCalls).toEqual([['open', 'https://staging.example.test/groups']]);
   });
 
   it('script and raw steps need a payload and a driver that can run them', async () => {

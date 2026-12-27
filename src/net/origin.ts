@@ -91,7 +91,7 @@ const OPAQUE_SCHEME = /^(?:about|javascript|data|blob|file|chrome|chrome-error|v
 
 /**
  * The absolute address a raw address argument loads: a path against `base`, an address with a scheme as it is, a protocol-relative
- * one with `https:`, and a bare host (`example.com`, `localhost:3000/x`) with `https://`, as agent-browser does. A path with
+ * one with `https:`, and a bare host (`example.test`, `localhost:3000/x`) with `https://`, as agent-browser does. A path with
  * no base stays a path, which `isAllowedUrl` refuses.
  */
 export function resolveRawAddress(arg: string, base: string | undefined): string {

@@ -10,9 +10,9 @@ import { DEFAULT_ACTION_TIMEOUT_MS, NEAR_GRACE_MS, TIE_GRACE_MS, type Sleep } fr
 
 // Actionability auto-wait. A step that clicks, types into, selects, checks or hovers an element first waits until that element
 // resolves (the unique-target rules) and is enabled, the way a person waits for a button that has not come back yet. The first live
-// staging acceptance run replayed a journey the author had passed: Echo was still writing its welcome message, so the Send button was
+// staging acceptance run replayed a journey the author had passed: the app's assistant was still writing its welcome message, so the Send button was
 // a Stop button, and the replay (which does not pause the way an author's looks do) failed. One executor runs sessions and runs, so
-// this applies to both the same way. Long app work (Echo's answer) still needs an explicit `wait`: this only covers "present and enabled".
+// this applies to both the same way. Long app work (an assistant's answer) still needs an explicit `wait`: this only covers "present and enabled".
 
 /** The actions that act on an element and so wait for it. `press`, `scroll`, `navigate`, `back`, `forward`, `wait`, `script` and `raw` have no target to wait for. */
 export const ACTIONABLE_KINDS: ReadonlySet<string> = new Set(['click', 'hover', 'fill', 'type', 'select', 'check', 'uncheck', 'setDate']);

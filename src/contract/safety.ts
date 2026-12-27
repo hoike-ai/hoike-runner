@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { RequestGuardSpec } from '../core/driver.js';
-import type { RequestClass, WriteAllowance, WritePolicy, WriteRequestRef } from '../core/fixtures.js';
+import type { RequestClass, WriteAllowance, WritePolicy, WriteRequestRef } from '../core/write-policy.js';
 import { isAllowedUrl } from '../net/origin.js';
 import { holdsForm } from '../secrets/match.js';
 import { bareHost, hostOf, hostSchema, originOf, originSchema, patternSchema } from './parts.js';
@@ -16,7 +16,7 @@ import { bareHost, hostOf, hostSchema, originOf, originSchema, patternSchema } f
  */
 export const NEVER_OVERRIDABLE = [
   { id: 'stay_on_allowed_origins', rule: 'The browser stays on the origins the target allows.' },
-  { id: 'refuse_production_hosts', rule: 'A production host is never opened.' },
+  { id: 'never_open_refused_hosts', rule: 'A host on the list of refused hosts is never opened.' },
   { id: 'never_record_secrets', rule: 'A test password, cookie or other secret is never written to a log, a result or a file.' },
 ] as const;
 export type NeverOverridable = (typeof NEVER_OVERRIDABLE)[number]['id'];
@@ -30,7 +30,10 @@ export type NeverOverridable = (typeof NEVER_OVERRIDABLE)[number]['id'];
 export const RUNNER_KEY_TYPES = ['hosted', 'customer'] as const;
 export type RunnerKeyType = (typeof RUNNER_KEY_TYPES)[number];
 
-/** `none`: every write is refused. `scoped`: only the listed writes, cleaned up after. `open`: writes on the target's origins, listed in the result, not cleaned up. */
+/**
+ * `none`: every write is refused. `open`: writes on the target's origins, listed in the result, not cleaned up. `scoped`: only the listed writes; Hoʻike no longer sends it,
+ * and released runners still name it.
+ */
 export const CONTRACT_WRITE_MODES = ['none', 'scoped', 'open'] as const;
 export type ContractWriteMode = (typeof CONTRACT_WRITE_MODES)[number];
 
@@ -116,11 +119,10 @@ export function refusedAddress(rules: RequestRules, url: string): string | undef
   return rules.refusedAddresses.find((r) => text.includes(r.contains.toLowerCase()))?.why;
 }
 
-/** The rules as the `WritePolicy` the step engine and the guards read. What a write created is for Hoʻike to say, from the writes in the result. */
+/** The rules as the `WritePolicy` the step engine and the guards read. */
 export const writePolicyOf = (rules: RequestRules, mode: ContractWriteMode): WritePolicy => ({
   classify: (method, url) => classifyRequest(rules, method, url),
   allowed: (req) => writeAllowance(rules, mode, req),
-  attribute: () => [],
   blockedRoutes: [...rules.blockedRoutes],
   requestGuard: () => guardSpecOf(rules, mode),
   refusedAddress: (url) => refusedAddress(rules, url),
@@ -146,7 +148,7 @@ const siteHost = (url: string): string | undefined => {
   return isLocalhostHost(plain) ? 'localhost' : plain;
 };
 
-/** A bare host (a production host from the settings, the host of a proxied request) in the form `siteHost` compares. An IPv6 address may come with or without its brackets. */
+/** A bare host (a refused host from the settings,the host of a proxied request) in the form `siteHost` compares. An IPv6 address may come with or without its brackets. */
 export const siteHostOf = (host: string): string => siteHost(`http://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}`) ?? bareHost(host);
 
 /** Is this address on one of these hosts, however either is written? */
@@ -158,8 +160,8 @@ export const onHost = (url: string, hosts: readonly string[]): boolean => {
 export type AddressVerdict = { ok: true } | { ok: false; rule: NeverOverridable | 'refused_address'; why: string };
 
 /** May the browser load this address? The runner asks before every navigation, whatever made it. */
-export function addressVerdict(url: string, target: { allowedOrigins: readonly string[]; productionHosts: readonly string[] }, rules?: RequestRules): AddressVerdict {
-  if (onHost(url, target.productionHosts)) return { ok: false, rule: 'refuse_production_hosts', why: `${hostOf(url)!} is a production host` };
+export function addressVerdict(url: string, target: { allowedOrigins: readonly string[]; refusedHosts: readonly string[] }, rules?: RequestRules): AddressVerdict {
+  if (onHost(url, target.refusedHosts)) return { ok: false, rule: 'never_open_refused_hosts', why: `${hostOf(url)!} is a refused host` };
   if (!isAllowedUrl(url, target.allowedOrigins)) return { ok: false, rule: 'stay_on_allowed_origins', why: 'this address is outside the target' };
   const refused = rules === undefined ? undefined : refusedAddress(rules, url);
   return refused === undefined ? { ok: true } : { ok: false, rule: 'refused_address', why: refused };
@@ -202,8 +204,15 @@ export function secretsFoundIn(value: unknown, secrets: Readonly<Record<string, 
 export const SITE_MARKINGS = ['test', 'live'] as const;
 export type SiteMarking = (typeof SITE_MARKINGS)[number];
 
+/** A settings file from before contract 11 calls the refused hosts `productionHosts`. It must keep refusing them. */
+const withRefusedHosts = (file: unknown): unknown => {
+  if (file === null || typeof file !== 'object' || !('productionHosts' in file) || 'refusedHosts' in file) return file;
+  const { productionHosts, ...rest } = file;
+  return { ...rest, refusedHosts: productionHosts };
+};
+
 /** What the person who runs a runner has decided, kept in the runner's own settings. Hoʻike never sends or changes it. */
-export const runnerSettingsSchema = z.object({
+export const runnerSettingsSchema = z.preprocess(withRefusedHosts, z.object({
   /**
    * The answer given for each site: a test site, or a live one (look only). `unattendedWrites` is read so that files which have it still load, and means nothing now:
    * a journey from Hoʻike may change data on any site that is not marked live.
@@ -213,10 +222,10 @@ export const runnerSettingsSchema = z.object({
   /** Permission for `open` writes on sites marked as test sites, when Claude uses the runner directly. It never allows a job from Hoʻike. */
   allowOpenWrites: z.boolean(),
   /** Hosts that stay refused, whatever a site is marked. */
-  productionHosts: z.array(hostSchema).max(1000),
-}).strict();
+  refusedHosts: z.array(hostSchema).max(1000),
+}).strict());
 export type RunnerSettings = z.infer<typeof runnerSettingsSchema>;
-export const DEFAULT_RUNNER_SETTINGS: RunnerSettings = { sites: [], allowOpenWrites: false, productionHosts: [] };
+export const DEFAULT_RUNNER_SETTINGS: RunnerSettings = { sites: [], allowOpenWrites: false, refusedHosts: [] };
 
 /** An origin as markings are compared: the browser's own form (lower case, default port dropped) without the final dot of the host. */
 export const normalOrigin = (url: string): string | undefined => {
@@ -259,7 +268,7 @@ export type DirectUseVerdict =
 export function directUseVerdict(url: string, settings: RunnerSettings): DirectUseVerdict {
   const origin = originOf(url);
   if (origin === undefined || !/^https?:/.test(origin)) return { verdict: 'refused', why: 'only http and https addresses are opened' };
-  if (onHost(url, settings.productionHosts)) return { verdict: 'refused', why: `${hostOf(url)!} is a production host` };
+  if (onHost(url, settings.refusedHosts)) return { verdict: 'refused', why: `${hostOf(url)!} is a refused host` };
   const marking = siteMarking(url, settings);
   if (marking !== undefined) return { verdict: 'open', marking };
   if (isLocalhost(url)) return { verdict: 'open' };
@@ -292,7 +301,7 @@ export function writeModeVerdict(mode: ContractWriteMode, at: { from: 'job' | 'd
   }
   const live = at.origins.find((o) => siteMarking(o, at.settings) === 'live');
   if (live !== undefined) return { ok: false, why: `${live} is marked as a live site, so the runner only looks at it.` };
-  if (mode === 'scoped') return at.from === 'job' ? { ok: true } : { ok: false, why: 'Scoped writes need Hoʻike, which keeps the list of what to clean up.' };
+  if (mode === 'scoped') return at.from === 'job' ? { ok: true } : { ok: false, why: 'Scoped writes are only for a job from Hoʻike.' };
   if (at.from === 'job') return jobWriteVerdict(at.origins, at.settings);
   const unmarked = at.origins.find((o) => siteMarking(o, at.settings) !== 'test');
   if (at.origins.length === 0 || unmarked !== undefined) return { ok: false, why: `${unmarked ?? 'This site'} is not marked as a test site in the runner's settings.` };

@@ -6,10 +6,10 @@ import type { StepContext } from './types.js';
 export const DATA_NAME_PREFIX = 'Hoike QA';
 
 // Templates (live-authoring "Templates"): a closed vocabulary, resolved on the server before dispatch.
-//   {{fixture.<output>}}  {{gen.tag}}  {{gen.text:<prefix>}}  {{gen.date:+<n>d}}  {{gen.datetime:+<n>d@HH:MM}}
-// and the documented names: {{journey_run.tag}} and its old name {{run.tag}} (the tag), {{data.prefix}} (the data
-// name prefix) and {{today}} (as {{gen.date:+0d}}: the role's browser runs in the pod's zone, UTC).
-// An unknown token never dispatches (invariant 17). Recording turns fixture literals and the tag back into tokens, as {{gen.tag}}.
+//   {{gen.tag}}  {{gen.text:<prefix>}}  {{gen.date:+<n>d}}  {{gen.datetime:+<n>d@HH:MM}}
+// and the documented names: {{journey_run.tag}} and its old name {{run.tag}} (the tag), {{data.prefix}} (the data name prefix) and
+// {{today}} (as {{gen.date:+0d}}: the role's browser runs in the pod's zone, UTC).
+// An unknown token never dispatches. Recording turns the tag back into its token, {{gen.tag}}.
 
 /** The values tokens stand for. `gen.prefix` is the data name prefix; absent, the one Hoʻike names its data with (`Hoike QA`). */
 export type TemplateValues = Omit<StepContext['templates'], 'gen'> & { gen: StepContext['templates']['gen'] & { prefix?: string } };
@@ -26,7 +26,7 @@ const DAY_MS = 86_400_000;
 
 const isoDate = (d: Date): string => d.toISOString().slice(0, 10);
 
-/** The value one valid token stands for. Throws TemplateError for a fixture output this run does not have. */
+/** The value one valid token stands for. */
 function valueOfToken(token: string, t: TemplateValues): string {
   const body = token.slice(2, -2);
   if (body === 'gen.tag' || body === 'journey_run.tag' || body === 'run.tag') return t.gen.tag;
@@ -37,58 +37,34 @@ function valueOfToken(token: string, t: TemplateValues): string {
     const m = /^gen\.datetime:\+(\d{1,3})d@(\d{2}:\d{2})$/.exec(body)!;
     return `${isoDate(new Date(t.gen.now().getTime() + Number(m[1]) * DAY_MS))}T${m[2]!}`;
   }
-  if (body.startsWith('gen.date:')) {
-    const m = /^gen\.date:\+(\d{1,3})d$/.exec(body)!;
-    return isoDate(new Date(t.gen.now().getTime() + Number(m[1]) * DAY_MS));
-  }
-  const key = body.slice('fixture.'.length);
-  const v = t.fixture[key];
-  if (v === undefined) {
-    const have = Object.keys(t.fixture);
-    throw new TemplateError(`${token} has no value: this session's fixture produced ${have.length > 0 ? have.join(', ') : 'no outputs'}`);
-  }
-  return v;
+  const m = /^gen\.date:\+(\d{1,3})d$/.exec(body)!;
+  return isoDate(new Date(t.gen.now().getTime() + Number(m[1]) * DAY_MS));
 }
 
-/** Resolve every token in `text`. Throws TemplateError on an unknown or unclosed token, or a fixture output that does not exist. */
+/** Resolve every token in `text`. Throws TemplateError on an unknown or unclosed token. */
 export function resolveText(text: string, t: TemplateValues): string {
-  if (hasUnknownTemplateToken(text)) throw new TemplateError(`unknown template token: ${TEMPLATE_NAMES_LINE}`);
+  if (hasUnknownTemplateToken(text)) {
+    const unknown = /\{\{[^{}\r\n]{0,60}(?:\}\})?/.exec(text.replace(TOKEN_GLOBAL, ''))?.[0] ?? '{{';
+    throw new TemplateError(`${unknown} is not a template: ${TEMPLATE_NAMES_LINE}`);
+  }
   return text.replace(TOKEN_GLOBAL, (token) => valueOfToken(token, t));
 }
 
-/** Values shorter than this are never turned back into tokens: a one-digit id would corrupt ordinary text. */
+/** A tag shorter than this is never turned back into its token: it would corrupt ordinary text. */
 export const MIN_RESTORE_LENGTH = 4;
 
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** The pairs recording rewrites, longest value first: every fixture output, then the tag. */
-function restorePairs(t: TemplateValues): Array<{ value: string; token: string }> {
-  const pairs = Object.entries(t.fixture)
-    .filter(([, v]) => v.length >= MIN_RESTORE_LENGTH)
-    .map(([k, value]) => ({ value, token: `{{fixture.${k}}}` }));
-  if (t.gen.tag.length >= MIN_RESTORE_LENGTH) pairs.push({ value: t.gen.tag, token: '{{gen.tag}}' });
-  // Longest first; a stable order for equal lengths and equal values (the first output wins).
-  return pairs.map((p, i) => ({ p, i })).sort((a, b) => b.p.value.length - a.p.value.length || a.i - b.i).map((x) => x.p);
-}
-
-/**
- * Turn literals that contain a fixture output or the tag back into tokens, longest match first
- * (`Hoike QA hk3f9a1c` becomes `{{fixture.group.name}}`). Text already inside a token is left alone.
- */
+/** Turn the tag back into its token (`Hoike QA hk3f9a1c` becomes `Hoike QA {{gen.tag}}`). Text already inside a token is left alone. */
 export function restoreText(text: string, t: TemplateValues): string {
-  const pairs = restorePairs(t);
-  if (pairs.length === 0 || text === '') return text;
-  const byValue = new Map<string, string>();
-  for (const p of pairs) if (!byValue.has(p.value)) byValue.set(p.value, p.token);
-  const re = new RegExp([...byValue.keys()].map(escapeRe).join('|'), 'g');
+  const { tag } = t.gen;
+  if (tag.length < MIN_RESTORE_LENGTH) return text;
+  const restored = (s: string): string => s.split(tag).join('{{gen.tag}}');
   let out = '';
   let last = 0;
   for (const m of text.matchAll(TOKEN_GLOBAL)) {
-    out += text.slice(last, m.index).replace(re, (v) => byValue.get(v)!);
-    out += m[0];
+    out += restored(text.slice(last, m.index)) + m[0];
     last = m.index + m[0].length;
   }
-  return out + text.slice(last).replace(re, (v) => byValue.get(v)!);
+  return out + restored(text.slice(last));
 }
 
 type Fn = (s: string) => string;
@@ -158,7 +134,7 @@ export function resolveStepTemplates(step: JourneyStep, t: TemplateValues): Jour
   return mapStepStrings(step, (s) => resolveText(s, t));
 }
 
-/** The step with fixture literals and the tag turned back into tokens (recording). */
+/** The step with the tag turned back into its token (recording). */
 export function restoreStepTemplates(step: JourneyStep, t: TemplateValues): JourneyStep {
   return mapStepStrings(step, (s) => restoreText(s, t));
 }

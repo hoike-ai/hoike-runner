@@ -83,7 +83,7 @@ describe('what a browser in the container can reach', () => {
     const listed = [...passing.ports][0]!;
     const names: Record<string, string> = { 'rebind.test': '127.0.0.1', 'sneaky.test': '192.168.5.2', 'neighbor.test': '172.17.0.9' };
     const start = async (h: typeof host, origins: string[]) => {
-      const f = await startNetworkFence({ origins, productionHosts: [], host: h, lookup: async (n) => [{ address: names[n] ?? '203.0.113.1', family: 4 }] });
+      const f = await startNetworkFence({ origins, refusedHosts: [], host: h, lookup: async (n) => [{ address: names[n] ?? '203.0.113.1', family: 4 }] });
       closers.push(() => f.close());
       const p = new URL(f.url);
       return (url: string) => get({ host: p.hostname, port: p.port, path: url });
@@ -107,7 +107,7 @@ describe('what a browser in the container can reach', () => {
     await new Promise<void>((r) => s.listen(0, '::1', r));
     closers.push(async () => { s.closeAllConnections(); await new Promise<void>((r) => s.close(() => r())); });
     const { port } = s.address() as AddressInfo;
-    const f = await startNetworkFence({ origins: [`http://localhost:${String(port)}`], productionHosts: [] });
+    const f = await startNetworkFence({ origins: [`http://localhost:${String(port)}`], refusedHosts: [] });
     closers.push(() => f.close());
     const p = new URL(f.url);
     expect((await get({ host: p.hostname, port: p.port, path: `http://localhost:${String(port)}/` })).body).toBe('six');

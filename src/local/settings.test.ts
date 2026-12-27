@@ -29,4 +29,14 @@ describe('unattendedWrites in an old settings file', () => {
     expect(s.sites[0]).toEqual({ origin: SITE, marking: 'test' });
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(JSON.parse(JSON.stringify(s)));
   });
+
+  it('the refused hosts under their old name, `productionHosts`, stay refused, and are written under the new one', () => {
+    writeFileSync(file, JSON.stringify({ sites: [], allowOpenWrites: false, productionHosts: ['www.books.test'] }));
+    const { settings, problem } = loadSettings(file);
+    expect([problem, settings.refusedHosts]).toEqual([undefined, ['www.books.test']]);
+    markSite(file, settings, SITE, 'test');
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ refusedHosts: ['www.books.test'] });
+    writeFileSync(file, JSON.stringify({ sites: [], allowOpenWrites: false, refusedHosts: [], productionHosts: ['www.books.test'] }));
+    expect(loadSettings(file).problem).toBeDefined();
+  });
 });

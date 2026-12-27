@@ -414,7 +414,7 @@ export interface BrowserDriver {
   /**
    * Optional capability: whether this browser was closed from outside (the watchdog's kill, or `close_session` pre-empting a call), why, and how it ended (`how` is absent
    * while the close still runs; `not_killed` means something of the browser is still running). The owner of the browser reads it: a browser that was lost is closed through the
-   * janitor's path and keeps its slot while it may still be running. Every driver wrapper must forward it.
+   * lost-browser path and keeps its slot while it may still be running. Every driver wrapper must forward it.
    */
   closedReason?(): { reason: 'cancelled_by_close' | 'native_dialog_unhandled'; how?: 'closed' | 'killed' | 'gone' | 'not_killed' } | undefined;
   /** Optional capability: whether the page shows a bot check (a challenge the person would have to solve). Reads only. */

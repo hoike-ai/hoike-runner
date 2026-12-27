@@ -1,6 +1,6 @@
 import { plain } from './util.js';
 
-// `textLoose` (live-authoring "Conditions"): deterministic matching of generated text, built for Echo output.
+// `textLoose` (live-authoring "Conditions"): deterministic matching of generated text.
 // NFKC, lower case, typographic quotes and dashes folded to ASCII, whitespace collapsed, punctuation trimmed at word
 // edges. No model, no fuzziness: a phrase matches when its words appear in order and next to each other.
 

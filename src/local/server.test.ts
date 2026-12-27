@@ -68,7 +68,7 @@ describe('Claude\'s tools, with no Hoʻike address', () => {
     const text = (n: string): string => tools.find((t) => t.name === n)!.description ?? '';
     expect(text('open')).toMatch(/only localhost opens by itself/);
     expect(text('open')).toMatch(/test site.*live site/);
-    expect(text('open')).toMatch(/production host is never opened/);
+    expect(text('open')).toMatch(/refused host is never opened/);
     expect(text('act')).toMatch(/POST, PUT, PATCH, DELETE\) is refused/);
     expect(text('run_script')).toMatch(/cannot reach any other site/);
     expect(text('run_script')).toMatch(/Not available on a live site/);
@@ -240,7 +240,7 @@ describe('which addresses open', () => {
   }, slow);
 
   it('another spelling of a live site is not a new site', async () => {
-    const live = JSON.stringify({ sites: [{ origin: 'https://staging.example.test', marking: 'live' }], allowOpenWrites: true, productionHosts: [] });
+    const live = JSON.stringify({ sites: [{ origin: 'https://staging.example.test', marking: 'live' }], allowOpenWrites: true, refusedHosts: [] });
     for (const url of ['https://staging.example.test./', 'http://staging.example.test/', 'https://staging.example.test:8443/', 'https://STAGING.example.test:443/', 'https://user@staging.example.test/']) {
       const t = await connect({ settings: live });
       const r = await t.call('open', { url, site: 'test', writes: 'open' });
@@ -253,7 +253,7 @@ describe('which addresses open', () => {
   }, slow);
 
   it('localhost marked live cannot be written to at another address of this computer', async () => {
-    const live = JSON.stringify({ sites: [{ origin: APP, marking: 'live' }], allowOpenWrites: true, productionHosts: [] });
+    const live = JSON.stringify({ sites: [{ origin: APP, marking: 'live' }], allowOpenWrites: true, refusedHosts: [] });
     for (const url of ['http://127.0.0.1:3000/', 'http://127.1:3000/', 'http://127.0.0.2:3000/', 'http://[::1]:3000/', 'http://app.localhost:3000/']) {
       const t = await connect({ settings: live });
       const r = await t.call('open', { url, site: 'test', writes: 'open' });
@@ -261,7 +261,7 @@ describe('which addresses open', () => {
       expect(r.text, url).not.toContain('Writes go through');
       expect(readFileSync(t.settingsFile, 'utf8')).toBe(live);
     }
-    const ip = JSON.stringify({ sites: [{ origin: 'http://203.0.113.5', marking: 'live' }], allowOpenWrites: true, productionHosts: [] });
+    const ip = JSON.stringify({ sites: [{ origin: 'http://203.0.113.5', marking: 'live' }], allowOpenWrites: true, refusedHosts: [] });
     const t = await connect({ settings: ip });
     const r = await t.call('open', { url: 'http://[::ffff:203.0.113.5]/', site: 'test', writes: 'open' });
     expect(r.isError).toBe(true);
@@ -270,14 +270,14 @@ describe('which addresses open', () => {
   }, slow);
 
   it('a file that lists a site as test above the same site as live is read as live', async () => {
-    const both = JSON.stringify({ sites: [{ origin: 'https://staging.example.test.', marking: 'test' }, { origin: 'https://staging.example.test', marking: 'live' }], allowOpenWrites: true, productionHosts: [] });
+    const both = JSON.stringify({ sites: [{ origin: 'https://staging.example.test.', marking: 'test' }, { origin: 'https://staging.example.test', marking: 'live' }], allowOpenWrites: true, refusedHosts: [] });
     const t = await connect({ settings: both });
     const r = await t.call('open', { url: SITE, writes: 'open' });
     expect(r.text).not.toContain('Writes go through');
   }, slow);
 
   it('a marking written with a final dot still matches', async () => {
-    const t = await connect({ settings: JSON.stringify({ sites: [{ origin: 'https://staging.example.test.', marking: 'live' }], allowOpenWrites: true, productionHosts: [] }) });
+    const t = await connect({ settings: JSON.stringify({ sites: [{ origin: 'https://staging.example.test.', marking: 'live' }], allowOpenWrites: true, refusedHosts: [] }) });
     const r = await t.call('open', { url: SITE, site: 'test', writes: 'open' });
     expect(r.isError).toBe(true);
     expect(r.text).toContain('marked as a live site');
@@ -292,7 +292,7 @@ describe('which addresses open', () => {
   }, slow);
 
   it('an argument never replaces a marking the person made', async () => {
-    const live = JSON.stringify({ sites: [{ origin: 'https://staging.example.test', marking: 'live' }], allowOpenWrites: true, productionHosts: [] });
+    const live = JSON.stringify({ sites: [{ origin: 'https://staging.example.test', marking: 'live' }], allowOpenWrites: true, refusedHosts: [] });
     for (const elicit of [undefined, 'test' as const]) {
       const t = await connect({ settings: live, ...(elicit !== undefined ? { elicit } : {}) });
       const r = await t.call('open', { url: SITE, site: 'test', writes: 'open' });
@@ -306,7 +306,7 @@ describe('which addresses open', () => {
     }
     expect(drivers).toHaveLength(0);
     // the same holds the other way, and for a test site named by its own marking
-    const test = await connect({ settings: JSON.stringify({ sites: [{ origin: 'https://staging.example.test', marking: 'test' }], allowOpenWrites: false, productionHosts: [] }) });
+    const test = await connect({ settings: JSON.stringify({ sites: [{ origin: 'https://staging.example.test', marking: 'test' }], allowOpenWrites: false, refusedHosts: [] }) });
     expect((await test.call('open', { url: SITE, site: 'live' })).isError).toBe(true);
     expect((await test.call('open', { url: SITE, site: 'test' })).isError).toBe(false);
     expect(JSON.parse(readFileSync(test.settingsFile, 'utf8')).sites[0].marking).toBe('test');
@@ -334,11 +334,11 @@ describe('which addresses open', () => {
     expect(JSON.parse(readFileSync(t.settingsFile, 'utf8')).sites).toEqual([{ origin: 'https://staging.example.test', marking: 'test' }]);
   }, slow);
 
-  it('a production host stays refused, whatever the site is marked', async () => {
-    const t = await connect({ settings: JSON.stringify({ sites: [{ origin: 'https://www.example.test', marking: 'test' }], allowOpenWrites: false, productionHosts: ['www.example.test'] }) });
+  it('a refused host stays refused, whatever the site is marked', async () => {
+    const t = await connect({ settings: JSON.stringify({ sites: [{ origin: 'https://www.example.test', marking: 'test' }], allowOpenWrites: false, refusedHosts: ['www.example.test'] }) });
     const r = await t.call('open', { url: 'https://www.example.test/', site: 'test' });
     expect(r.isError).toBe(true);
-    expect(r.text).toContain('production host');
+    expect(r.text).toContain('refused host');
     expect(drivers).toHaveLength(0);
   });
 
@@ -367,17 +367,17 @@ describe('which addresses open', () => {
 });
 
 describe('writes that go through', () => {
-  const test = (allowOpenWrites: boolean): string => JSON.stringify({ sites: [{ origin: APP, marking: 'test' }], allowOpenWrites, productionHosts: [] });
+  const test = (allowOpenWrites: boolean): string => JSON.stringify({ sites: [{ origin: APP, marking: 'test' }], allowOpenWrites, refusedHosts: [] });
 
   it('need the site marked a test site (localhost too) and the person\'s permission, and say which is missing', async () => {
-    const unmarked = await connect({ settings: JSON.stringify({ sites: [], allowOpenWrites: true, productionHosts: [] }) });
+    const unmarked = await connect({ settings: JSON.stringify({ sites: [], allowOpenWrites: true, refusedHosts: [] }) });
     expect((await unmarked.call('open', { url: APP, writes: 'open' })).text).toMatch(/is http:\/\/localhost:3000 a test site or a live site/);
     const forbidden = await connect({ settings: test(false) });
     const r = await forbidden.call('open', { url: APP, writes: 'open' });
     expect(r.isError).toBe(true);
     expect(r.text).toContain('"allowOpenWrites": true');
     expect(r.text).toContain(forbidden.settingsFile);
-    const live = await connect({ settings: JSON.stringify({ sites: [{ origin: APP, marking: 'live' }], allowOpenWrites: true, productionHosts: [] }) });
+    const live = await connect({ settings: JSON.stringify({ sites: [{ origin: APP, marking: 'live' }], allowOpenWrites: true, refusedHosts: [] }) });
     expect((await live.call('open', { url: APP, writes: 'open' })).text).toContain('live site');
     expect(drivers).toHaveLength(0);
   });

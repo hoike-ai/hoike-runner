@@ -7,8 +7,7 @@ import { isAllowedUrl } from '../net/origin.js';
 import { routeMatches } from './conditions.js';
 import { resolveText } from './templates.js';
 
-// Save points: a recorded step can mark a stable screen made from fixture data. A run, a step rerun
-// or a session that starts at step n opens the nearest save point at or before n - 1 instead of replaying from step 0.
+// Save points: a recorded step can mark a stable screen a fresh run can open. A run, a step rerun or a session that starts at step n opens the nearest save point at or before n - 1 instead of replaying from step 0.
 
 export interface FoundSavePoint {
   /** The 0-based index of the step that carries the save point. */
@@ -25,11 +24,11 @@ export function nearestSavePoint(steps: readonly JourneyStep[], beforeIndex: num
   return undefined;
 }
 
-/** `url` is the address the browser ended on, so a write scope can remember the ids in it. */
+/** `url` is the address the browser ended on. */
 export type OpenSavePoint = { ok: true; url: string } | { ok: false; error: 'save_point_unreachable'; message: string };
 
 /**
- * Open a save point's address (its fixture tokens resolved) and check that the browser landed on its route. A route that
+ * Open a save point's address (its tokens resolved) and check that the browser landed on its route. A route that
  * does not match, an address off the environment, or a page that will not load is `save_point_unreachable`.
  */
 export async function openSavePoint(driver: BrowserDriver, sp: SavePoint, opts: Pick<StepContext, 'baseUrl' | 'allowedOrigins' | 'templates'>): Promise<OpenSavePoint> {
@@ -55,7 +54,7 @@ export async function openSavePoint(driver: BrowserDriver, sp: SavePoint, opts: 
   }
 }
 
-/** A deterministic scope-like tag for a run that has no write scope (`{{gen.tag}}` still resolves): `hk` + 6 hex of the run id. */
+/** What `{{gen.tag}}` stands for in a run: `hk` + 6 hex of the run id. */
 export function tagFor(runId: string): string {
   return `hk${createHash('sha1').update(runId).digest('hex').slice(0, 6)}`;
 }

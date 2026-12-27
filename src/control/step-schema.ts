@@ -80,12 +80,12 @@ function byKind<O extends [z.ZodDiscriminatedUnionOption<'kind'>, ...Array<z.Zod
 // The documented names are aliases, read where a step is parsed: `{{journey_run.tag}}` and its old name `{{run.tag}}`
 // stand for `{{gen.tag}}`, `{{data.prefix}}` for the data name prefix and `{{today}}` for `{{gen.date:+0d}}`. A stored step keeps what it says.
 const TOKEN_BODY =
-  '(?:fixture\\.[a-z][A-Za-z0-9]*(?:\\.[a-z][A-Za-z0-9]*)*|gen\\.tag|gen\\.text:[^{}\\r\\n]{1,60}|gen\\.date:\\+\\d{1,3}d|gen\\.datetime:\\+\\d{1,3}d@(?:[01]\\d|2[0-3]):[0-5]\\d|journey_run\\.tag|run\\.tag|data\\.prefix|today)';
+  '(?:gen\\.tag|gen\\.text:[^{}\\r\\n]{1,60}|gen\\.date:\\+\\d{1,3}d|gen\\.datetime:\\+\\d{1,3}d@(?:[01]\\d|2[0-3]):[0-5]\\d|journey_run\\.tag|run\\.tag|data\\.prefix|today)';
 
 /** What an unknown template token is told: every name a step may use. */
-export const TEMPLATE_NAMES_LINE = 'allowed are {{fixture.<output>}}, {{journey_run.tag}} (or {{gen.tag}}, or the old {{run.tag}}), {{data.prefix}}, {{today}}, {{gen.text:<prefix>}}, {{gen.date:+<n>d}}, {{gen.datetime:+<n>d@HH:MM}}';
+export const TEMPLATE_NAMES_LINE = 'allowed are {{journey_run.tag}} (or {{gen.tag}}, or the old {{run.tag}}), {{data.prefix}}, {{today}}, {{gen.text:<prefix>}}, {{gen.date:+<n>d}}, {{gen.datetime:+<n>d@HH:MM}}';
 
-/** One valid template token, for example `{{fixture.group.name}}`, `{{gen.tag}}` or `{{gen.date:+14d}}`. */
+/** One valid template token, for example `{{gen.tag}}` or `{{gen.date:+14d}}`. */
 export const TEMPLATE_TOKEN = new RegExp(`\\{\\{${TOKEN_BODY}\\}\\}`);
 const TEMPLATE_TOKEN_G = new RegExp(TEMPLATE_TOKEN.source, 'g');
 
@@ -113,7 +113,7 @@ export function secretNamesOf(steps: readonly { event: { kind: string; payload?:
 
 /** A string that may hold template tokens, and only valid ones. */
 export const templatedString = (max = 500, min = 0) =>
-  z.string().min(min).max(max).refine((t) => !hasUnknownTemplateToken(t), { message: `unknown template token: ${TEMPLATE_NAMES_LINE}` });
+  z.string().min(min).max(max).refine((t) => !hasUnknownTemplateToken(t), { message: `unknown template token; ${TEMPLATE_NAMES_LINE}` });
 
 /** Every condition kind `conditionSchema` accepts. `any` holds predicates; the others are predicates. */
 export const CONDITION_KINDS = ['url', 'text', 'textLoose', 'element', 'dialog', 'value', 'request', 'nativeDialog', 'layout', 'size', 'stepRan', 'matched', 'any'] as const;
@@ -306,7 +306,6 @@ export const emulationSchema = z
   })
   .strict();
 
-export const fixtureRefSchema = z.object({ name: z.string().regex(/^[a-z][a-z0-9-]{0,59}$/), params: z.record(z.string().max(200)).optional() }).strict();
 /** Kinds that need a step's own page read, so a story or an intent cannot be judged by them: refused there, as `validateStep` refuses them outside checks. */
 const PAGE_READ_KINDS: ReadonlySet<string> = new Set(['layout', 'size']);
 export const refuseLayoutKinds = (c: { kind: string; of?: Array<{ kind: string }> }, ctx: z.RefinementCtx): void => {
@@ -315,9 +314,8 @@ export const refuseLayoutKinds = (c: { kind: string; of?: Array<{ kind: string }
   }
 };
 export const storySchema = z.object({ narrative: z.string().min(1).max(2000), doneWhen: z.array(conditionSchema.superRefine(refuseLayoutKinds)).max(10) }).strict();
-export const writeModeSchema = z.enum(['none', 'scoped']);
-/** A journey's write mode: a session's, or `open`, which only the owner's own runner can do. */
-export const journeyWriteModeSchema = z.enum(['none', 'scoped', 'open']);
+/** A journey's write mode. `open` runs on a runner, never in Hoʻike's own process. */
+export const journeyWriteModeSchema = z.enum(['none', 'open']);
 export const CAPTURE_LEVELS = ['light', 'full', 'review'] as const;
 export const captureLevelSchema = z.enum(CAPTURE_LEVELS);
 

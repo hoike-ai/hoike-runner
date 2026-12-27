@@ -11,7 +11,7 @@ import { isPublicAddress, type LookupAll } from '../net/public-address.js';
 // The wall a page script cannot get round. A step is checked before it runs, and the page after it, but a script's `fetch` has come and gone by
 // then. So every session's browser sends ALL its traffic (frames, workers, popups, web sockets, localhost too: `egressLaunchEnv`) through this small proxy, which lives in the runner's
 // own process, belongs to that one browser, and decides by host and port before a connection exists:
-//   1. a production host, and for a job that changes a site with nobody watching a host marked live: never, however it is spelled;
+//   1. a refused host, and for a job that changes a site with nobody watching a host marked live: never, however it is spelled;
 //   2. the target's own origins, its sign-in's and its identity provider's: always;
 //   3. anything else (an app's fonts, its CDN, its error reporting): as the app asks, until the session runs its first script. From then on only what the app had already used. That is
 //      for the rest of the browser's life, because a script can leave a timer behind that outlives it and the page.
@@ -20,8 +20,8 @@ import { isPublicAddress, type LookupAll } from '../net/public-address.js';
 export interface NetworkFenceOptions {
   /** Origins that are always reached. */
   origins: readonly string[];
-  productionHosts: readonly string[];
-  /** Hosts of sites the runner's owner marked live, for a job that writes: refused as a production host is. */
+  refusedHosts: readonly string[];
+  /** Hosts of sites the runner's owner marked live, for a job that writes: refused as those are. */
   liveHosts?: readonly string[] | undefined;
   /** The deployment's own egress proxy (`http://host:port`): everything allowed here goes on through it. Absent: this connects by itself. */
   upstream?: string | undefined;
@@ -84,7 +84,7 @@ export async function startNetworkFence(opts: NetworkFenceOptions): Promise<Netw
   if (upstream !== undefined && (upstream.protocol !== 'http:' || upstream.hostname === '')) throw new Error('the egress proxy of a session must be an http:// address, so no browser was started');
   const lookup: LookupAll = opts.lookup ?? ((host) => dnsLookup(host, { all: true, verbatim: true }));
   const own = new Set(opts.origins.map((o) => { const u = new URL(o); return keyOf(u.hostname, portOf(u)); }));
-  const production = new Set(opts.productionHosts.map(siteHostOf));
+  const never = new Set(opts.refusedHosts.map(siteHostOf));
   const live = new Set((opts.liveHosts ?? []).map(siteHostOf));
   const used = new Set<string>();
   const refused = new Map<string, RefusedAddress>();
@@ -116,7 +116,7 @@ export async function startNetworkFence(opts: NetworkFenceOptions): Promise<Netw
   const judge = (host: string, port: number): void => {
     const key = keyOf(host, port);
     const site = siteHostOf(host);
-    if (production.has(site)) throw new Refused(`${host} is a production host`);
+    if (never.has(site)) throw new Refused(`${host} is a refused host`);
     if (live.has(site)) throw new Refused(`${host} is marked as a live site in the runner's settings, and this job changes data`);
     onComputer(host, port);
     if (own.has(key) || used.has(key)) return;

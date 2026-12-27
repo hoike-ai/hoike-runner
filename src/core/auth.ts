@@ -8,9 +8,6 @@ export type EnvName = string;
  */
 export type Role = string;
 
-/** The four roles of the env era: every product's roles while the `settings_db` flag is off, and what the roles backfill writes for Example App. */
-export const LEGACY_ROLES: readonly string[] = ['anonymous', 'member', 'leader', 'admin'];
-
 /** A cookie to install on the driver before navigation. Optional fields are
  *  omitted (never set to undefined) to satisfy exactOptionalPropertyTypes. */
 export interface BrowserCookie {
@@ -45,23 +42,14 @@ export interface BrowserAuthState {
  * Adapter capability: produce a *static* browser auth state (cookies/storage/
  * headers) for a role in an env, to be installed via `BrowserDriver.applyAuth`.
  *
- * NOTE: this covers credential-style auth (e.g. the member HMAC cookie). Some
+ * NOTE: this covers credential-style auth (e.g. a signed cookie). Some
  * identities authenticate *interactively* — they must drive the live browser to
  * establish a session and cannot be reduced to a static state ahead of time
- * (e.g. example an interactive login, which runs a IDP handshake via the
- * agent-browser CLI). Such roles
- * are not served by `signIn` and raise `UnsupportedRoleError` here; a future
- * runtime-integration phase decides whether to grow this contract with an
- * interactive variant.
+ * (e.g. a hosted login page). Such roles are not served by `signIn` and raise
+ * `UnsupportedRoleError` here; `InteractiveAuthProvider` below serves them.
  */
 export interface AuthProvider {
-  /** `subject` is the identity fixture's outputs for a role that signs in as data Hoʻike made (a member). Implementations that do not need it ignore it. */
-  signIn(role: Role, env: EnvName, subject?: AuthSubject): Promise<BrowserAuthState>;
-}
-
-/** What an identity fixture produced, for the role that signs in as it. */
-export interface AuthSubject {
-  fixture: Record<string, string>;
+  signIn(role: Role, env: EnvName): Promise<BrowserAuthState>;
 }
 
 /** Honest boundary for a role an adapter cannot (yet) authenticate on a medium. */
@@ -83,7 +71,7 @@ export interface InteractiveAuthContext {
 /**
  * Adapter capability for identities that authenticate *interactively* — they
  * must drive the live medium and cannot be reduced to a static BrowserAuthState
- * (e.g. example an interactive login). Kept separate from AuthProvider so
+ * (e.g. a hosted login page). Kept separate from AuthProvider so
  * the portable BrowserDriver abstraction never grows an eval escape hatch.
  */
 export interface InteractiveAuthProvider {

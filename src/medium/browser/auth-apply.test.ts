@@ -7,7 +7,7 @@ describe('cookieSetArgs', () => {
     const c: BrowserCookie = {
       name: 'fl_member_session',
       value: 'abc.def',
-      url: 'https://staging.example.com',
+      url: 'https://staging.example.test',
       path: '/',
       httpOnly: true,
       secure: true,
@@ -16,7 +16,7 @@ describe('cookieSetArgs', () => {
     };
     expect(cookieSetArgs(c)).toEqual([
       'cookies', 'set', 'fl_member_session', 'abc.def',
-      '--url', 'https://staging.example.com',
+      '--url', 'https://staging.example.test',
       '--path', '/',
       '--httpOnly',
       '--secure',
@@ -28,8 +28,8 @@ describe('cookieSetArgs', () => {
     expect(cookieSetArgs({ name: 'x', value: 'y' })).toEqual(['cookies', 'set', 'x', 'y']);
   });
   it('includes domain when given', () => {
-    expect(cookieSetArgs({ name: 'x', value: 'y', domain: '.example.com' }))
-      .toEqual(['cookies', 'set', 'x', 'y', '--domain', '.example.com']);
+    expect(cookieSetArgs({ name: 'x', value: 'y', domain: '.example.test' }))
+      .toEqual(['cookies', 'set', 'x', 'y', '--domain', '.example.test']);
   });
 });
 

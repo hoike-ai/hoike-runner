@@ -22,7 +22,7 @@ const CTX = { env: 'local' as EnvName, baseUrl: 'http://localhost:5040', session
 it('member: static signIn → open, applyAuth, re-open so the cookie applies', async () => {
   const { driver, calls } = fakeDriver();
   const adapter = {
-    id: 'x', environments: {}, expectations: () => [],
+    id: 'x', environments: {},
     auth: { signIn: async (role: Role): Promise<BrowserAuthState> => ({ role, cookies: [{ name: 'c', value: 'v' }] }) },
   } as unknown as AppAdapter;
   await establishAuthenticatedSession(adapter, driver, { role: 'member', ...CTX });
@@ -32,7 +32,7 @@ it('member: static signIn → open, applyAuth, re-open so the cookie applies', a
 it('anonymous: no cookies → single open, no re-open', async () => {
   const { driver, calls } = fakeDriver();
   const adapter = {
-    id: 'x', environments: {}, expectations: () => [],
+    id: 'x', environments: {},
     auth: { signIn: async (role: Role): Promise<BrowserAuthState> => ({ role, cookies: [] }) },
   } as unknown as AppAdapter;
   await establishAuthenticatedSession(adapter, driver, { role: 'anonymous', ...CTX });
@@ -47,7 +47,7 @@ it('leader: static throws UnsupportedRole → interactive provider establishes',
     establish,
   };
   const adapter = {
-    id: 'x', environments: {}, expectations: () => [],
+    id: 'x', environments: {},
     auth: { signIn: async (role: Role) => { throw new UnsupportedRoleError(role, 'interactive'); } },
     interactiveAuth,
   } as unknown as AppAdapter;
@@ -58,7 +58,7 @@ it('leader: static throws UnsupportedRole → interactive provider establishes',
 it('throws UnsupportedRole when no provider serves the role', async () => {
   const { driver } = fakeDriver();
   const adapter = {
-    id: 'x', environments: {}, expectations: () => [],
+    id: 'x', environments: {},
     auth: { signIn: async (role: Role) => { throw new UnsupportedRoleError(role, 'interactive'); } },
   } as unknown as AppAdapter;
   await expect(establishAuthenticatedSession(adapter, driver, { role: 'admin', ...CTX }))
@@ -68,22 +68,17 @@ it('throws UnsupportedRole when no provider serves the role', async () => {
 it('re-throws non-UnsupportedRole errors from static signIn', async () => {
   const { driver } = fakeDriver();
   const adapter = {
-    id: 'x', environments: {}, expectations: () => [],
+    id: 'x', environments: {},
     auth: { signIn: async () => { throw new Error('boom'); } },
   } as unknown as AppAdapter;
   await expect(establishAuthenticatedSession(adapter, driver, { role: 'member', ...CTX }))
     .rejects.toThrow('boom');
 });
 
-it('establishAuthenticatedSession passes the subject to signIn', async () => {
+it('establishAuthenticatedSession signs in as the role, in the environment', async () => {
   const { driver } = fakeDriver();
   const signIn = vi.fn(async (role: Role): Promise<BrowserAuthState> => ({ role, cookies: [{ name: 'c', value: 'v' }] }));
-  const adapter = { id: 'x', environments: {}, expectations: () => [], auth: { signIn } } as unknown as AppAdapter;
-  const subject = { fixture: { 'member.id': 'mid-1', 'group.id': 'gid-1' } };
-  await establishAuthenticatedSession(adapter, driver, { role: 'member', ...CTX, subject });
-  expect(signIn).toHaveBeenCalledWith('member', 'local', subject);
-  // No subject, as for every role today: signIn is called with none.
-  signIn.mockClear();
+  const adapter = { id: 'x', environments: {}, auth: { signIn } } as unknown as AppAdapter;
   await establishAuthenticatedSession(adapter, driver, { role: 'leader', ...CTX });
-  expect(signIn).toHaveBeenCalledWith('leader', 'local', undefined);
+  expect(signIn).toHaveBeenCalledWith('leader', 'local');
 });

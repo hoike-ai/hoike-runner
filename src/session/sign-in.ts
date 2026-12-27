@@ -70,7 +70,7 @@ export interface SignInDeps {
   /** The browser, with the named-secrets wall around it and no other. */
   driver: BrowserDriver;
   key: string;
-  productionHosts: readonly string[];
+  refusedHosts: readonly string[];
   engine?: StepEngine | undefined;
   signal?: AbortSignal | undefined;
   /**
@@ -106,19 +106,19 @@ const REUSE_MS = 6_000;
  * Whether the browser, with a saved session loaded, is signed in already (PW1): it opens the app's address and asks the recipe's own `doneWhen`, on the app's own sites. It only
  * looks: nothing is typed and nothing is let through, so the page can't write. It leaves the browser as a sign-in does, on a blank page with every other tab closed.
  */
-export async function signedInAlready(job: Pick<Job, 'target' | 'signIn' | 'safety'>, deps: Pick<SignInDeps, 'driver' | 'productionHosts' | 'engine' | 'signal' | 'doneMs'>): Promise<boolean> {
+export async function signedInAlready(job: Pick<Job, 'target' | 'signIn' | 'safety'>, deps: Pick<SignInDeps, 'driver' | 'refusedHosts' | 'engine' | 'signal' | 'doneMs'>): Promise<boolean> {
   if (job.signIn.how !== 'recipe') return false;
   const recipe = job.signIn;
   const { target, safety: { rules } } = job;
   const engine = deps.engine ?? createStepEngine();
   const raw = deps.driver;
   const refuse = (url: string): string | undefined => {
-    const v = addressVerdict(url, { allowedOrigins: target.allowedOrigins, productionHosts: deps.productionHosts }, rules);
+    const v = addressVerdict(url, { allowedOrigins: target.allowedOrigins, refusedHosts: deps.refusedHosts }, rules);
     return v.ok || v.rule === 'stay_on_allowed_origins' ? undefined : v.why;
   };
   const driver = withOriginGuard(withSemanticSig(withSettleOnNavigate(raw), { role: recipe.role }), [...target.allowedOrigins], target.baseUrl, refuse, {});
   const context: StepContext = {
-    driver, baseUrl: target.baseUrl, allowedOrigins: [...target.allowedOrigins], templates: { fixture: {}, gen: { tag: 'signin', now: () => new Date() } }, writes: 'none', capture: 'light',
+    driver, baseUrl: target.baseUrl, allowedOrigins: [...target.allowedOrigins], templates: { gen: { tag: 'signin', now: () => new Date() } }, writes: 'none', capture: 'light',
     ranSteps: new Set(), deadline: Date.now() + REUSE_MS, ...(deps.signal !== undefined ? { signal: deps.signal } : {}), guards: { 'no-change': 'off', 'console-error': 'off', 'failed-request': 'off' },
   };
   let ok = false;
@@ -181,7 +181,7 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
     dispatch: async (event) => { await beforeAction(event); await raw.dispatch(event); },
   };
   const refuse = (url: string): string | undefined => {
-    const v = addressVerdict(url, { allowedOrigins: origins, productionHosts: deps.productionHosts }, rules);
+    const v = addressVerdict(url, { allowedOrigins: origins, refusedHosts: deps.refusedHosts }, rules);
     return v.ok || v.rule === 'stay_on_allowed_origins' ? undefined : v.why;
   };
   const driver = withOriginGuard(withSemanticSig(withSettleOnNavigate(acting), { role: recipe.role }), origins, target.baseUrl, refuse, {});
@@ -189,7 +189,7 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   const ran = new Set<string>();
   const refusedWrites = new Set<string>();
   const context = (budgetMs: number): StepContext => ({
-    driver, baseUrl: target.baseUrl, allowedOrigins: origins, templates: { fixture: {}, gen: { tag: 'signin', now: () => new Date() } }, writes: 'scoped', capture: 'light',
+    driver, baseUrl: target.baseUrl, allowedOrigins: origins, templates: { gen: { tag: 'signin', now: () => new Date() } }, writes: 'scoped', capture: 'light',
     ranSteps: ran, deadline: Date.now() + budgetMs, ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
     // It is not the app that is on trial here, only whether it lets this person in: `doneWhen` says so.
     guards: { 'no-change': 'off', 'console-error': 'off', 'failed-request': 'off' },

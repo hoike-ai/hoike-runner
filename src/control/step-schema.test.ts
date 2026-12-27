@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
-  journeyStepSchema, mcpStepSchema, targetLocatorSchema, conditionSchema, checkSchema, deviceSchema, fixtureRefSchema, storySchema,
-  writeModeSchema, captureLevelSchema, stepIdSchema, EVENT_KINDS, CONDITION_KINDS, TEMPLATE_TOKEN, hasUnknownTemplateToken,
+  journeyStepSchema, mcpStepSchema, targetLocatorSchema, conditionSchema, checkSchema, deviceSchema, storySchema,
+  journeyWriteModeSchema, captureLevelSchema, stepIdSchema, EVENT_KINDS, CONDITION_KINDS, TEMPLATE_TOKEN, hasUnknownTemplateToken,
 } from './step-schema.js';
-import type { Check, Condition, DeviceSpec, FixtureRef, JourneyStep, Story } from './types.js';
+import type { Check, Condition, DeviceSpec, JourneyStep, Story } from './types.js';
 
 const click = { event: { kind: 'click' } };
 
@@ -96,11 +96,11 @@ describe('conditionSchema', () => {
 
 describe('templates', () => {
   it('a template token outside the vocabulary is rejected', () => {
-    for (const ok of ['{{fixture.group.name}}', '{{gen.tag}}', '{{gen.text:Chapter}}', '{{gen.date:+14d}}', '{{gen.datetime:+14d@18:00}}', 'Hoike QA {{gen.tag}} / {{fixture.group.id}}']) {
+    for (const ok of ['{{gen.tag}}', '{{gen.text:Chapter}}', '{{gen.date:+14d}}', '{{gen.datetime:+14d@18:00}}', 'Hoike QA {{gen.tag}} / {{today}}']) {
       expect(hasUnknownTemplateToken(ok), ok).toBe(false);
     }
     // A named secret beside other text. Alone, in a fill or type step, it is allowed (`secrets/named-secrets.test.ts`).
-    for (const bad of ['x {{secret.token}}', '{{gen.date:14d}}', '{{gen.datetime:+14d@25:00}}', '{{Fixture.group}}', '{{ gen.tag }}', '{{gen.tag', '{{fixture.}}']) {
+    for (const bad of ['x {{secret.token}}', '{{gen.date:14d}}', '{{gen.datetime:+14d@25:00}}', '{{Gen.tag}}', '{{ gen.tag }}', '{{gen.tag', '{{fixture.group.name}}']) {
       expect(hasUnknownTemplateToken(bad), bad).toBe(true);
       expect(conditionSchema.safeParse({ kind: 'text', contains: bad }).success, bad).toBe(false);
       expect(journeyStepSchema.safeParse({ event: { kind: 'fill', payload: bad }, targetName: 'Title' }).success, bad).toBe(false);
@@ -121,7 +121,7 @@ describe.each([['route step', journeyStepSchema], ['MCP step', mcpStepSchema]] a
     wait: { for: { kind: 'text', contains: 'Saved' }, timeoutMs: 5000 },
     checks: [{ kind: 'value', targetName: 'Cadence', equals: 'Weekly', id: 'cadence', label: 'Cadence is weekly' }],
     allow: ['no-change', 'failed-request'],
-    savePoint: { url: '{{fixture.group.path}}', route: '/groups/:id' },
+    savePoint: { url: '/groups/{{gen.tag}}', route: '/groups/:id' },
     note: 'Pick the cadence',
   };
 
@@ -175,16 +175,12 @@ describe('journey-level live schemas', () => {
     expect(typed).toBe('iPhone 15');
   });
 
-  it('fixtureRefSchema, storySchema, writeModeSchema, captureLevelSchema and stepIdSchema', () => {
-    const f = fixtureRefSchema.parse({ name: 'leader-with-group', params: { cadence: 'weekly' } }) as FixtureRef;
-    expect(f.name).toBe('leader-with-group');
-    expect(fixtureRefSchema.safeParse({ name: 'Leader With Group' }).success).toBe(false);
-    expect(fixtureRefSchema.safeParse({ name: 'x', params: { a: 1 } }).success).toBe(false);
+  it('storySchema, journeyWriteModeSchema, captureLevelSchema and stepIdSchema', () => {
     const story: Story = storySchema.parse({ narrative: 'The leader plans the next study.', doneWhen: [{ kind: 'text', contains: 'Chapter 3-4' }] }) as Story;
     expect(story.doneWhen).toHaveLength(1);
     expect(storySchema.safeParse({ narrative: '', doneWhen: [] }).success).toBe(false);
     expect(storySchema.safeParse({ narrative: 'x', doneWhen: Array.from({ length: 11 }, () => ({ kind: 'text', contains: 'x' })) }).success).toBe(false);
-    expect(writeModeSchema.options).toEqual(['none', 'scoped']);
+    expect(journeyWriteModeSchema.options).toEqual(['none', 'open']);
     expect(captureLevelSchema.options).toEqual(['light', 'full', 'review']);
     expect(stepIdSchema.safeParse('s1').success).toBe(true);
     expect(stepIdSchema.safeParse('-s1').success).toBe(false);

@@ -179,7 +179,7 @@ export class AgentBrowserDriver implements BrowserDriver {
 
   /**
    * Whether this browser was closed from outside (the watchdog's kill, or `close_session` pre-empting a call), and why. The owner reads it to learn that the browser is gone
-   * without having been told by a call: the session is then closed through its janitor path, and its slot is kept while `how` is `not_killed`.
+   * without having been told by a call: the session is then closed with nothing run in it, and its slot is kept while `how` is `not_killed`.
    * `how` is absent while the close is still running.
    */
   closedReason(): { reason: 'cancelled_by_close' | 'native_dialog_unhandled'; how?: CloseAndKillResult['how'] } | undefined {

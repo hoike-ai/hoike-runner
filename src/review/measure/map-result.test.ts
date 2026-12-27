@@ -7,7 +7,7 @@ import { boundedJson, parseBundleResult, type BundleResult } from './result.js';
 
 // The bundle's answer becomes observations: axe-core's, Hoʻike's DOM checks, the composition checks on the DOM basis, the web vitals.
 
-const fp = makeFingerprinter({ domainId: 'd', screenKey: 's', deviceClass: 'phone' });
+const fp = makeFingerprinter({ productId: 'd', screenKey: 's', deviceClass: 'phone' });
 
 function result(over: Partial<BundleResult> = {}): BundleResult {
   return {

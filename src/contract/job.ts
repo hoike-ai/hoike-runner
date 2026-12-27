@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { deviceSchema, dialogAnswerSchema, guardSettingsSchema, journeyStepSchema, secretNamesOf, storySchema } from '../control/step-schema.js';
 import type { DeviceSpec, DialogAnswer, GuardSettings, JourneyStep, Story } from '../control/types.js';
+import { compareSettingsSchema } from './compare.js';
 import { hostSchema, httpUrlSchema, idSchema, originOf, originSchema, refuseWith, type SchemaOf } from './parts.js';
 import { jobWriteModeSchema, requestRulesSchema } from './safety.js';
-import { lastPictureSchema, runnerTestSchema } from './shared.js';
+import { lastPictureSchema } from './shared.js';
 import { secretsNamed, signInSchema, type SignIn } from './sign-in.js';
 import { CONTRACT_VERSION } from './version.js';
 
@@ -43,7 +44,7 @@ const isPrivateWay = (origin: string): boolean => { const u = new URL(origin); r
 
 const targetSchema = z.object({
   product: z.object({ id: idSchema }).strict(),
-  /** The runner refuses any kind but `tested`, whatever Hoʻike checked before it queued the job. */
+  /** Its real name, for the words of a result. The kind decides nothing, and Hoʻike always sends `tested`: environments have no kind any more, but runners of this contract require one. */
   environment: z.object({ id: idSchema, name: z.string().min(1).max(200), kind: z.enum(['tested', 'production', 'other']) }).strict(),
   /** Where the browser starts, and what a path such as `/pricing` is relative to. */
   baseUrl: httpUrlSchema,
@@ -51,10 +52,13 @@ const targetSchema = z.object({
   baseUrls: z.record(httpUrlSchema),
   allowedOrigins: z.array(originSchema).min(1).max(50),
   /**
-   * Production hosts of the job's OWN workspace. Hoʻike's fence knows every workspace's; a job must never carry another customer's (it may go to a third party's machine).
+   * Hosts this job's browser never opens. Hoʻike sends none: its own fence has refused other customers' addresses before a job exists, and a job must never carry them (it may
+   * go to a third party's machine).
    */
-  productionHosts: z.array(hostSchema).max(1000),
-  /** A journey on a protected preview, on a customer's own runner. Absent: nothing is added to any request. */
+  refusedHosts: z.array(hostSchema).max(1000),
+  /** First segments of the environment's paths whose next segment is a secret: whatever the runner says of an address leaves that out. Absent: none. */
+  secretPathSegments: z.array(z.string().min(1).max(100).regex(/^[^/?#\s]+$/)).min(1).max(50).optional(),
+  /** A journey, or a compare capture's sweep, on a protected preview, on a customer's own runner. Absent: nothing is added to any request. */
   previewAccess: previewAccessSchema.optional(),
 }).strict();
 export type JobTarget = z.infer<typeof targetSchema>;
@@ -68,7 +72,8 @@ const screenChecksSchema = z.object({
   name: z.string().max(300).optional(),
   navHasNames: z.array(z.string()).max(200).optional(),
   formHasControls: z.array(z.string()).max(200).optional(),
-  tests: z.array(runnerTestSchema).max(500),
+  /** Always empty. A runner that speaks contract 10 refuses a job without the field, so it can go only with a new contract version. */
+  tests: z.array(z.never()).max(0),
 }).strict();
 export type ScreenChecks = z.infer<typeof screenChecksSchema>;
 
@@ -84,7 +89,7 @@ const journeyWorkSchema = z.object({
   dialogPolicy: (dialogAnswerSchema as unknown as SchemaOf<DialogAnswer>).optional(),
   /** Which steps to record, 0-based. Earlier ones are replayed without a record. `only` is one step; otherwise `from` and `to`, each optional. */
   window: z.union([z.object({ only: z.number().int().min(0) }).strict(), z.object({ from: z.number().int().min(0).optional(), to: z.number().int().min(0).optional() }).strict()]),
-  /** What the `{{fixture.*}}` and `{{gen.*}}` tokens of the steps stand for. Never a secret. */
+  /** What the `{{gen.*}}` tokens of the steps stand for. Never a secret. `fixture` is always empty: a runner in the field refuses a job without it. */
   templates: z.object({ fixture: z.record(z.string()), tag: z.string().min(1).max(40) }).strict(),
   checks: z.array(screenChecksSchema).max(2000),
   pictures: z.array(lastPictureSchema).max(2000),
@@ -131,14 +136,17 @@ const common = {
   browser: z.object({ device: deviceSchema as unknown as SchemaOf<DeviceSpec>, userAgent: z.string().min(1).max(500).optional() }).strict(),
   /** For a job whose capture is `review`. */
   review: reviewSettingsSchema.optional(),
+  /** For a job whose capture is `compare`. Absent: the limits of `COMPARE_LIMITS`, and the page is held still. */
+  compare: compareSettingsSchema.optional(),
   /** The job ends by itself after this long. */
   maxSeconds: z.number().int().min(1).max(24 * 3600),
 };
 
 export const jobSchema = z.discriminatedUnion('kind', [
-  z.object({ ...common, kind: z.literal('journey'), capture: z.enum(['light', 'full', 'review']), work: journeyWorkSchema }).strict(),
-  /** Screens visited again on a new build: a journey that judges nothing. */
-  z.object({ ...common, kind: z.literal('sweep'), capture: z.literal('recheck'), work: journeyWorkSchema }).strict(),
+  /** With `compare` it judges nothing: it walks the steps, and each page they reach is held still and measured. */
+  z.object({ ...common, kind: z.literal('journey'), capture: z.enum(['light', 'full', 'review', 'compare']), work: journeyWorkSchema }).strict(),
+  /** Addresses visited one after another for their pictures: a journey that judges nothing. */
+  z.object({ ...common, kind: z.literal('sweep'), capture: z.literal('compare'), work: journeyWorkSchema }).strict(),
   z.object({ ...common, kind: z.literal('crawl'), capture: z.enum(['light', 'full', 'review']), work: crawlWorkSchema }).strict(),
   /** Signs in and ends. */
   z.object({
@@ -168,7 +176,7 @@ export const jobSchema = z.discriminatedUnion('kind', [
   const access = target.previewAccess;
   if (access !== undefined) {
     const at = ['target', 'previewAccess'];
-    if (job.kind !== 'journey' || job.capture === 'review') bad('only a journey opens a protected preview, and it is not reviewed there', at);
+    if (job.capture !== 'compare' && (job.kind !== 'journey' || job.capture === 'review')) bad('only a journey or a compare capture opens a protected preview, and it is not reviewed there', at);
     if (!target.allowedOrigins.includes(access.origin)) bad(`${access.origin} is outside the job's allowed origins`, [...at, 'origin']);
     else if (!isPrivateWay(access.origin)) bad('a secret is sent only over https', [...at, 'origin']);
   }
@@ -178,6 +186,8 @@ export const jobSchema = z.discriminatedUnion('kind', [
   if (job.kind === 'crawl') job.work.startUrls.forEach((u, i) => inside(u, ['work', 'startUrls', i]));
   if (job.kind !== 'journey' && safety.writes === 'open') refuseWith(ctx, 'writes_not_allowed', `only a journey may change data on the site, and this job is a ${job.kind.replace(/_/g, ' ')}`, ['safety', 'writes']);
   else if ((job.kind === 'crawl' || job.kind === 'sweep') && safety.writes !== 'none') refuseWith(ctx, 'writes_not_allowed', `a ${job.kind} only looks: its write mode is none`, ['safety', 'writes']);
+  else if (job.capture === 'compare' && safety.writes !== 'none') refuseWith(ctx, 'writes_not_allowed', 'a compare capture only looks: its write mode is none', ['safety', 'writes']);
+  if (job.compare !== undefined && job.capture !== 'compare') bad('only a compare capture has compare settings', ['compare']);
 
   if (job.kind === 'journey' || job.kind === 'sweep') {
     const { steps, window, pictures } = job.work;

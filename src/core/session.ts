@@ -1,6 +1,6 @@
 import type { AppAdapter } from './adapter.js';
 import type { BrowserDriver } from './driver.js';
-import type { AuthSubject, Role, EnvName } from './auth.js';
+import type { Role, EnvName } from './auth.js';
 import { UnsupportedRoleError } from './auth.js';
 
 export interface SessionContext {
@@ -8,8 +8,6 @@ export interface SessionContext {
   env: EnvName;
   baseUrl: string;
   sessionName: string;
-  /** What an identity fixture produced, for a role that signs in as data Hoʻike made (a member). Passed to the adapter's `signIn`. */
-  subject?: AuthSubject;
 }
 
 /**
@@ -25,7 +23,7 @@ export async function establishAuthenticatedSession(
 ): Promise<void> {
   if (adapter.auth) {
     try {
-      const state = await adapter.auth.signIn(ctx.role, ctx.env, ctx.subject);
+      const state = await adapter.auth.signIn(ctx.role, ctx.env);
       await driver.open(ctx.baseUrl);
       await driver.applyAuth(state);
       const hasCreds =

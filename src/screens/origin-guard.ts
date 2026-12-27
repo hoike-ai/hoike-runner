@@ -38,7 +38,7 @@ const READS_AND_MOVES: ReadonlySet<string> = new Set(['navigate', 'wait', 'scrol
 
 /**
  * Backstop at the driver layer for every live path that makes the browser load an address
- * (expectation runs, journeys, in-journey tests, crawl, Author): `open`, `navigate`, and a click whose
+ * (journeys, crawls, live sessions): `open`, `navigate`, and a click whose
  * link leads elsewhere are refused unless the address is on one of `allowedOrigins`. back/forward and
  * the rest pass through. A relative navigate path is resolved against `baseUrl` before dispatch.
  * Wrap the driver AFTER sign-in: authentication legitimately visits the identity provider.
@@ -54,7 +54,7 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
     const check = await inner.detectBotCheck().catch(() => undefined);
     if (check?.found === true) throw new BotCheckError(check.signal ?? 'a challenge');
   };
-  /** An address the adapter refuses outright (a protected pages), on top of the environment's origins. */
+  /** An address the adapter refuses outright (a protected account's pages), on top of the environment's origins. */
   const refused = (what: string, url: string): void => {
     const why = refuse?.(url);
     if (why !== undefined) throw new Error(`${what} was refused: ${why}`);
@@ -104,7 +104,7 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
       }
       const snap = await inner.snapshot(opts);
       lastUrl = snap.url;
-      // A page the browser reached by itself (a row that navigates by script, a redirect) is still a protected page: it is sent back, not read on.
+      // A page the browser reached by itself (a row that navigates by script, a redirect) is still a protected account's page: it is sent back, not read on.
       const why = refuse?.(snap.url);
       if (why !== undefined) {
         forget();

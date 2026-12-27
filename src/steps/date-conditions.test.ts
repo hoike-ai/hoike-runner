@@ -11,7 +11,7 @@ import { buildScreenView } from './screen-view.js';
 // A date field is a group of spinbutton segments with no ref of its own, so a condition and the screen both have to know about it.
 const load = (name: string): AgentSnapshotData => JSON.parse(readFileSync(new URL(`../medium/browser/fixtures/${name}.json`, import.meta.url), 'utf8')) as AgentSnapshotData;
 const stateOf = (name: string): PageState => {
-  const url = 'https://staging.example.com/groups/0f8fad5b-d9cb-469f-a165-70867728950e/meetings/new';
+  const url = 'https://staging.example.test/groups/0f8fad5b-d9cb-469f-a165-70867728950e/meetings/new';
   return { url, route: abstractRoute(url), snapshot: parseSnapshot(load(name), url), takenAt: 'now' };
 };
 const filled = stateOf('snapshot-live-form-filled');
@@ -76,7 +76,7 @@ describe('the screen names date fields', () => {
 // The content of a text field or a rich-text editor is its value, not page text, so a text condition cannot see it unless it is
 // told to look in fields. The recorded misc page has an unnamed-looking multi-line field; this one adds an editor with no name.
 describe('text conditions that look in fields', () => {
-  const url = 'https://staging.example.com/studies/0f8fad5b-d9cb-469f-a165-70867728950e/edit';
+  const url = 'https://staging.example.test/studies/0f8fad5b-d9cb-469f-a165-70867728950e/edit';
   const editor = (name: string | undefined, value: string): PageState['snapshot']['elements'][number] => ({ ref: '@e2', role: 'textbox', ...(name !== undefined ? { name } : {}), value, region: [{ role: 'main' }] });
   const state = (...els: PageState['snapshot']['elements']): PageState => ({
     url, route: abstractRoute(url), takenAt: 'now',

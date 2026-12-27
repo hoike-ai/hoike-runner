@@ -4,9 +4,13 @@
 /** The version this package writes and reads. 2 added a live session's commands and answers (`session.ts`). 3 added the picture mode to a journey's work. 4 lets a journey's write mode be `open`. 5 names the host of a write to another origin;
  * a runner from before it also lets a writing journey's page reach a site marked live, so none is given work. 6 says what a writing journey's pages asked for and were refused.
  * 7 lists the secrets a job may type, for every kind (it was a journey's alone): a runner from before it would type any secret it holds, so none is given work.
- * 8 lets a journey name the secret that gets it past a protected preview's sign-in page (`previewAccess`): a runner from before it can't read such a job, so none is given work. */
-export const CONTRACT_VERSION = 8;
-/** The oldest version Hoʻike still takes from a runner. */
+ * 8 lets a journey name the secret that gets it past a protected preview's sign-in page (`previewAccess`): a runner from before it can't read such a job, so none is given work.
+ * 9 adds the compare capture (`compare.ts`): a page held still, its layout list, and up to 20 screenshots of it. It adds no safety rule, so a runner of 8 still gets every other job.
+ * 10 lets a job open any of a product's environments, whatever its kind. The shape is 9's: a runner from before it refuses a job whose environment isn't `tested`, so it is given only those.
+ * 11 names an environment's secret path segments (`target.secretPathSegments`): a runner from before it would keep what follows them, so it is given only jobs without any. It also
+ * calls the hosts a job never opens `refusedHosts` (they were `productionHosts`) and that refusal `env_refused` (it was `env_not_staging`); Hoʻike still says both the old way to an older runner. */
+export const CONTRACT_VERSION = 11;
+/** The oldest version Hoʻike still takes from a runner. Raise it only once a release that speaks the new version is the one runners are offered. */
 export const MIN_CONTRACT_VERSION = 8;
 
 export interface RunnerVersion {

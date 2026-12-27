@@ -1,5 +1,5 @@
 import type { Landmark } from '../core/driver.js';
-import type { ClassifiedRequest } from '../core/fixtures.js';
+import type { ClassifiedRequest } from '../core/write-policy.js';
 import { identify, identityText } from '../screens/identity.js';
 import type { ChangeSummary, PageState } from './types.js';
 import { scrubUrl } from '../replay/scrub.js';

@@ -100,9 +100,9 @@ describe('layout checks in a step', () => {
   });
 
   it('the checks are recorded as written, and a template in a target name is resolved for the run and restored for the record', async () => {
-    const templated: Check = { kind: 'layout', a: { targetName: '{{fixture.group.name}} study' }, b: { targetName: 'Search studies' }, relation: 'before', id: 'order' };
-    const named: FixtureSpec = { start: 'studies', states: [{ ...state, elements: [{ ...state.elements[0]!, name: 'Hoike QA study' }, ...state.elements.slice(1)] }], transitions: [] };
-    const { outcome } = await run(waiting([templated, tall], { wait: { for: { kind: 'element', targetName: 'Search studies', state: 'present' } } }), { templates: { fixture: { 'group.name': 'Hoike QA' }, gen: { tag: 'hk1234', now: () => new Date('2026-11-25T00:00:00Z') } } }, named);
+    const templated: Check = { kind: 'layout', a: { targetName: 'Hoike QA {{gen.tag}} study' }, b: { targetName: 'Search studies' }, relation: 'before', id: 'order' };
+    const named: FixtureSpec = { start: 'studies', states: [{ ...state, elements: [{ ...state.elements[0]!, name: 'Hoike QA hk1234 study' }, ...state.elements.slice(1)] }], transitions: [] };
+    const { outcome } = await run(waiting([templated, tall], { wait: { for: { kind: 'element', targetName: 'Search studies', state: 'present' } } }), { templates: { gen: { tag: 'hk1234', now: () => new Date('2026-11-25T00:00:00Z') } } }, named);
     expect(outcome.checks.find((c) => c.id === 'step:order')?.status).toBe('pass');
     expect(outcome.recordable.checks).toEqual([templated, tall]);
   });

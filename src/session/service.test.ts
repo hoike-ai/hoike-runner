@@ -63,8 +63,9 @@ describe('taking on a session', () => {
     const { service } = setup({ maxSessions: 1 });
     const recipe = { how: 'recipe', role: 'anonymous', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }], steps: [{ event: { kind: 'navigate', payload: '/sign-in' } }] };
     expect(await service.hold(sessionJob(SITE, (j) => { j.signIn = recipe; }))).toMatchObject({ ok: false, message: expect.stringContaining('cannot sign in') });
-    expect(await service.hold(sessionJob(SITE, (j) => { j.target.environment.kind = 'production'; }))).toMatchObject({ ok: false, code: 'env_not_staging' });
-    expect((await service.hold(sessionJob(SITE))).ok).toBe(true);
+    expect(await service.hold(sessionJob(SITE, (j) => { j.target.refusedHosts = [new URL(SITE).hostname]; }))).toMatchObject({ ok: false, code: 'env_refused' });
+    // An environment of any kind is taken, production included.
+    expect((await service.hold(sessionJob(SITE, (j) => { j.target.environment.kind = 'production'; }))).ok).toBe(true);
     expect(await service.hold(sessionJob(SITE))).toMatchObject({ ok: false, message: expect.stringContaining('already here') });
     expect(await service.hold(sessionJob(SITE, (j) => { j.jobId = 'ses_2'; }))).toMatchObject({ ok: false, message: expect.stringContaining('no room') });
   });
@@ -106,10 +107,10 @@ describe('opening the browser', () => {
     expect(made!.killed).toBe(1);
   });
 
-  it('goes to a path or a save point, and refuses a production host and an outside address', async () => {
+  it('goes to a path or a save point, and refuses a refused host and an outside address', async () => {
     const { service } = await opened();
     expect((await done(service, 'open', { at: { url: '/books/dune' } })).screen?.route).toBe((await done(service, 'observe')).screen?.route);
-    expect(await refusal(service, 'open', { at: { url: 'https://www.books-live.test/' } })).toMatchObject({ code: 'env_not_staging' });
+    expect(await refusal(service, 'open', { at: { url: 'https://www.books-live.test/' } })).toMatchObject({ code: 'env_refused' });
     expect(await refusal(service, 'open', { at: { url: 'https://other.test/' } })).toMatchObject({ code: 'invalid' });
     expect(await refusal(service, 'open', { at: { savePoint: { url: '/books/dune', route: '/nowhere' } } })).toMatchObject({ code: 'save_point_unreachable' });
   });

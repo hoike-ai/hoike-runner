@@ -95,7 +95,7 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
     const events: JobEvent[] = [];
     const job = {
       contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 100, secrets: ['owner_email', 'owner_password'],
-      target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${app.origin}/`, baseUrls: { web: `${app.origin}/` }, allowedOrigins: [app.origin], productionHosts: [] },
+      target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${app.origin}/`, baseUrls: { web: `${app.origin}/` }, allowedOrigins: [app.origin], refusedHosts: [] },
       signIn: { how: 'recipe', role: 'owner', steps, doneWhen, origins: [] }, safety: { writes: 'none', rules: readOnlyRules([app.origin]) }, browser: { device: 'Desktop' },
       work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [
         { id: 's1', event: { kind: 'navigate', payload: '/?again=1' }, checks: [{ kind: 'text', contains: 'Your password is' }] },
@@ -116,7 +116,7 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
     const sessions = savedSessionsIn(join(dir, 'sessions'));
     const job = (id: string) => ({
       contract: CONTRACT_VERSION, jobId: id, leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 100, secrets: ['owner_email', 'owner_password'],
-      target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${app.origin}/`, baseUrls: { web: `${app.origin}/` }, allowedOrigins: [app.origin], productionHosts: [] },
+      target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${app.origin}/`, baseUrls: { web: `${app.origin}/` }, allowedOrigins: [app.origin], refusedHosts: [] },
       signIn: { how: 'recipe', role: 'owner', steps, doneWhen, origins: [] }, safety: { writes: 'none', rules: readOnlyRules([app.origin]) }, browser: { device: 'Desktop' },
       work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [
         { id: 's1', event: { kind: 'navigate', payload: '/?again=1' }, checks: [{ kind: 'text', contains: 'Your password is' }] },
@@ -146,7 +146,7 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
 
   it('Claude signs in by name, saves, replays with a report, and writes only when allowed; the password is in no answer and no file', async () => {
     const settingsFile = join(dir, 'settings.json');
-    writeFileSync(settingsFile, JSON.stringify({ sites: [{ origin: app.origin, marking: 'test' }], allowOpenWrites: true, productionHosts: [] }));
+    writeFileSync(settingsFile, JSON.stringify({ sites: [{ origin: app.origin, marking: 'test' }], allowOpenWrites: true, refusedHosts: [] }));
     const { server, shutdown } = createLocalServer({ dir: join(dir, '.hoike'), version: '0.0.0-test', env, settingsFile, session: { createDriver } });
     const client = new Client({ name: 'test', version: '1' }, { capabilities: {} });
     const [a, b] = InMemoryTransport.createLinkedPair();

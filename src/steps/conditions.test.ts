@@ -11,7 +11,7 @@ import { engine } from './test-kit.js';
 
 const MAIN = [{ role: 'main' }];
 
-function page(over: Partial<A11ySnapshot> = {}, url = 'https://staging.example.com/groups/0f8fad5b-d9cb-469f-a165-70867728950e/meetings?x=1'): PageState {
+function page(over: Partial<A11ySnapshot> = {}, url = 'https://staging.example.test/groups/0f8fad5b-d9cb-469f-a165-70867728950e/meetings?x=1'): PageState {
   const snapshot: A11ySnapshot = {
     url, sig: 's', elements: [
       { ref: '@e1', role: 'button', name: 'Save', region: MAIN, states: ['disabled'] },
@@ -42,7 +42,7 @@ describe('conditions', () => {
     expect(holds({ kind: 'url', pattern: '/groups/:id/members' })).toBe(false);
     expect(holds({ kind: 'url', contains: 'x=1' })).toBe(true);
     expect(holds({ kind: 'url', contains: 'y=2' })).toBe(false);
-    expect(holds({ kind: 'url', is: 'https://staging.example.com/groups/0f8fad5b-d9cb-469f-a165-70867728950e/meetings' })).toBe(true);
+    expect(holds({ kind: 'url', is: 'https://staging.example.test/groups/0f8fad5b-d9cb-469f-a165-70867728950e/meetings' })).toBe(true);
 
     // text, with a region and gone
     expect(holds({ kind: 'text', contains: 'overlaps another meeting' })).toBe(true);

@@ -20,79 +20,14 @@ export interface EngineEvent {
   payload?: unknown;
 }
 
-export interface RowMatcher {
-  exactly?: number;
-  atLeast?: number;
-  /** Shallow-equality WHERE. Values may be substitution refs like ':fenceId'. */
-  where?: Record<string, unknown>;
-  /** Per-row column expectations. Values may be substitution refs. */
-  shape?: Record<string, unknown>;
-}
-
-export interface DataPredicate {
-  /** table -> matcher(s) */
-  rows?: Record<string, RowMatcher | RowMatcher[]>;
-}
-
-export type DataDelta = DataPredicate;
-
 export interface UIStateSig {
   value: string;
-}
-
-export interface UIDelta {
-  nextSig?: string;
-  /** Per-environment exact-sig baselines: { [environmentId]: uss:v1 sig }. */
-  pins?: Record<string, string>;
-}
-
-export interface EmittedEvent {
-  name: string;
-  props?: Record<string, unknown>;
-}
-
-export type TestStatus =
-  | 'proposed' | 'active' | 'stale' | 'quarantined' | 'deprecated' | 'retired';
-
-export interface CodeRef {
-  file: string;
-  symbol?: string;
-}
-
-export interface Provenance {
-  authoredBy: 'claude' | 'human' | 'crawl';
-  runId: string;
-  commit: string;
-  date: string;
 }
 
 export interface InvariantRef {
   id: string;
   args?: Record<string, unknown>;
 }
-
-export type InvariantSet = InvariantRef[];
-
-export interface ExpectationOutcome {
-  ui?: UIDelta;
-  data?: DataDelta;
-  emitted?: EmittedEvent[];
-  invariants: InvariantSet;
-}
-
-export interface TransitionExpectation {
-  id: string;
-  surface: { route: string; role: string };
-  pre: { ui: UIStateSig; data: DataPredicate };
-  event: EngineEvent;
-  outcome: ExpectationOutcome;
-  relevance: { codeRefs: CodeRef[]; codeHash: string };
-  lifecycle: TestStatus;
-  provenance: Provenance;
-}
-
-/** A test as it is run: who wrote it and which code it covers stay in Hoʻike. */
-export type RunnableTest = Omit<TransitionExpectation, 'relevance' | 'provenance'>;
 
 /** One element a step's target name matched, with its identity (src/screens/identity.ts). */
 export interface DiffCandidate {
@@ -104,6 +39,7 @@ export interface DiffCandidate {
 }
 
 export interface Diff {
+  /** `count`, `shape` and `event-missing` (and `table`) are made by nothing now. The contract's results may carry them. */
   kind: 'count' | 'shape' | 'event-missing' | 'ui-mismatch' | 'invariant-failed';
   table?: string;
   expected: unknown;
@@ -113,17 +49,4 @@ export interface Diff {
   candidates?: DiffCandidate[];
   /** The identity of the ONE element this diff is about (a disabled target, say). Absent when it is about none, or several. */
   element?: string;
-}
-
-export interface StateDiff {
-  passed: boolean;
-  diffs: Diff[];
-}
-
-export function emptyStateDiff(): StateDiff {
-  return { passed: true, diffs: [] };
-}
-
-export function stateDiffFrom(diffs: Diff[]): StateDiff {
-  return { passed: diffs.length === 0, diffs };
 }

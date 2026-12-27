@@ -3,7 +3,7 @@
 // Thresholds are the rubric's (`rubric/checks.json`, passed in `opts.thresholds`) with the defaults below.
 
 export const PAGE_CHECKS = String.raw`
-var DEFAULTS = { failBelowPx: 24, signalBelowPxIos: 44, signalBelowPxAndroid: 48, minPx: 16, minMaxScale: 2, signalDepth: 2, candidateDepth: 3, minChars: 60, maxChars: 70, paragraphMinChars: 200, uppercaseMaxPx: 12, candidateAbove: 1, signalAfterMs: 10000, failAfterMs: 30000 };
+var DEFAULTS = { failBelowPx: 24, signalBelowPxIos: 44, signalBelowPxAndroid: 48, minPx: 16, minMaxScale: 2, signalDepth: 2, candidateDepth: 3, minChars: 45, maxChars: 90, paragraphMinChars: 200, uppercaseMaxPx: 12, candidateAbove: 1, signalAfterMs: 10000, failAfterMs: 30000 };
 function th(opts, name) { var t = opts && opts.thresholds; return t && typeof t[name] === 'number' ? t[name] : DEFAULTS[name]; }
 function lum(rgb) {
   var c = rgb.map(function (v) { v = v / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
@@ -209,7 +209,7 @@ function checkReadingMeasure(ctx) {
     var inner = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
     if (!(avg > 0) || !(inner > 0)) continue;
     var chars = Math.round(inner / avg);
-    if (chars > max + 15 || chars < min - 15) out.push(item('hk:reading-measure', 'signal', el, { value: { charsPerLine: chars, paragraphChars: txt.length }, threshold: { minChars: min, maxChars: max }, summary: 'A paragraph of ' + txt.length + ' characters runs about ' + chars + ' characters a line (the house measure is ' + min + ' to ' + max + ').' }));
+    if (chars > max || chars < min) out.push(item('hk:reading-measure', 'signal', el, { value: { charsPerLine: chars, paragraphChars: txt.length }, threshold: { minChars: min, maxChars: max }, summary: 'A paragraph of ' + txt.length + ' characters runs about ' + chars + ' characters a line (a comfortable length is ' + min + ' to ' + max + ').' }));
   }
   return { items: out, examined: ps.length };
 }
@@ -237,7 +237,7 @@ function checkClippedText(ctx) {
   return { items: out, examined: seen };
 }
 
-// ---- hk:names and hk:volatile-names ----
+// ---- hk:names ----
 var GENERIC_NAMES = /^(click here|here|more|read more|learn more|link|button|click|this|tap here|go|details|info)$/i;
 function canon(s) { return String(s).toLowerCase().replace(/[^a-z0-9À-￿]+/g, ' ').trim(); }
 function checkNames(ctx) {
@@ -264,20 +264,6 @@ function checkNames(ctx) {
     out.push(item('hk:names', 'signal', group[0].el, { value: { duplicateName: true, count: group.length, destinations: Object.keys(dests).slice(0, 4) }, summary: group.length + ' controls are all called "' + clip(nameOf(group[0].el), 60) + '" and lead to different places.' }));
   });
   return { items: out, examined: els.length };
-}
-var VOLATILE = /(\d{2,}|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\b[0-9a-f]{8,}\b|\b\d{1,2}:\d{2}\b)/i;
-function checkVolatileNames(ctx) {
-  var els = actionables();
-  var lms = D.querySelectorAll('nav[aria-label],[role=navigation][aria-label],[role=region][aria-label],section[aria-label],main[aria-label]');
-  var all = els.concat(Array.prototype.slice.call(lms).filter(visible));
-  var out = [];
-  for (var i = 0; i < all.length && out.length < 30; i++) {
-    if ((i & 15) === 0 && stop()) break;
-    var el = all[i];
-    var n = el.getAttribute('aria-label') || nameOf(el);
-    if (n && VOLATILE.test(n)) out.push(item('hk:volatile-names', 'signal', el, { value: { name: clip(n, 80) }, summary: item_name(el) + ' carries a count, date or id in its accessible name; screen readers repeat it and tests break on it.' }));
-  }
-  return { items: out, examined: all.length };
 }
 
 // ---- hk:dead-end and hk:empty-region ----
@@ -411,7 +397,7 @@ function checkLoadingStuck(ctx) {
 var CHECKS = [
   ['hk:target-size', checkTargetSize], ['hk:input-font', checkInputFont], ['hk:viewport-meta', checkViewportMeta], ['hk:reflow', checkReflow],
   ['hk:nesting', checkNesting], ['hk:reading-measure', checkReadingMeasure], ['hk:clipped-text', checkClippedText], ['hk:names', checkNames],
-  ['hk:volatile-names', checkVolatileNames], ['hk:dead-end', checkDeadEnd], ['hk:empty-region', checkEmptyRegion], ['hk:content-lint', checkContentLint],
+  ['hk:dead-end', checkDeadEnd], ['hk:empty-region', checkEmptyRegion], ['hk:content-lint', checkContentLint],
   ['hk:primary-actions', checkPrimaryActions], ['hk:tokens', checkTokens], ['hk:loading-stuck', checkLoadingStuck]
 ];
 `;

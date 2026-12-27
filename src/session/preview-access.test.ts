@@ -40,7 +40,7 @@ class Browser extends FixtureDriver {
 const jobOf = (header = 'x-vercel-protection-bypass'): Job => ({
   contract: CONTRACT_VERSION, jobId: 'job1', leaseId: 'lease1', kind: 'journey', capture: 'full', maxSeconds: 60,
   target: {
-    product: { id: 'p' }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE, 'https://api.acme.test'], productionHosts: [],
+    product: { id: 'p' }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE, 'https://api.acme.test'], refusedHosts: [],
     previewAccess: { origin: SITE, header, secret: 'preview_bypass' },
   },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE, 'https://api.acme.test']) }, browser: { device: 'Desktop' },

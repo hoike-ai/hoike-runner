@@ -1,10 +1,11 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BlockedWrite } from '../core/driver.js';
 import type { NativeDialogRecord } from '../control/types.js';
 import type { InitScriptEvent } from '../medium/browser/init-script-part.js';
 import type { ReplayConsole, ReplayRequest } from './types.js';
 
 /**
- * Scrubbing: allowlist, then redact. Pure. Applied at write time, never at read time, so nothing sensitive is ever stored.
+ * Scrubbing: allowlist, then redact. Pure, but for the segments `withSecretPathSegments` sets. Applied at write time, never at read time, so nothing sensitive is ever stored.
  * Network entries are BUILT from an allowlist of fields; headers, post data, cookies, bodies and timings detail are never
  * read into the stored object.
  */
@@ -46,11 +47,15 @@ const decoded = (s: string): string => {
 const TOKEN_RUN = /[A-Za-z0-9_\-.~+=]{8,}/g;
 const UUID_ANYWHERE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /**
- * The words whose next path segment is a token whatever it looks like: the member link (`/m/<token>`), the join links and a review link
- * (`/studies/<id>/review/<token>`), whose tokens are shorter than anything the shape rule would take for one. Matched exactly, so `members`
- * and `reviews` are ordinary paths.
+ * The path segments whose next segment is a secret whatever it looks like, on the environment being worked on (Settings › General): links whose
+ * tokens are shorter than anything the shape rule would take for one. Lower case; a segment is matched whole.
  */
-const TOKEN_AFTER = /^(?:m|join|join-team|join-admins|review)$/i;
+const secretAfter = new AsyncLocalStorage<ReadonlySet<string>>();
+
+/** Runs `work`, in which everything scrubbed also hides the path segment after each of `segments`. For work on one environment. */
+export function withSecretPathSegments<T>(segments: readonly string[] | undefined, work: () => T): T {
+  return secretAfter.run(new Set((segments ?? []).map((s) => s.toLowerCase())), work);
+}
 
 /** Does this text hold a token-shaped run (a JWT, a 24-character unbroken run), whatever stands next to it? */
 const hasSecretRun = (text: string): boolean => (text.match(TOKEN_RUN) ?? []).some(looksSecret);
@@ -58,10 +63,10 @@ const hasSecretRun = (text: string): boolean => (text.match(TOKEN_RUN) ?? []).so
 /**
  * One path segment, scrubbed by the SHAPE of what is in it, not of the segment as a whole: a token followed by a backslash, a brace, a pipe or
  * a backtick is still a token. A UUID is an id (/groups/<uuid>/members stays readable) unless the segment before it names a credential flow
- * (/invite/<uuid>, /reset-password/<uuid>): there it is the token itself. The segment after `m`, `join` or `review` is a token, whatever its shape.
+ * (/invite/<uuid>, /reset-password/<uuid>): there it is the token itself. A segment after one the environment names is a secret, whatever its shape.
  */
 function scrubSegment(seg: string, previous: string | undefined): string {
-  if (previous !== undefined && TOKEN_AFTER.test(previous) && seg !== '') return seg.replace(/^[A-Za-z0-9_\-.~+=%]+/, ELLIPSIS);
+  if (previous !== undefined && seg !== '' && secretAfter.getStore()?.has(previous.toLowerCase()) === true)return seg.replace(/^[A-Za-z0-9_\-.~+=%]+/, ELLIPSIS);
   let out = seg;
   if (previous !== undefined && CREDENTIAL_FLOW.test(previous)) out = out.replace(UUID_ANYWHERE, ELLIPSIS);
   out = out.replace(TOKEN_RUN, (run) => (looksSecret(run) ? ELLIPSIS : run));
@@ -122,10 +127,10 @@ const URL_IN_TEXT = /https?:\/\/[^\s"'<>)\]]+/gi;
 // `=` is not part of a token run: it ends the name of a pair (`next=/groups/<id>`), and only trails base64 as padding.
 const LONG_TOKEN_SOURCE = '\\b(?=[A-Za-z0-9+/_-]*\\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{32,}\\b';
 /**
- * A template token (`{{fixture.group.path}}`, `{{gen.tag}}`, `{{gen.date:+14d}}`): the closed vocabulary a step is written in, limited to the
- * fixture outputs the catalogue lists (`{{fixture.<anything>}}` would shelter a token). It holds no data, so it is kept as it is. (`{{gen.text:...}}` carries free text and is not listed: it is read like any other text.)
+ * A template token (`{{gen.tag}}`, `{{gen.date:+14d}}`): the closed vocabulary a step is written in. It holds no data, so it is kept as it is.
+ * (`{{gen.text:...}}` carries free text and is not listed: it is read like any other text.)
  */
-const TEMPLATE_TOKEN_SOURCE = '\\{\\{(?:fixture\\.(?:group\\.(?:id|name|path)|meeting\\.(?:id|date)|study\\.(?:id|title|path))|gen\\.tag|journey_run\\.tag|run\\.tag|data\\.prefix|today|gen\\.date:\\+\\d{1,3}d|gen\\.datetime:\\+\\d{1,3}d@(?:[01]\\d|2[0-3]):[0-5]\\d)\\}\\}';
+const TEMPLATE_TOKEN_SOURCE = '\\{\\{(?:gen\\.tag|journey_run\\.tag|run\\.tag|data\\.prefix|today|gen\\.date:\\+\\d{1,3}d|gen\\.datetime:\\+\\d{1,3}d@(?:[01]\\d|2[0-3]):[0-5]\\d)\\}\\}';
 /**
  * A path in text (`/groups/<id>/meetings`, `/api/trpc/groups.list?batch=1`): starts with a slash that does not belong to a word or another
  * path, and runs to a space, a quote or a closing bracket. It is scrubbed as the path of an address is, segment by segment, so an id or a
@@ -146,6 +151,12 @@ function parsesAsAddress(address: string): boolean {
     return false;
   }
 }
+
+/**
+ * A name that says its value is a secret, then the value: a telling word anywhere in the name (`accessToken`, `client_secret`, `x-api-key`), or a
+ * short one that is the whole word (`pwd`, `sid`). Apps print whole objects, so the name may be quoted.
+ */
+const SECRET_PAIR = /((?<![A-Za-z0-9_$-])[A-Za-z0-9_$-]*(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|credential|session[_-]?id)[A-Za-z0-9_-]*|\b(?:pass|pwd|auth|session|sid)s?)(["']?\s*[=:]\s*)(?!Bearer\b|Basic\b|\[redacted\])("[^"]*"|'[^']*'|[^\s,;&)}\]"']+)/gi;
 
 /** Stands in for a scrubbed path while the secret rules run over the rest of the text (they would take its ids for secrets again). */
 const HELD = /\u0001(\d+)\u0001/g;
@@ -169,7 +180,7 @@ function redactSecrets(text: string, paths = true): string {
     return address === undefined ? REDACTED : parsesAsAddress(address) ? m : address.replace(LONG_RUN, REDACTED);
   });
   t = t.replace(HELD, (m, i: string) => kept[Number(i)] ?? m);
-  return t.replace(/\b(pass(?:word)?|pwd|token|secret|api[_-]?key|auth(?:orization)?|session|sid|credential)s?(["']?\s*[=:]\s*)(?!Bearer\b|Basic\b|\[redacted\])("[^"]*"|'[^']*'|[^\s,;&)}\]"']+)/gi, `$1$2${REDACTED}`);
+  return t.replace(SECRET_PAIR, `$1$2${REDACTED}`);
 }
 
 /** Free text (console, page errors, check expected/actual): URLs scrubbed, credentials and long tokens redacted. */
@@ -243,14 +254,6 @@ export function scrubConsole(messages: unknown, pageErrors: unknown): ReplayCons
 
 // ---- evidence capture: info and log lines, the raw step log, and what the HAR says about the browser --------
 
-/** A name that says its value is a secret however it is written (`accessToken`, `client_secret`, `x-api-key`): app logs print whole objects. */
-const SECRET_PAIR = /([A-Za-z0-9_$-]*(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|credential|session[_-]?id)[A-Za-z0-9_-]*)(["']?\s*[=:]\s*)(?!Bearer\b|Basic\b|\[redacted\])("[^"]*"|'[^']*'|[^\s,;&)}\]"']+)/gi;
-
-function redactPairs(text: string, maxLength: number): string {
-  const t = redactText(text, Number.MAX_SAFE_INTEGER).replace(SECRET_PAIR, `$1$2${REDACTED}`);
-  return t.length > maxLength ? `${t.slice(0, maxLength - 1)}${ELLIPSIS}` : t;
-}
-
 /** The `info` and `log` console lines, redacted. Apart from `scrubConsole`, so no error check ever sees them. */
 export function scrubConsoleInfo(messages: unknown): ReplayConsole[] {
   if (!Array.isArray(messages)) return [];
@@ -260,7 +263,7 @@ export function scrubConsoleInfo(messages: unknown): ReplayConsole[] {
     const type = (str(m['type']) ?? str(m['level']) ?? '').toLowerCase();
     const level = type === 'info' ? 'info' : type === 'log' ? 'log' : undefined;
     const text = str(m['text']);
-    if (level !== undefined && text !== undefined) out.push({ level, text: redactPairs(text, 500) });
+    if (level !== undefined && text !== undefined) out.push({ level, text: redactText(text, 500) });
   }
   return out;
 }
@@ -272,7 +275,7 @@ const MAX_ARGS = 16;
 export function scrubCommand(args: readonly string[]): string[] {
   const [verb, sub] = args;
   if (verb === 'eval') return ['eval', `[script, ${String((args[args.length - 1] ?? '').length)} chars]`];
-  const clean = (a: string): string => redactPairs(a, 200);
+  const clean = (a: string): string => redactText(a, 200);
   if (verb === 'cookies' && sub === 'set') return ['cookies', 'set', clean(args[2] ?? ''), HIDDEN];
   if (verb === 'set' && (sub === 'headers' || sub === 'credentials')) return ['set', sub, HIDDEN];
   if (verb === 'storage' && args[2] === 'set') return ['storage', clean(sub ?? ''), 'set', clean(args[3] ?? ''), HIDDEN];
