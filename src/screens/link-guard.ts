@@ -1,5 +1,6 @@
 import type { BrowserDriver } from '../core/driver.js';
 import { isAllowedUrl } from '../net/origin.js';
+import { withoutQuery } from '../net/refused-address.js';
 
 export interface LinkCheck {
   /** True when clicking would (or might) load a page outside the allowed origins. */
@@ -27,5 +28,5 @@ export async function linkLeavesEnvironment(
     return { leaves: true, why: `could not read where this link goes: ${err instanceof Error ? err.message : String(err)}` };
   }
   if (href === undefined) return { leaves: false };
-  return isAllowedUrl(href, allowedOrigins) ? { leaves: false, href } : { leaves: true, href, why: `it leads to ${href}` };
+  return isAllowedUrl(href, allowedOrigins) ? { leaves: false, href } : { leaves: true, href, why: `it leads to ${withoutQuery(href)}` };
 }

@@ -116,7 +116,7 @@ export async function signedInAlready(job: Pick<Job, 'target' | 'signIn' | 'safe
     const v = addressVerdict(url, { allowedOrigins: target.allowedOrigins, refusedHosts: deps.refusedHosts }, rules);
     return v.ok || v.rule === 'stay_on_allowed_origins' ? undefined : v.why;
   };
-  const driver = withOriginGuard(withSemanticSig(withSettleOnNavigate(raw), { role: recipe.role }), [...target.allowedOrigins], target.baseUrl, refuse, {});
+  const driver = withOriginGuard(withSemanticSig(withSettleOnNavigate(raw)), [...target.allowedOrigins], target.baseUrl, refuse, {});
   const context: StepContext = {
     driver, baseUrl: target.baseUrl, allowedOrigins: [...target.allowedOrigins], templates: { gen: { tag: 'signin', now: () => new Date() } }, writes: 'none', capture: 'light',
     ranSteps: new Set(), deadline: Date.now() + REUSE_MS, ...(deps.signal !== undefined ? { signal: deps.signal } : {}), guards: { 'no-change': 'off', 'console-error': 'off', 'failed-request': 'off' },
@@ -184,7 +184,7 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
     const v = addressVerdict(url, { allowedOrigins: origins, refusedHosts: deps.refusedHosts }, rules);
     return v.ok || v.rule === 'stay_on_allowed_origins' ? undefined : v.why;
   };
-  const driver = withOriginGuard(withSemanticSig(withSettleOnNavigate(acting), { role: recipe.role }), origins, target.baseUrl, refuse, {});
+  const driver = withOriginGuard(withSemanticSig(withSettleOnNavigate(acting)), origins, target.baseUrl, refuse, {});
 
   const ran = new Set<string>();
   const refusedWrites = new Set<string>();

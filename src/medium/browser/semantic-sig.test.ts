@@ -22,13 +22,13 @@ function fakeInner(overrides: Partial<Record<keyof BrowserDriver, unknown>> = {}
   return { inner, calls };
 }
 
-it('replaces snapshot.sig with the semantic UIStateSig (route+role+structural)', async () => {
+it('replaces snapshot.sig with the semantic UIStateSig', async () => {
   const { inner } = fakeInner();
-  const wrapped = withSemanticSig(inner, { role: 'leader' });
+  const wrapped = withSemanticSig(inner);
   const out = await wrapped.snapshot();
-  const expected = computeUIStateSig({ url: SNAP.url, role: 'leader', snapshot: SNAP }).value;
+  const expected = computeUIStateSig({ snapshot: SNAP }).value;
   expect(out.sig).toBe(expected);
-  expect(out.sig.startsWith('uss:v1:')).toBe(true);
+  expect(out.sig.startsWith('uss:v2:')).toBe(true);
   expect(out.sig).not.toBe('content-hash-placeholder');
   // other fields preserved
   expect(out.url).toBe(SNAP.url);
@@ -37,15 +37,15 @@ it('replaces snapshot.sig with the semantic UIStateSig (route+role+structural)',
 
 it('feeds adapter facets into the signature', async () => {
   const { inner } = fakeInner();
-  const wrapped = withSemanticSig(inner, { role: 'member', facets: { paywall: true } });
+  const wrapped = withSemanticSig(inner, { paywall: true });
   const out = await wrapped.snapshot();
-  const expected = computeUIStateSig({ url: SNAP.url, role: 'member', snapshot: SNAP, facets: { paywall: true } }).value;
+  const expected = computeUIStateSig({ snapshot: SNAP, facets: { paywall: true } }).value;
   expect(out.sig).toBe(expected);
 });
 
 it('delegates open/applyAuth/dispatch/close to the inner driver', async () => {
   const { inner, calls } = fakeInner();
-  const wrapped = withSemanticSig(inner, { role: 'leader' });
+  const wrapped = withSemanticSig(inner);
   await wrapped.open('http://x');
   await wrapped.applyAuth({ role: 'leader', cookies: [] });
   await wrapped.dispatch({ kind: 'navigate', payload: 'http://x' });

@@ -33,9 +33,9 @@ function recording() {
 describe('driver wrappers', () => {
   const wrappers: Array<[string, (d: BrowserDriver) => BrowserDriver]> = [
     ['withSettleOnNavigate', (d) => withSettleOnNavigate(d)],
-    ['withSemanticSig', (d) => withSemanticSig(d, { role: 'leader' })],
+    ['withSemanticSig', (d) => withSemanticSig(d)],
     ['withOriginGuard', (d) => withOriginGuard(d, [ORIGIN], ORIGIN)],
-    ['all three, stacked as live-run builds them', (d) => withOriginGuard(withSemanticSig(withSettleOnNavigate(d), { role: 'leader' }), [ORIGIN], ORIGIN)],
+    ['all three, stacked as live-run builds them', (d) => withOriginGuard(withSemanticSig(withSettleOnNavigate(d)), [ORIGIN], ORIGIN)],
   ];
 
   it.each(wrappers)('withSettleOnNavigate, withSemanticSig and withOriginGuard forward setDevice, setDateField and blockRoutes (%s)', async (_n, wrap) => {
@@ -64,7 +64,7 @@ describe('driver wrappers', () => {
 
   it('the live-authoring capabilities work end to end through the wrappers on the real FixtureDriver', async () => {
     const raw = new FixtureDriver(spec);
-    const wrapped = withOriginGuard(withSemanticSig(withSettleOnNavigate(raw), { role: 'leader' }), [ORIGIN], ORIGIN);
+    const wrapped = withOriginGuard(withSemanticSig(withSettleOnNavigate(raw)), [ORIGIN], ORIGIN);
     await wrapped.setDevice!({ width: 360, height: 640, scale: 2 });
     await wrapped.blockRoutes!(['/api/x/*']);
     const live = (await wrapped.snapshot()).dateFields![0]!;
@@ -76,7 +76,7 @@ describe('driver wrappers', () => {
 });
 
 describe('driver wrappers and the escape-hatch capabilities', () => {
-  const stacked = (d: BrowserDriver) => withOriginGuard(withSemanticSig(withSettleOnNavigate(d), { role: 'leader' }), [ORIGIN], ORIGIN);
+  const stacked = (d: BrowserDriver) => withOriginGuard(withSemanticSig(withSettleOnNavigate(d)), [ORIGIN], ORIGIN);
 
   it('forward evalScript, raw, inspect, readNetwork, readConsole, readStorage and setEmulation through every layer', async () => {
     const raw = new FixtureDriver(spec);

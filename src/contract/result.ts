@@ -3,8 +3,9 @@ import type { ClassifiedRequest } from '../core/write-policy.js';
 import type { Diff, DiffCandidate } from '../core/types.js';
 import type { NativeDialogRecord } from '../control/types.js';
 import { GUARD_NAMES, NATIVE_DIALOG_TYPES, SELECTOR_KINDS } from '../control/types.js';
-import type { CrawlEdge, CrawlVia } from '../crawl/crawler.js';
-import type { BrowserClient, StepObservation } from '../replay/scrub.js';
+import type { CrawlVia } from '../crawl/crawler.js';
+import { MAX_SKIPPED, MAX_SKIPPED_TEXT, SKIP_REASONS, type Skipped } from '../crawl/skipped.js';
+import { MAX_ADDRESS, type BrowserClient, type StepObservation } from '../replay/scrub.js';
 import type { ReplayConsole, ReplayLogEntry, ReplayRequest } from '../replay/types.js';
 import type { ResolvedTarget } from '../screens/identity.js';
 import type { CheckOutcome, GuardSkip, MatchedBranch } from '../steps/types.js';
@@ -37,7 +38,7 @@ export interface PageElement { role: string; name?: string; region?: Array<{ rol
 const page = z.object({
   /** Scrubbed. */
   url: z.string(),
-  /** The address as a route pattern, worked out before scrubbing, because scrubbing can change it. Hoʻike computes the screen's id from it. */
+  /** The address as a route pattern, worked out before scrubbing, because scrubbing can change it. For people to read: which screen it is, the visits say. */
   route: z.string(),
   sig: z.string(),
   /** In document order. */
@@ -52,23 +53,19 @@ const checkOutcome = objectOf<CheckOutcome>()({
   element: z.string().optional(),
 });
 
-/**
- * A check of the screen the step landed on. This runner's checks only pass or fail, and none sets `testId`. A released runner's contract has the other two statuses and the
- * field, so a result that carries them is still read.
- */
+/** A check of the screen the step landed on. */
 export interface ScreenCheckOutcome {
   checkId: string;
-  status: 'pass' | 'fail' | 'not-applicable' | 'skipped';
+  status: 'pass' | 'fail';
   reason?: string;
   note?: string;
   description: string;
   diffs: Diff[];
-  testId?: string;
   element?: string;
 }
 const screenCheck = objectOf<ScreenCheckOutcome>()({
-  checkId: z.string(), status: z.enum(['pass', 'fail', 'not-applicable', 'skipped']), reason: z.string().optional(), note: z.string().optional(),
-  description: z.string(), diffs: z.array(diff), testId: z.string().optional(), element: z.string().optional(),
+  checkId: z.string(), status: z.enum(['pass', 'fail']), reason: z.string().optional(), note: z.string().optional(),
+  description: z.string(), diffs: z.array(diff), element: z.string().optional(),
 });
 
 const client = objectOf<BrowserClient>()({ browser: z.object({ name: z.string(), version: z.string() }).strict().optional(), agentBrowser: z.string().optional(), userAgent: z.string().optional() });
@@ -125,6 +122,30 @@ const picture = z.discriminatedUnion('kept', [
   z.object({ kept: z.literal('none'), reason: z.string() }).strict(),
 ]);
 export type StepPicture = z.infer<typeof picture>;
+
+const via = objectOf<CrawlVia>()({ role: z.string(), name: z.string().optional(), region: z.array(landmark).optional(), ordinal: z.number().int().optional() });
+
+/** Scrubbed by `scrubAddress`, which keeps a route after `#`. */
+const visitedAddress = z.string().min(1).max(MAX_ADDRESS);
+
+/**
+ * One page the browser was on. It names no screen: Hoʻike places the address with the product's current map, which may be newer than the job's.
+ */
+const visitSchema = z.object({
+  at: timeSchema,
+  address: visitedAddress,
+  title: z.string().max(300).optional(),
+  sig: z.string().min(1),
+  /** In document order, without any field's value. */
+  elements: z.array(objectOf<PageElement>()({ role: z.string(), name: z.string().optional(), region: z.array(landmark).optional() })),
+  /** Where the page leads, as far as the runner found out: a link's address, or where a click led. Empty in a journey, which does not look. */
+  links: z.array(z.object({ to: visitedAddress, element: via }).strict()).max(5000),
+  /** Absent: none of its own. In a step that visited one page, the step's picture is of it. */
+  picture: picture.optional(),
+}).strict();
+export type Visit = z.infer<typeof visitSchema>;
+/** The pages of one step, in order. */
+export const visitsSchema = z.array(visitSchema).max(50);
 
 /**
  * The bundle's answer, as the bundle's own reader keeps it: a field it does not know is dropped, a string is cut, a list is capped. So an answer that carries anything more than
@@ -201,6 +222,8 @@ const stepSchema = z.object({
   /** The page before and after. Absent when the browser had no usable page. */
   before: page.optional(),
   after: page.optional(),
+  /** The pages it was on, the one it ended on last. In a crawl, the page this step found. Absent when the step was skipped or the browser had no usable page. */
+  visits: visitsSchema.optional(),
   diffs: z.array(diff),
   checks: z.array(checkOutcome),
   screenChecks: z.array(screenCheck),
@@ -239,7 +262,7 @@ const summarySchema = z.object({
   replayed: countSchema.optional(),
   replayFailedAt: countSchema.optional(),
   savePointAt: countSchema.optional(),
-  /** No usable page: why the run stopped. */
+  /** No usable page: why the run stopped. Of a crawl: why it stopped before it had seen everything (`crawls.end_reason`). */
   ended: z.string().optional(),
   error: z.string().optional(),
   reason: z.string().optional(),
@@ -254,7 +277,15 @@ const summarySchema = z.object({
   refused: z.array(refusedAddress).max(MAX_REFUSED_LISTED).optional(),
 }).strict();
 
-const via = objectOf<CrawlVia>()({ role: z.string(), name: z.string().optional(), region: z.array(landmark).optional(), ordinal: z.number().int().optional() });
+/** Whether a `reach` job got to the environment. */
+const reachSchema = z.object({
+  ok: z.boolean(),
+  /** Why not, in words for a person. */
+  reason: z.string().min(1).max(500).optional(),
+  /** Where the browser ended up, which may be a sign-in page elsewhere. */
+  address: visitedAddress.optional(),
+}).strict().refine((r) => r.ok || r.reason !== undefined, { message: 'one that did not get there says why', path: ['reason'] });
+export type ReachResult = z.infer<typeof reachSchema>;
 
 const finishedSchema = z.object({
   ...keyed,
@@ -263,8 +294,10 @@ const finishedSchema = z.object({
   /** A cancelled job is `error` with `summary.cancelled`. A runner that stops answering never gets to say anything: Hoʻike ends its job as lost. */
   status: z.enum(['passed', 'failed', 'error']),
   summary: summarySchema,
-  /** A crawl's screens and the links between them. */
-  graph: z.object({ nodes: z.array(z.string()), edges: z.array(objectOf<CrawlEdge>()({ from: z.string(), to: z.string(), via })) }).strict().optional(),
+  /** The places a crawl did not go on from, and why. Absent when there was none. A crawl that ended with an error may have some too. */
+  skipped: z.array(objectOf<Skipped>()({ address: visitedAddress, reason: z.enum(SKIP_REASONS), link: z.string().max(MAX_SKIPPED_TEXT).optional() })).max(MAX_SKIPPED).optional(),
+  /** Only of a `reach` job. */
+  reach: reachSchema.optional(),
   usage: z.object({ browserSeconds: z.number().min(0), bytesCaptured: countSchema, bytesUploaded: countSchema, picturesTaken: countSchema, picturesKept: countSchema }).strict(),
 }).strict();
 

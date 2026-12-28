@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { JobEvent } from '../contract/index.js';
 import { FixtureDriver, type FixtureSpec } from '../core/driver.js';
+import { withOriginGuard } from '../screens/origin-guard.js';
 import { runCrawlJob, type CrawlJob, type CrawlJobDeps } from './crawl.js';
 
 // What a crawl on somebody else's computer needs beyond one in Hoʻike's own process: a cancel that arrives while it works, and a time limit that counts the browser's opening.
@@ -28,12 +29,17 @@ describe('a crawl job', () => {
     expect(await run()).toMatchObject({ finished: { status: 'passed', summary: { steps: 4 } }, steps: 4 });
   });
 
-  it('that is canceled tries no further link, and ends as canceled with no map', async () => {
+  it('that is canceled opens no further page, ends as canceled, and still tells of the page it had found', async () => {
     const abort = new AbortController();
-    const r = await run({ signal: abort.signal }, (n) => { if (n === 1) abort.abort(); });
+    // Page 0 is told of once its link was clicked: page 1 is found after that, and is waiting for its own click when the cancel comes.
+    const driver = new FixtureDriver(SPEC);
+    const open = driver.open.bind(driver);
+    const opened: string[] = [];
+    driver.open = async (url) => { opened.push(url); if (opened.length === 4) abort.abort(); return open(url); };
+    const r = await run({ signal: abort.signal, driver });
     expect(r.steps).toBe(2);
     expect(r.finished).toMatchObject({ status: 'error', summary: { cancelled: true, steps: 2 } });
-    expect(r.finished.graph).toBeUndefined();
+    expect(opened).toHaveLength(4);
   });
 
   it('that was canceled before it began opens no page', async () => {
@@ -43,9 +49,20 @@ describe('a crawl job', () => {
     expect([r.types, r.finished.summary.cancelled]).toEqual([['started', 'finished'], true]);
   });
 
+  it('that the app sends to an address off the environment fails with the host and the way out, and no more of the address', async () => {
+    const away = 'http://auth.localhost:8090/realms/a/auth?client_id=web&state=s3cr3t&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fback';
+    // The start page answers with a redirect: the browser opens it, and is then somewhere else.
+    const inner = new FixtureDriver({ start: 'home', states: [{ sig: 'home', url: away, elements: [] }], transitions: [] });
+    const open = vi.spyOn(inner, 'open').mockResolvedValue(undefined);
+    const { finished } = await run({ driver: withOriginGuard(inner, [SITE], SITE) });
+    expect(finished).toMatchObject({ status: 'error', summary: { error: 'start_failed' } });
+    expect(finished.summary.reason).toBe('It was sent to auth.localhost:8090, which isn’t part of this environment. Add it under Sign-in and other addresses to let Hoʻike follow it.');
+    expect(open.mock.calls).toEqual([[`${SITE}/`]]);
+  });
+
   it('that runs out of time keeps what it found, and the time began when the job did', async () => {
     const r = await run({ beganAt: Date.now() - 901_000 });
-    expect(r.finished).toMatchObject({ status: 'passed', summary: { steps: 1 } });
-    expect(r.finished.graph?.nodes).toHaveLength(1);
+    expect(r.finished).toMatchObject({ status: 'passed', summary: { steps: 1, ended: 'time_limit' } });
+    expect(r.steps).toBe(1);
   });
 });

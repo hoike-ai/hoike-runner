@@ -77,7 +77,7 @@ export type ClaimRequest = z.infer<typeof claimRequestSchema>;
 export const MAX_SECRET_LENGTH = 1000;
 const leasedSecretsSchema = z.record(z.string().refine((n) => SECRET_REF.test(secretRef(n)), { message: 'not a secret name' }), z.string().min(MIN_SECRET_LENGTH).max(MAX_SECRET_LENGTH));
 
-/** Every answer may carry `update`, and only to a runner that sent its `source`: an older runner reads answers strictly and would refuse one with a field it doesn't know. */
+/** Every answer may carry `update`, and only to a runner that sent its `source`: one without is no release, so there is none to tell it of. */
 const update = runnerUpdateSchema.optional();
 export const claimResponseSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('none'), update }).strict(),
@@ -144,6 +144,8 @@ export const signInNamesRequestSchema = z.object({ contract }).strict();
 export const signInNeedSchema = z.object({
   product: z.string().min(1).max(200), role: z.string().min(1).max(100), roleName: z.string().max(200),
   names: z.array(z.string().refine((n) => SECRET_REF.test(secretRef(n)), 'a secret name')).max(50),
+  /** The environment the values are for: its test account may have others than the next one's. Absent: any environment. */
+  environment: z.object({ id: idSchema, name: z.string().min(1).max(200) }).strict().optional(),
 }).strict();
 export const signInNamesResponseSchema = z.object({ roles: z.array(signInNeedSchema).max(500) }).strict();
 export type SignInNeed = z.infer<typeof signInNeedSchema>;

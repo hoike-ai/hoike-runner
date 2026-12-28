@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { deviceSchema, dialogAnswerSchema, guardSettingsSchema, journeyStepSchema, secretNamesOf, storySchema } from '../control/step-schema.js';
 import type { DeviceSpec, DialogAnswer, GuardSettings, JourneyStep, Story } from '../control/types.js';
+import { MAP_LIMITS, PatternError, parsePattern, patternText } from '../map/pattern.js';
 import { compareSettingsSchema } from './compare.js';
 import { hostSchema, httpUrlSchema, idSchema, originOf, originSchema, refuseWith, type SchemaOf } from './parts.js';
 import { jobWriteModeSchema, requestRulesSchema } from './safety.js';
@@ -11,7 +12,7 @@ import { CONTRACT_VERSION } from './version.js';
 // The job: everything a runner needs for one piece of work, so that it never asks Hoʻike a question while it works. It holds no secret
 // value, no storage key and no address of Hoʻike's own.
 
-export const JOB_KINDS = ['journey', 'sweep', 'crawl', 'sign_in_check', 'session'] as const;
+export const JOB_KINDS = ['journey', 'sweep', 'crawl', 'sign_in_check', 'session', 'reach'] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
 const roleSchema = z.string().min(1).max(100);
@@ -44,8 +45,8 @@ const isPrivateWay = (origin: string): boolean => { const u = new URL(origin); r
 
 const targetSchema = z.object({
   product: z.object({ id: idSchema }).strict(),
-  /** Its real name, for the words of a result. The kind decides nothing, and Hoʻike always sends `tested`: environments have no kind any more, but runners of this contract require one. */
-  environment: z.object({ id: idSchema, name: z.string().min(1).max(200), kind: z.enum(['tested', 'production', 'other']) }).strict(),
+  /** Its real name, for the words of a result. */
+  environment: z.object({ id: idSchema, name: z.string().min(1).max(200) }).strict(),
   /** Where the browser starts, and what a path such as `/pricing` is relative to. */
   baseUrl: httpUrlSchema,
   /** Every app of the environment, by its key. */
@@ -63,19 +64,48 @@ const targetSchema = z.object({
 }).strict();
 export type JobTarget = z.infer<typeof targetSchema>;
 
-/** The checks of one screen, for a route and role. The standard checks (the page has an address, it shows no error) always run and are not listed. */
+/** An entry of the map: the pattern of the addresses that show one screen (`map/pattern.ts`). One the matcher does not read is refused with the reason. */
+const mapEntrySchema = z.object({
+  screenId: idSchema,
+  app: z.string().min(1).max(MAP_LIMITS.app),
+  // The other limits are `parsePattern`'s.
+  path: z.string().min(1),
+  hash: z.string().min(1).optional(),
+  query: z.record(z.string().nullable()).optional(),
+}).strict().superRefine((e, ctx) => {
+  try {
+    parsePattern(e);
+  } catch (err) {
+    if (!(err instanceof PatternError)) throw err;
+    refuseWith(ctx, 'invalid', `the pattern ${patternText(e).slice(0, 200)} is not accepted: ${err.message}`);
+  }
+});
+
+/**
+ * The product's map as it was when the job was made, so that a runner knows which screen a page is (`place`). What Hoʻike places is the record. That no two entries tie is
+ * Hoʻike's to check, once, when the revision is written (`checkMap`).
+ */
+const mapSchema = z.object({ revisionId: idSchema, entries: z.array(mapEntrySchema).max(MAP_LIMITS.entries) }).strict();
+
+/** The checks of one screen. The standard checks (the page has an address, it shows no error) always run and are not listed. */
 const screenChecksSchema = z.object({
-  /** A route pattern such as `/books/:id`. */
-  route: z.string().min(1).max(500),
-  role: roleSchema,
+  /** The screen the job's map places the page on, or that the step names. */
+  screenId: idSchema,
   /** The screen's name, for the words of a result. */
   name: z.string().max(300).optional(),
   navHasNames: z.array(z.string()).max(200).optional(),
   formHasControls: z.array(z.string()).max(200).optional(),
-  /** Always empty. A runner that speaks contract 10 refuses a job without the field, so it can go only with a new contract version. */
-  tests: z.array(z.never()).max(0),
 }).strict();
 export type ScreenChecks = z.infer<typeof screenChecksSchema>;
+
+/** The screen a step should land on. A step that is not listed may land anywhere. */
+const expectedScreenSchema = z.object({
+  /** 0-based, in the job's steps. */
+  step: z.number().int().min(0),
+  screenId: idSchema,
+  /** No address shows it: the step's own checks say whether it is there, and the map is not asked. */
+  adHoc: z.literal(true).optional(),
+}).strict();
 
 const journeyWorkSchema = z.object({
   journeyId: idSchema,
@@ -89,9 +119,11 @@ const journeyWorkSchema = z.object({
   dialogPolicy: (dialogAnswerSchema as unknown as SchemaOf<DialogAnswer>).optional(),
   /** Which steps to record, 0-based. Earlier ones are replayed without a record. `only` is one step; otherwise `from` and `to`, each optional. */
   window: z.union([z.object({ only: z.number().int().min(0) }).strict(), z.object({ from: z.number().int().min(0).optional(), to: z.number().int().min(0).optional() }).strict()]),
-  /** What the `{{gen.*}}` tokens of the steps stand for. Never a secret. `fixture` is always empty: a runner in the field refuses a job without it. */
-  templates: z.object({ fixture: z.record(z.string()), tag: z.string().min(1).max(40) }).strict(),
+  /** What the `{{gen.*}}` tokens of the steps stand for. Never a secret. */
+  templates: z.object({ tag: z.string().min(1).max(40) }).strict(),
   checks: z.array(screenChecksSchema).max(2000),
+  /** Which screens its steps should land on, at most one each. A runner stops at a step that landed on another, before the next one can change anything there. */
+  expects: z.array(expectedScreenSchema).max(2000).optional(),
   pictures: z.array(lastPictureSchema).max(2000),
   /** M2: how the runner keeps pictures (the product's mode). Absent: every picture is kept, as before M2. `pictures` is what it compares with. */
   pictureMode: z.enum(['off', 'shadow', 'on']).optional(),
@@ -122,6 +154,8 @@ const common = {
   /** Who holds the job now. A result that names an older lease is refused. */
   leaseId: idSchema,
   target: targetSchema,
+  /** Absent: the product has no map yet. */
+  map: mapSchema.optional(),
   signIn: signInSchema,
   /**
    * The names of the only secrets this job may type, never a value: the ones its sign-in and its steps name. A step that names any other is told the secret does not exist,
@@ -159,6 +193,8 @@ export const jobSchema = z.discriminatedUnion('kind', [
     ...common, kind: z.literal('session'), capture: z.enum(['light', 'full', 'review']),
     work: z.object({ role: roleSchema, guards: (guardSettingsSchema as unknown as SchemaOf<GuardSettings>).optional(), dialogPolicy: (dialogAnswerSchema as unknown as SchemaOf<DialogAnswer>).optional(), idleSeconds: z.number().int().min(1).max(24 * 3600) }).strict(),
   }).strict(),
+  /** Opens `target.baseUrl` as a visitor and says whether it got there (`finished.reach`). */
+  z.object({ ...common, kind: z.literal('reach'), capture: z.literal('light'), work: z.object({ role: roleSchema }).strict() }).strict(),
 ]).superRefine((job, ctx) => {
   const { target, safety, signIn } = job;
   const bad = (message: string, path: Array<string | number>): void => refuseWith(ctx, 'invalid', message, path);
@@ -183,14 +219,15 @@ export const jobSchema = z.discriminatedUnion('kind', [
 
   if (job.work.role !== signIn.role) bad(`the work is for the role ${job.work.role}, and the job signs in as ${signIn.role}`, ['signIn', 'role']);
   if (job.kind === 'sign_in_check' && signIn.how !== 'recipe') bad('a sign-in check needs a sign-in recipe', ['signIn']);
+  if (job.kind === 'reach' && signIn.how !== 'visitor') bad('a reach check signs in as nobody', ['signIn']);
   if (job.kind === 'crawl') job.work.startUrls.forEach((u, i) => inside(u, ['work', 'startUrls', i]));
   if (job.kind !== 'journey' && safety.writes === 'open') refuseWith(ctx, 'writes_not_allowed', `only a journey may change data on the site, and this job is a ${job.kind.replace(/_/g, ' ')}`, ['safety', 'writes']);
-  else if ((job.kind === 'crawl' || job.kind === 'sweep') && safety.writes !== 'none') refuseWith(ctx, 'writes_not_allowed', `a ${job.kind} only looks: its write mode is none`, ['safety', 'writes']);
+  else if ((job.kind === 'crawl' || job.kind === 'sweep' || job.kind === 'reach') && safety.writes !== 'none') refuseWith(ctx, 'writes_not_allowed', `a ${job.kind} only looks: its write mode is none`, ['safety', 'writes']);
   else if (job.capture === 'compare' && safety.writes !== 'none') refuseWith(ctx, 'writes_not_allowed', 'a compare capture only looks: its write mode is none', ['safety', 'writes']);
   if (job.compare !== undefined && job.capture !== 'compare') bad('only a compare capture has compare settings', ['compare']);
 
   if (job.kind === 'journey' || job.kind === 'sweep') {
-    const { steps, window, pictures } = job.work;
+    const { steps, window, pictures, expects = [] } = job.work;
     const within = (n: number | undefined, path: Array<string | number>): void => {
       if (n !== undefined && n >= steps.length) bad(`step ${String(n)} is outside the journey's ${String(steps.length)} steps`, path);
     };
@@ -202,6 +239,12 @@ export const jobSchema = z.discriminatedUnion('kind', [
     }
     pictures.forEach((p, i) => within(p.step, ['work', 'pictures', i, 'step']));
     if (new Set(pictures.map((p) => p.step)).size !== pictures.length) bad('a step has two last pictures', ['work', 'pictures']);
+    expects.forEach((e, i) => within(e.step, ['work', 'expects', i, 'step']));
+    if (new Set(expects.map((e) => e.step)).size !== expects.length) bad('a step expects two screens', ['work', 'expects']);
+    // Without the map every page would do, and with one that lacks the screen none would.
+    const mapped = job.map && new Set(job.map.entries.map((e) => e.screenId));
+    if (mapped === undefined && expects.some((e) => e.adHoc !== true)) bad('a step expects a screen by its address, and the job has no map', ['work', 'expects']);
+    expects.forEach((e, i) => { if (mapped !== undefined && e.adHoc !== true && !mapped.has(e.screenId)) bad(`a step expects the screen ${e.screenId}, which is not in the job's map`, ['work', 'expects', i, 'screenId']); });
   }
   // Whatever the job itself types must be listed: a list that leaves one out would fail the job later, at the keystroke.
   const listed = job.secrets ?? [];

@@ -4,6 +4,7 @@ import type { BrowserDriver } from '../core/driver.js';
 import type { JourneyStep, SavePoint } from '../control/types.js';
 import type { StepContext } from './types.js';
 import { isAllowedUrl } from '../net/origin.js';
+import { withoutQuery } from '../net/refused-address.js';
 import { routeMatches } from './conditions.js';
 import { resolveText } from './templates.js';
 
@@ -40,7 +41,7 @@ export async function openSavePoint(driver: BrowserDriver, sp: SavePoint, opts: 
   } catch (err) {
     return unreachable(`the save point address cannot be built: ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (opts.allowedOrigins !== undefined && !isAllowedUrl(target, opts.allowedOrigins)) return unreachable(`the save point address ${target} is outside this environment`);
+  if (opts.allowedOrigins !== undefined && !isAllowedUrl(target, opts.allowedOrigins)) return unreachable(`the save point address ${withoutQuery(target)} is outside this environment`);
   try {
     await driver.open(target);
     const snap = await driver.snapshot();

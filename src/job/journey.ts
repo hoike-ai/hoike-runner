@@ -7,14 +7,14 @@ import { CONTRACT_VERSION } from '../contract/version.js';
 import type { CaptureLevel, JourneyStep, WriteMode } from '../control/types.js';
 import type { A11ySnapshot, BrowserDriver, ScreenshotImage } from '../core/driver.js';
 import type { WritePolicy } from '../core/write-policy.js';
+import { entriesAt, place, wordsOf, type ProductMap } from '../map/index.js';
 import { InvariantRegistry, hasUrlInvariant } from '../core/invariants.js';
 import { registerStructuralInvariants } from '../core/structural-invariants.js';
 import type { Diff } from '../core/types.js';
 import { parseTarget } from '../medium/browser/target-ref.js';
-import { hideTypedText, redactText, scrubUrl, type StepObservation } from '../replay/scrub.js';
+import { hideTypedText, redactText, scrubAddress, scrubUrl, type MapWords, type StepObservation } from '../replay/scrub.js';
 import type { ReplayLogEntry } from '../replay/types.js';
 import { checkScreen, type ScreenCheckConfig } from '../screens/checker.js';
-import { screenIdFor } from '../screens/screen-id.js';
 import { describeAction } from '../screens/step-resolver.js';
 import { describeConditionClause } from '../steps/describe-condition.js';
 import { createStepEngine, evaluateStory } from '../steps/engine.js';
@@ -44,15 +44,18 @@ export interface JourneyJob {
   /** `compare` acts and waits, says where it landed and measures the page after every recorded step. It judges nothing. */
   capture: CaptureLevel;
   target: {
-    /** Absent: no screens library, so a step cannot say which screen it landed on. */
     product?: { id: string } | undefined;
     environment?: { id: string } | undefined;
     baseUrl?: string | undefined;
+    /** The address of each app, which says whose entries of the map an address is held against. */
+    baseUrls?: Readonly<Record<string, string>> | undefined;
     /** Absent: navigation is not held to any origin (the fixture product). */
     allowedOrigins?: readonly string[] | undefined;
   };
   safety: { writes: ContractWriteMode; rules?: RequestRules | undefined };
-  work: Pick<JourneyWork, 'journeyId' | 'role' | 'steps' | 'story' | 'guards' | 'dialogPolicy' | 'window' | 'templates' | 'checks'> & Partial<Pick<JourneyWork, 'pictures' | 'pictureMode'>>;
+  /** Says which screen an address is. Absent: the product has none, and no step expects a screen by its address. */
+  map?: ProductMap | undefined;
+  work: Pick<JourneyWork, 'journeyId' | 'role' | 'steps' | 'story' | 'guards' | 'dialogPolicy' | 'window' | 'templates' | 'checks'> & Partial<Pick<JourneyWork, 'pictures' | 'pictureMode' | 'expects'>>;
 }
 
 export type { PictureSink } from '../picture/keeper.js';
@@ -64,6 +67,8 @@ export interface ReviewedStep {
   outcome: StepOutcome;
   /** The page the step landed on, as its event will say it. */
   page: NonNullable<StepEvent['after']>;
+  /** The screen the job's map says that is, or the one with no address whose checks passed. */
+  screenId?: string | undefined;
   /** The story's conditions hold after this step. */
   storyDone: boolean;
 }
@@ -154,6 +159,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
   const at = { ...(target.baseUrl !== undefined ? { baseUrl: target.baseUrl } : {}), ...(allowedOrigins !== undefined ? { allowedOrigins } : {}) };
   const invariants = deps.screenChecks === true && full && judged ? standardInvariants() : undefined;
 
+  const screens = screensOf(job, judged);
   const { window } = work;
   const only = 'only' in window ? window.only : undefined;
   const { from, to } = 'only' in window ? { from: undefined, to: undefined } : window;
@@ -224,7 +230,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     const step = steps[i]!;
     const asRun = judged ? step : unjudged(step);
     if (i < recordFrom) {
-      const failure = await replayStep(engine, asRun, ctxFor(step), (o) => listWrites(i, o));
+      const failure = await replayStep(engine, asRun, ctxFor(step), (o) => listWrites(i, o), (o) => screens.landing(i, o).wrong?.message);
       if (failure !== undefined) return finish('error', { steps: total, ...range, replayFailedAt: i, reason: failure });
       continue;
     }
@@ -276,6 +282,9 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
       continue;
     }
 
+    const { address, screenId, wrong } = screens.landing(i, outcome);
+    const visits: StepEvent['visits'] = [{ at: judgedAt, address, sig: post.sig, elements: after.elements, links: [] }];
+
     const captureAt = Date.now();
     let picture: StepPicture | undefined;
     // With a keeper the picture is taken now and decided once the step's verdict is known.
@@ -290,7 +299,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
         else taken = got;
       } else picture = await pictureOf(deps.pictures, driver, post, i, full || found, usage);
     }
-    if (job.capture === 'review') await deps.review?.({ index: i, step, outcome, page: after, storyDone: progressOf(outcome)?.done ?? false });
+    if (job.capture === 'review') await deps.review?.({ index: i, step, outcome, page: after, screenId, storyDone: progressOf(outcome)?.done ?? false });
     // The measurement scrolls the page, so it comes after the picture and before the screen's checks.
     // Where a compare capture's path broke there is no page to lay beside the other build's.
     const measured = job.capture === 'review' || (!judged && outcome.status !== 'fail');
@@ -302,20 +311,8 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
       : undefined;
     const captureMs = deps.pictures || (job.capture === 'review' && (deps.review || measurement)) ? Date.now() - captureAt : undefined;
 
-    const diffs: Diff[] = [...outcome.diffs];
-    if (judged && step.expectedSig !== undefined && step.expectedSig !== post.sig) {
-      diffs.push({ kind: 'ui-mismatch', expected: step.expectedSig, actual: post.sig, message: `expected sig '${step.expectedSig}', observed '${post.sig}'` });
-    }
-    // The id is a pure function of the address, so no library is asked.
-    const landedOn = target.product !== undefined ? screenIdFor(target.product.id, after.route, work.role) : undefined;
-    if (judged && step.expectedScreenId !== undefined && step.expectedScreenId !== landedOn) {
-      diffs.push({
-        kind: 'ui-mismatch', expected: step.expectedScreenId, actual: landedOn ?? 'unknown screen',
-        message: `expected screen '${step.expectedScreenId}', landed on '${landedOn ?? 'an unknown screen'}'`,
-      });
-    }
-
-    const screenChecks = invariants !== undefined ? checkScreen(invariants, post, checksOn(work, after.route)) : [];
+    const diffs: Diff[] = [...outcome.diffs, ...(wrong !== undefined ? [wrong] : [])];
+    const screenChecks = invariants !== undefined ? checkScreen(invariants, post, screens.checksOn(screenId)) : [];
     const screenChecked = screenChecks.length > 0 ? Date.now() : undefined;
 
     // The step's own checks and the guards that failed or warned, then the story at the journey's last step.
@@ -345,7 +342,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     const actionError = actionErrorOf(outcome);
     const { actMs, waitMs, readyMs } = outcome.timing;
     await emit({
-      ...common, status: ok ? 'pass' : 'fail', diffs, checks, screenChecks,
+      ...common, status: ok ? 'pass' : 'fail', visits, diffs, checks, screenChecks,
       ...(outcome.target !== undefined ? { target: outcome.target } : {}),
       ...(selector !== undefined ? { selector } : {}),
       ...(actionError !== undefined ? { actionError } : {}),
@@ -360,6 +357,8 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
       brokenAt = { step: i, reason: redactText(outcome.reason ?? 'the step failed', 500) };
       break;
     }
+    // The next step was written for the screen this one should have reached. On another it could act on the wrong thing.
+    if (wrong !== undefined || screens.isMissing(i, ok)) break;
   }
 
   if (!judged) {
@@ -396,15 +395,50 @@ export const pageOf = (s: A11ySnapshot): NonNullable<StepEvent['after']> => ({
   elements: s.elements.map((e) => ({ role: e.role, ...(e.name !== undefined ? { name: e.name } : {}), ...(e.region !== undefined ? { region: e.region } : {}) })),
 });
 
+/** The page a session's browser is on, as a visit. `words`: the map's own (`wordsOf`), which are no secrets. */
+export const visitTo = (s: A11ySnapshot, at: number, words?: MapWords): NonNullable<StepEvent['visits']>[number] =>
+  ({ at, address: scrubAddress(s.url, words), sig: s.sig, elements: pageOf(s).elements, links: [] });
+
 /** What the browser saw, without what the engine only reads for itself. */
 export const reported = (o: StepObservation): NonNullable<StepEvent['observation']> => ({
   console: o.console, network: o.network, ...(o.info ? { info: o.info } : {}), ...(o.client ? { client: o.client } : {}), ...(o.startedMs !== undefined ? { startedMs: o.startedMs } : {}),
 });
 
-/** What the job says to check on the screen a step landed on. A screen the job does not name has nothing set up. */
-function checksOn(work: JourneyJob['work'], route: string): ScreenCheckConfig {
-  const set = work.checks.find((c) => c.route === route && c.role === work.role);
-  return { ...(set?.navHasNames ? { navHasNames: { names: set.navHasNames } } : {}), ...(set?.formHasControls ? { formHasControls: { roles: set.formHasControls } } : {}) };
+/** Where a step ended: the page's address as a visit says it, the screen that is, and the difference when the step expects another. */
+interface Landing { address: string; screenId?: string | undefined; wrong?: Diff | undefined }
+
+/** What the job says of screens. `judged`: false for a run that only looks, which expects none. */
+function screensOf(job: JourneyJob, judged: boolean) {
+  const { map, target, work } = job;
+  const words = map !== undefined ? wordsOf(map.entries) : undefined;
+  const expects = new Map((judged ? work.expects ?? [] : []).map((e) => [e.step, e]));
+  const set = new Map(work.checks.map((c) => [c.screenId, c]));
+  const nameOf = (id: string): string => { const name = set.get(id)?.name; return name !== undefined ? `“${name}”` : id; };
+  return {
+    landing(step: number, { status, after }: StepOutcome): Landing {
+      const address = scrubAddress(after.snapshot.url, words);
+      const expected = expects.get(step);
+      if (expected?.adHoc === true && status === 'pass') return { address, screenId: expected.screenId };
+      const at = map !== undefined ? place(entriesAt(map.entries, target.baseUrls ?? {}, address), address) : undefined;
+      const screenId = at?.placed === true ? at.screenId : undefined;
+      if (expected === undefined || expected.adHoc === true || expected.screenId === screenId || status === 'skipped') return { address, screenId };
+      const landed = screenId !== undefined ? nameOf(screenId) : `${address}, which is on no screen of the map`;
+      return {
+        address, screenId,
+        wrong: {
+          kind: 'ui-mismatch', expected: set.get(expected.screenId)?.name ?? expected.screenId, actual: screenId !== undefined ? set.get(screenId)?.name ?? screenId : address,
+          message: `expected the screen ${nameOf(expected.screenId)}, landed on ${landed}`,
+        },
+      };
+    },
+    /** Does the step expect a screen with no address, and did its own checks not show it? */
+    isMissing: (step: number, ok: boolean): boolean => !ok && expects.get(step)?.adHoc === true,
+    /** A screen the job does not name has nothing set up. */
+    checksOn(screenId: string | undefined): ScreenCheckConfig {
+      const c = screenId !== undefined ? set.get(screenId) : undefined;
+      return { ...(c?.navHasNames ? { navHasNames: { names: c.navHasNames } } : {}), ...(c?.formHasControls ? { formHasControls: { roles: c.formHasControls } } : {}) };
+    },
+  };
 }
 
 export async function pictureOf(sink: PictureSink, driver: BrowserDriver, snapshot: A11ySnapshot, step: number, boxes: boolean, usage: FinishedEvent['usage']): Promise<StepPicture> {
@@ -470,11 +504,11 @@ function actionErrorOf(outcome: StepOutcome): string | undefined {
  * Replays one earlier step: the same engine, guards and rules as a recorded step, with nothing said of it. Returns why it failed, or undefined when the browser is now where
  * the step leaves it. A replay that cannot reach the state means no verdict on the recorded steps is trustworthy, so the caller ends the run in error instead.
  */
-async function replayStep(engine: StepEngine, step: JourneyStep, ctx: StepContext, listWrites: (o: StepOutcome) => Promise<void>): Promise<string | undefined> {
+async function replayStep(engine: StepEngine, step: JourneyStep, ctx: StepContext, listWrites: (o: StepOutcome) => Promise<void>, landedWrong: (o: StepOutcome) => string | undefined): Promise<string | undefined> {
   try {
     const outcome = await engine.execute(step, ctx);
     await listWrites(outcome);
-    if (outcome.status !== 'fail') return undefined;
+    if (outcome.status !== 'fail') return landedWrong(outcome);
     // A dispatch error reads as the error itself, as it always has.
     return (outcome.reason ?? 'the step failed').replace(/^step could not be performed: /, '');
   } catch (err) {

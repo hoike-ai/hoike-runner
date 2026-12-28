@@ -12,7 +12,7 @@ type Raw = Record<string, any>; // a job as it arrives: not yet checked
 export function sessionJob(origin: string, change: (j: Raw) => void = () => undefined): Raw {
   const j: Raw = {
     contract: CONTRACT_VERSION, jobId: 'ses_1', leaseId: 'lease_1', kind: 'session', capture: 'light', maxSeconds: 600,
-    target: { product: { id: 'books' }, environment: { id: 'books-staging', name: 'staging', kind: 'tested' }, baseUrl: `${origin}/`, baseUrls: { web: `${origin}/` }, allowedOrigins: [origin], refusedHosts: ['www.books-live.test'] },
+    target: { product: { id: 'books' }, environment: { id: 'books-staging', name: 'staging' }, baseUrl: `${origin}/`, baseUrls: { web: `${origin}/` }, allowedOrigins: [origin], refusedHosts: ['www.books-live.test'] },
     signIn: { how: 'visitor', role: 'anonymous' },
     safety: { writes: 'none', rules: readOnlyRules([origin]) },
     browser: { device: 'Desktop' },
@@ -25,7 +25,7 @@ export function sessionJob(origin: string, change: (j: Raw) => void = () => unde
 let n = 0;
 /** Sends a command as it would arrive, and checks the answer as Hoʻike would: over the wire, against the contract. */
 export async function send(service: SessionService, kind: string, body: Raw = {}): Promise<SessionAnswer> {
-  const templates = kind === 'execute' ? { templates: { fixture: {}, tag: 'hk000001' } } : {};
+  const templates = kind === 'execute' ? { templates: { tag: 'hk000001' } } : {};
   const answer = await service.handle({ contract: CONTRACT_VERSION, jobId: 'ses_1', leaseId: 'lease_1', commandId: `c_${String(++n)}`, kind, ...templates, ...body });
   const read = acceptSessionAnswer(JSON.parse(JSON.stringify(answer)));
   expect(read.ok ? '' : read.message).toBe('');

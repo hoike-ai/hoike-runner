@@ -1,4 +1,4 @@
-import { RUNNER_LIMITS, type ClaimResponse, type FinishedEvent, type Job, type JobEvent, type RunnerInfo, type RunnerUpdate, type SessionAnswer, type SessionResponse } from '../contract/index.js';
+import { JOB_KINDS, RUNNER_LIMITS, type ClaimResponse, type FinishedEvent, type Job, type JobEvent, type RunnerInfo, type RunnerUpdate, type SessionAnswer, type SessionResponse } from '../contract/index.js';
 import type { UpdateOutcome } from '../update/update.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import type { PictureSink } from '../picture/keeper.js';
@@ -28,16 +28,13 @@ export interface JobRun {
 /** Runs one job and ends with a `finished` event through `emit`. If it throws or returns without one, `serve` sends an error result. */
 export type JobExecutor = (job: Job, run: JobRun) => Promise<void>;
 
-/** What a customer's own runner does, however it is started. Hoʻike's own is given no crawl: those run in Hoʻike's process. */
-export const CUSTOMER_KINDS = ['journey', 'sweep', 'crawl', 'sign_in_check', 'session'] as const;
-
 export interface ServeOptions {
   client: Pick<RunnerClient, 'claim' | 'heartbeat' | 'events'> & Partial<Pick<RunnerClient, 'session' | 'sendPicture' | 'release'>>;
   config: Pick<ServeConfig, 'concurrency'>;
   version: string;
   platform?: string;
-  /** The kinds the executor does. */
-  kinds: ReadonlyArray<'journey' | 'sweep' | 'crawl' | 'sign_in_check' | 'session'>;
+  /** The kinds to ask for. Default: every kind, which a customer's runner and Hoʻike's own both do. A seam for tests. */
+  kinds?: ReadonlyArray<Job['kind']>;
   execute: JobExecutor;
   signal: AbortSignal;
   log?: (line: string) => void;
@@ -353,7 +350,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
     try {
       const auto = updates?.auto();
       const waitMs = opts.claimWaitMs ?? (pool.loops > pool.size ? SHARED_CLAIM_WAIT_MS : RUNNER_LIMITS.claimWaitMs);
-      const answer = await opts.client.claim({ runner: runnerInfo(auto), kinds: [...opts.kinds], free: Math.min(pool.free + 1, 100), waitMs }, looping);
+      const answer = await opts.client.claim({ runner: runnerInfo(auto), kinds: [...(opts.kinds ?? JOB_KINDS)], free: Math.min(pool.free + 1, 100), waitMs }, looping);
       backoff = 1_000;
       problem = undefined;
       offer = answer.update;

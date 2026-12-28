@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import type { BlockedWrite } from '../core/driver.js';
 import type { NativeDialogRecord } from '../control/types.js';
+import { scrubbedFit } from '../map/segment.js';
 import type { InitScriptEvent } from '../medium/browser/init-script-part.js';
 import type { ReplayConsole, ReplayRequest } from './types.js';
 
@@ -57,7 +59,9 @@ export function withSecretPathSegments<T>(segments: readonly string[] | undefine
   return secretAfter.run(new Set((segments ?? []).map((s) => s.toLowerCase())), work);
 }
 
-/** Does this text hold a token-shaped run (a JWT, a 24-character unbroken run), whatever stands next to it? */
+const hidesNext = (segment: string): boolean => secretAfter.getStore()?.has(segment.toLowerCase()) === true;
+
+/** Does this text hold a token-shaped run (a JWT,a 24-character unbroken run), whatever stands next to it? */
 const hasSecretRun = (text: string): boolean => (text.match(TOKEN_RUN) ?? []).some(looksSecret);
 
 /**
@@ -66,7 +70,7 @@ const hasSecretRun = (text: string): boolean => (text.match(TOKEN_RUN) ?? []).so
  * (/invite/<uuid>, /reset-password/<uuid>): there it is the token itself. A segment after one the environment names is a secret, whatever its shape.
  */
 function scrubSegment(seg: string, previous: string | undefined): string {
-  if (previous !== undefined && seg !== '' && secretAfter.getStore()?.has(previous.toLowerCase()) === true)return seg.replace(/^[A-Za-z0-9_\-.~+=%]+/, ELLIPSIS);
+  if (previous !== undefined && seg !== '' && hidesNext(previous)) return seg.replace(/^[A-Za-z0-9_\-.~+=%]+/, ELLIPSIS);
   let out = seg;
   if (previous !== undefined && CREDENTIAL_FLOW.test(previous)) out = out.replace(UUID_ANYWHERE, ELLIPSIS);
   out = out.replace(TOKEN_RUN, (run) => (looksSecret(run) ? ELLIPSIS : run));
@@ -98,6 +102,144 @@ export function scrubUrl(raw: string, maxLength = 500): string {
     out = redactSecrets(raw.split('#')[0] ?? '', false);
   }
   return out.length > maxLength ? `${out.slice(0, maxLength - 1)}${ELLIPSIS}` : out;
+}
+
+/**
+ * Fixed words of the product's map (`wordsOf`): path segments, the text around a parameter, and the values of a query's keys. Somebody wrote them there as the names of pages, so
+ * they are kept as they are.
+ */
+export interface MapWords {
+  segments: ReadonlySet<string>;
+  /** The same segments, by the one before each: '' at the start of a path, null where it is a parameter. */
+  after: ReadonlyMap<string | null, ReadonlySet<string>>;
+  around: ReadonlyArray<{ start: string; end: string }>;
+  values: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+/** One way to write a path: `%c3` and `%C3` are one character, and so are `%7E` and `~`. A character that means something to an address stays as it is: `%2F` is no slash. */
+export const oneSpelling = (path: string): string => path.replace(/%[0-9a-f]{2}/gi, (m) => {
+  const c = String.fromCharCode(parseInt(m.slice(1), 16));
+  return /[A-Za-z0-9\-._~]/.test(c) ? c : m.toUpperCase();
+});
+
+// ---- What was hidden, and what is known of it ----
+//
+// The map's words are kept, so a text that was hidden is none of them. But the map changes, and a visit is placed again with the next one, so the address says which words those were:
+// `…!` and a digest of each word the map had for that place. A word it had not yet may be what was hidden. `…*`: the place alone hid it (`withSecretPathSegments`), so it may have
+// been any text. In a path, a plain `…` was something that looks secret; a value of a query may be hidden for its key or its length, so there it was anything.
+
+const MOST_KNOWN = 100;
+const MARKS = '\\*?(?:!(?:[0-9a-f]{8}){1,100})?';
+const HIDDEN_TEXT = new RegExp(`^(.*${ELLIPSIS}[^${ELLIPSIS}]*?)(${MARKS})$`, 's');
+const MARKED = new RegExp(`(${ELLIPSIS}[^${ELLIPSIS}/?#&]*?)${MARKS}(?=[/?#&]|$)`, 'g');
+const digestOf = (word: string): string => createHash('sha256').update(word).digest('hex').slice(0, 8);
+
+/** A segment or a value something was hidden in: its text without the marks, and the marks. */
+export interface Hidden { text: string; marks: string }
+export function hiddenIn(s: string): Hidden | undefined {
+  const m = s.includes(ELLIPSIS) ? HIDDEN_TEXT.exec(s) : null;
+  return m === null ? undefined : { text: m[1]!, marks: m[2]! };
+}
+/** A value of a query that was hidden. It is hidden whole or not at all. */
+export const hiddenValue = (v: string): Hidden | undefined => { const h = hiddenIn(v); return h?.text === ELLIPSIS ? h : undefined; };
+
+const isKnown = (h: Hidden, word: string): boolean => {
+  const digests = h.marks.slice(h.marks.indexOf('!') + 1);
+  const d = h.marks.includes('!') ? digestOf(word) : '';
+  for (let i = 0; d !== '' && i < digests.length; i += 8) if (digests.startsWith(d, i)) return true;
+  return false;
+};
+/** The marks for a text that was hidden and is none of `words`. Too many to say: none is said, and it may be any of them. */
+const marksOf = (anything: boolean, words: ReadonlySet<string>): string =>
+  `${anything ? '*' : ''}${words.size > 0 && words.size <= MOST_KNOWN ? `!${[...words].map(digestOf).sort().join('')}` : ''}`;
+
+/** Whether scrubbing would hide this text at all, there: by its look or by its place. */
+const isHidden = (word: string, previous: string): boolean => scrubSegment(word, previous) !== word;
+
+/** Whether a segment that was hidden, after `previous`, may have been this word of a map. */
+export const segmentMayBe = (h: Hidden, word: string, previous: string): boolean =>
+  (h.marks.startsWith('*') || isHidden(word, previous)) && scrubbedFit(h.text.split(ELLIPSIS), { words: new Set([word]) }) !== 'no' && !isKnown(h, word);
+/** Whether a value that was hidden may have been this one. */
+export const valueMayBe = (h: Hidden, value: string): boolean => !isKnown(h, value);
+
+/** An address as a person reads it: `…` where something was hidden, and nothing more. */
+export const withoutMarks = (address: string): string => address.replace(MARKED, '$1');
+
+/** The longest address of a visit: the contract and the database take no longer one. */
+export const MAX_ADDRESS = 2000;
+
+/** How an address ends whose query or route had to be left out, or a part of its path. No screen is known to show it (`place`). */
+export const CUT_SHORT = '#…';
+
+/**
+ * One path segment, scrubbed, but for the map's words. Beside a parameter only the fixed text is known to be no secret. Together they looked like one, so what stands for the
+ * parameter goes too, unless it is a short number that would be kept alone.
+ */
+function scrubMapped(seg: string, previous: string | undefined, words: MapWords | undefined): string {
+  if (words?.segments.has(oneSpelling(seg)) === true) return seg;
+  // What was hidden before stays as it is, with what was known of it then.
+  const before = hiddenIn(seg);
+  const text = before?.text ?? seg;
+  let out = scrubSegment(text, previous);
+  const beside = out === text ? undefined : words?.around.find((w) => text.length > w.start.length + w.end.length && text.startsWith(w.start) && text.endsWith(w.end));
+  if (beside !== undefined) {
+    const middle = text.slice(beside.start.length, text.length - beside.end.length);
+    out = `${beside.start}${/^\d{1,12}$/.test(middle) ? scrubSegment(middle, previous) : ELLIPSIS}${beside.end}`;
+  }
+  if (before !== undefined) return `${out}${before.marks}`;
+  if (out === seg) return seg;
+  const anything = previous !== undefined && hidesNext(previous);
+  const hidden: Hidden = { text: out, marks: anything ? '*' : '' };
+  const place = [words?.after.get(oneSpelling(previous ?? '')), words?.after.get(null)].flatMap((w) => [...(w ?? [])]);
+  return `${out}${marksOf(anything, new Set(place.filter((w) => segmentMayBe(hidden, w, previous ?? ''))))}`;
+}
+
+/**
+ * The address of a visit, safe to store: scrubbed as `scrubUrl` does, but a fragment that is a route (`#/groups/7`, `#!/groups/7`) is kept, its path and query scrubbed the same
+ * way. Any other fragment is dropped. Scrubbing it twice changes nothing, so an address is placed the same whichever side scrubbed it. One that is too long loses values of its
+ * query, as if they had been scrubbed, and keeps every key and its route. If that isn't enough, it ends in `CUT_SHORT`.
+ */
+export function scrubAddress(raw: string, words?: MapWords): string {
+  let u: URL;
+  try { u = new URL(raw); } catch { return scrubUrl(raw, MAX_ADDRESS); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return scrubUrl(raw, MAX_ADDRESS);
+  const tidy = (s: string): string => s.replaceAll(encodeURIComponent(ELLIPSIS), ELLIPSIS);
+  const scrubbed = (from: URL) => {
+    const segs = tidy(from.pathname).split('/');
+    return {
+      path: segs.map((seg, i) => scrubMapped(seg, i > 0 ? segs[i - 1] : undefined, words)).join('/'),
+      query: [...from.searchParams.entries()].map(([k, v]) => {
+        const fixed = words?.values.get(k)?.has(v) === true;
+        const before = hiddenValue(v);
+        const hidden = before !== undefined ? v : `${ELLIPSIS}${marksOf(false, words?.values.get(k) ?? new Set())}`;
+        return { key: tidy(encode(k)), value: before !== undefined || (!fixed && v !== '' && secretValue(k, v)) ? hidden : tidy(encode(v)), hidden, fixed };
+      }),
+    };
+  };
+  const route = /^#!?(\/.*)$/s.exec(u.hash)?.[1];
+  const page = scrubbed(u);
+  const after = route !== undefined ? scrubbed(new URL(`http://route.invalid${route}`)) : undefined;
+  const written = ({ path, query }: ReturnType<typeof scrubbed>): string => `${path}${query.length > 0 ? `?${query.map((q) => (q.value === '' ? q.key : `${q.key}=${q.value}`)).join('&')}` : ''}`;
+  const whole = (): string => `${u.origin}${written(page)}${after !== undefined ? `#${written(after)}` : ''}`;
+  const out = whole();
+  if (out.length <= MAX_ADDRESS) return u.hash === encodeURI(CUT_SHORT) ? cutShort(u.origin, page.path) : out;
+
+  let over = out.length - MAX_ADDRESS;
+  // First the values, and what is known of them only when that isn't enough.
+  for (const to of [(q: { hidden: string }) => q.hidden, () => ELLIPSIS]) {
+    for (const q of [...page.query, ...(after?.query ?? [])].filter((x) => !x.fixed && x.value.length > to(x).length).sort((a, b) => b.value.length - a.value.length)) {
+      if (over <= 0) break;
+      over -= q.value.length - to(q).length;
+      q.value = to(q);
+    }
+  }
+  return over <= 0 ? whole() : cutShort(u.origin, page.path);
+}
+
+/** As many whole segments of the path as there is room for: a part of one could be another page's name. */
+function cutShort(origin: string, path: string): string {
+  const room = MAX_ADDRESS - origin.length - CUT_SHORT.length;
+  return `${origin}${path.length <= room ? path : path.slice(0, Math.max(1, path.lastIndexOf('/', room)))}${CUT_SHORT}`;
 }
 
 /**

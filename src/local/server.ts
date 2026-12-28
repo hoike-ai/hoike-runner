@@ -13,7 +13,7 @@ import type { DeviceSpec, JourneyStep, Story } from '../control/types.js';
 import { conditionSchema, deviceSchema, journeyStepSchema, secretNameIn, storySchema } from '../control/step-schema.js';
 import { measurementInitParts } from '../review/measure/init-parts.js';
 import { scrubUrl } from '../replay/scrub.js';
-import { NO_SECRETS, SecretsError, loadSecrets, type SecretStore } from '../secrets/store.js';
+import { NO_SECRETS, SecretsError, loadSecrets, nameOfEntry, secretsAt, type SecretStore } from '../secrets/store.js';
 import { INSPECT_VERBS } from '../session/inspect-target.js';
 import { redactSecrets } from '../session/redact.js';
 import { SessionService, type SessionServiceDeps } from '../session/service.js';
@@ -121,7 +121,7 @@ export class LocalTools {
   /** A value the runner keeps by name is never taken from the caller: it would be written into a step, a file or this conversation. */
   refuseValues(args: unknown): void {
     const found = secretsFoundIn(args, this.secrets.values());
-    if (found.length > 0) throw new Said(`Nothing was done: this has the value of a secret in it. Use its name instead: ${found.map((n) => `{{secret.${n}}}`).join(', ')}, as the whole text of a fill or type step.`);
+    if (found.length > 0) throw new Said(`Nothing was done: this has the value of a secret in it. Use its name instead: ${[...new Set(found.map((n) => `{{secret.${nameOfEntry(n).name}}}`))].join(', ')}, as the whole text of a fill or type step.`);
   }
 
   attach(server: McpServer): void { this.server = server; }
@@ -199,12 +199,12 @@ export class LocalTools {
     return {
       contract: CONTRACT_VERSION, jobId, leaseId: 'lease', kind: 'session', capture: 'full', maxSeconds,
       target: {
-        product: { id: 'local' }, environment: { id: 'local', name: marking === 'live' ? 'Live site' : 'Test site', kind: 'tested' },
+        product: { id: 'local' }, environment: { id: 'local', name: marking === 'live' ? 'Live site' : 'Test site' },
         baseUrl, baseUrls: { web: baseUrl }, allowedOrigins: [origin], refusedHosts: this.loaded.settings.refusedHosts,
       },
       signIn: (recipe ?? { how: 'visitor', role: 'anonymous' }) satisfies SignIn,
       // Used directly, the person's own secrets are all for this session (their names are listed to Claude when it opens), the sign-in's first.
-      secrets: [...new Set([...(recipe !== undefined ? secretsNamed(recipe) : []), ...this.secrets.names()])].slice(0, MAX_JOB_SECRETS),
+      secrets: [...new Set([...(recipe !== undefined ? secretsNamed(recipe) : []), ...secretsAt(this.secrets).names()])].slice(0, MAX_JOB_SECRETS),
       safety: { writes: 'none', rules: readOnlyRules([origin]) },
       browser: { device: device ?? 'Desktop' },
       work: { role: recipe?.role ?? 'anonymous', idleSeconds: 900 },
@@ -252,7 +252,7 @@ export class LocalTools {
   }
 
   private async send(l: Live, kind: SessionCommandKind, body: Record<string, unknown> = {}): Promise<SessionAnswer> {
-    const templates = kind === 'execute' ? { templates: { fixture: {}, tag: `hk${l.jobId.slice(-6)}` } } : {};
+    const templates = kind === 'execute' ? { templates: { tag: `hk${l.jobId.slice(-6)}` } } : {};
     const a = await l.service.handle({ contract: CONTRACT_VERSION, jobId: l.jobId, leaseId: l.leaseId, commandId: `c${String(++this.n)}`, kind, ...templates, ...body });
     if (!a.ok && (a.code === 'session_lost' || a.code === 'session_ended') && this.live === l) this.live = undefined;
     return a;
@@ -291,7 +291,7 @@ export class LocalTools {
         also.push('Writes go through in this session, and nothing is cleaned up.');
         for (const w of await this.moreWrites(l, [])) also.push(`Sent before your first step: a ${w.method} to ${clip(w.path, 120)}.`);
       }
-      const names = this.secrets.names();
+      const names = secretsAt(this.secrets).names();
       if (names.length > 0) also.push(`Secrets you can type by name: ${names.map((n) => `{{secret.${n}}}`).join(', ')}.`);
       const site = marking === 'live' ? ' This is a live site: look only.' : '';
       this.store.setBaseUrl(a.url);

@@ -75,9 +75,9 @@ const recipe = {
 
 const journey = (): Job => ({
   contract: CONTRACT_VERSION, jobId: `job_${randomBytes(3).toString('hex')}`, leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 60,
-  target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], refusedHosts: [] },
+  target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], refusedHosts: [] },
   signIn: recipe, secrets: ['owner_email', 'owner_password'], safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
-  work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [
+  work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [
     { id: 's1', event: { kind: 'navigate', payload: '/' }, checks: [{ kind: 'text', contains: 'Your password is' }] },
   ] },
 } as unknown as Job);

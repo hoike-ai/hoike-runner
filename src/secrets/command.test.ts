@@ -195,6 +195,49 @@ describe('secrets and products', () => {
   });
 });
 
+describe('secrets and environments', () => {
+  const staging = { id: 'env_1', name: 'Staging' };
+  const local = { id: 'env_2', name: 'Local' };
+  const need = (environment: { id: string; name: string }, product = 'books') => ({ product, role: 'owner', roleName: 'Owner', names: ['owner_password'], environment });
+  const needs = async () => [need(staging), need(local)];
+  const fileOf = (home: string): Record<string, unknown> => JSON.parse(readFileSync(join(home, '.config', 'hoike-runner', 'secrets.json'), 'utf8')) as Record<string, unknown>;
+
+  it('a value set for an environment is kept beside the one for any, and unset alone', async () => {
+    const { d, out, home } = deps({ needs, answers: [VALUE, VALUE, 'staging-pass-1', 'staging-pass-1'] });
+    expect(await runSecretsCommand(['set', 'owner_password'], d)).toBe(0);
+    expect(await runSecretsCommand(['set', 'owner_password', '--environment', 'Staging'], d)).toBe(0);
+    expect(fileOf(home)).toEqual({ owner_password: VALUE, 'owner_password@env_1': 'staging-pass-1' });
+    expect(out()).toContain('It is for the environment Staging only.');
+    expect(await runSecretsCommand(['list'], d)).toBe(0);
+    expect(out()).toMatch(/owner_password for Staging +\(file\)/);
+    expect(out()).not.toContain('staging-pass-1');
+    expect(await runSecretsCommand(['unset', 'owner_password', '--environment', 'Staging'], d)).toBe(0);
+    expect(fileOf(home)).toEqual({ owner_password: VALUE });
+  });
+
+  it('an environment Hoʻike doesn’t name, or two products both name, is refused with nothing saved', async () => {
+    const unknown = deps({ needs });
+    expect(await runSecretsCommand(['set', 'owner_password', '--environment', 'Preview'], unknown.d)).toBe(2);
+    expect(unknown.out()).toContain('Preview is not an environment');
+    expect(unknown.out()).toContain('Staging, Local');
+    const two = deps({ needs: async () => [need(staging), need({ id: 'env_9', name: 'Staging' }, 'ledger')] });
+    expect(await runSecretsCommand(['set', 'owner_password', '--environment', 'Staging'], two.d)).toBe(2);
+    expect(two.out()).toContain('--product');
+    expect([...unknown.asked, ...two.asked]).toEqual([]);
+  });
+
+  it('what is missing is said for each environment, and a value for any environment serves them all', () => {
+    const both = [need(staging), need(local)];
+    expect(missingSecrets(both, { names: () => ['owner_password@env_1'] })).toEqual([
+      'Missing: owner_password for Local, needed by Owner (books). Run hoike-runner secrets set owner_password --environment Local and type the value at the prompt.',
+    ]);
+    expect(missingSecrets(both, { names: () => ['owner_password'] })).toEqual([]);
+    expect(missingSecrets(both, { names: () => [] })).toEqual([
+      'Missing: owner_password, needed by Owner (books). Run hoike-runner secrets set owner_password and type the value at the prompt.',
+    ]);
+  });
+});
+
 describe('missing secrets at start', () => {
   it('names what the roles need and the runner lacks, and nothing else', () => {
     const store = loadSecrets({ HOIKE_SECRET_OWNER_EMAIL: 'owner@books.test' });

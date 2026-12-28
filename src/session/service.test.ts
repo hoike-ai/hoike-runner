@@ -64,10 +64,21 @@ describe('taking on a session', () => {
     const recipe = { how: 'recipe', role: 'anonymous', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }], steps: [{ event: { kind: 'navigate', payload: '/sign-in' } }] };
     expect(await service.hold(sessionJob(SITE, (j) => { j.signIn = recipe; }))).toMatchObject({ ok: false, message: expect.stringContaining('cannot sign in') });
     expect(await service.hold(sessionJob(SITE, (j) => { j.target.refusedHosts = [new URL(SITE).hostname]; }))).toMatchObject({ ok: false, code: 'env_refused' });
-    // An environment of any kind is taken, production included.
-    expect((await service.hold(sessionJob(SITE, (j) => { j.target.environment.kind = 'production'; }))).ok).toBe(true);
+    expect((await service.hold(sessionJob(SITE))).ok).toBe(true);
     expect(await service.hold(sessionJob(SITE))).toMatchObject({ ok: false, message: expect.stringContaining('already here') });
     expect(await service.hold(sessionJob(SITE, (j) => { j.jobId = 'ses_2'; }))).toMatchObject({ ok: false, message: expect.stringContaining('no room') });
+  });
+
+  it('from Hoʻike signs in with the values of its product and environment only; one asked for on this computer has those for any environment', async () => {
+    const recipe = { how: 'recipe', role: 'owner', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }], steps: [{ event: { kind: 'fill', payload: '{{secret.owner_password}}' }, targetName: 'Password' }] };
+    const job = () => sessionJob(SITE, (j) => { j.signIn = recipe; j.secrets = ['owner_password']; j.work.role = 'owner'; });
+    const holding = (entry: string, products?: string[]) => setup({ secrets: secretStoreOf({ [entry]: { value: 'correct-horse', ...(products ? { products } : {}) } }) }).service;
+    for (const [entry, products, taken] of [
+      ['owner_password', undefined, true], ['owner_password', ['books'], true], ['owner_password', ['ledger'], false],
+      ['owner_password@books-staging', undefined, true], ['owner_password@books-local', undefined, false],
+    ] as const) expect((await holding(entry, products && [...products]).hold(job())).ok, `${entry} ${String(products)}`).toBe(taken);
+    expect((await holding('owner_password', ['ledger']).holdDirect(job(), { writes: 'none' })).ok).toBe(true);
+    expect((await holding('owner_password@books-staging').holdDirect(job(), { writes: 'none' })).ok).toBe(false);
   });
 
   it('Hoʻike\'s own runner takes none without its egress proxy', async () => {
@@ -130,6 +141,17 @@ describe('commands', () => {
     expect(a.screen?.snapshot).toContain('heading "Dune"');
     expect(a.picture).toMatchObject({ contentType: 'image/png', data: expect.any(String) });
   });
+
+  it('reports the page it opened on and the one each step ended on, by addresses that keep the map’s own words', async () => {
+    const long = 'preferences0for0every0reader0of0books0123456789';
+    const at = (url: string): FixtureSpec => ({ start: 'home', states: [spec.states[1]!, { sig: 'long', url, elements: [{ ref: '@e1', role: 'heading', name: 'Settings' }] }], transitions: [{ fromSig: 'home', eventKind: 'click', targetRef: '@e1', toSig: 'long' }] });
+    const t = setup({ createDriver: () => new Fake(at(`${SITE}/${long}?token=sample-value`)) });
+    await t.service.hold(sessionJob(SITE, (j) => { j.map = { revisionId: 'mrv_1', entries: [{ screenId: 'settings', app: 'web', path: `/${long}`, query: {} }] }; }));
+    expect((await done(t.service, 'open')).visits).toMatchObject([{ address: `${SITE}/`, sig: expect.any(String), links: [] }]);
+    const a = await done(t.service, 'execute', { steps: [{ event: { kind: 'click' }, targetName: 'Dune' }, { event: { kind: 'click' }, targetName: 'Nothing' }] });
+    expect(a.outcomes.map((o) => o.visits?.map((v) => v.address))).toEqual([[`${SITE}/${long}?token=…`], [`${SITE}/${long}?token=…`]]);
+    expect(a.outcomes[0]!.visits![0]!.elements).toEqual([{ role: 'heading', name: 'Settings' }]);
+  }, 30_000);
 
   it('stops at the first failure unless told to go on, and vets every step before the first runs', async () => {
     const { service } = await opened();

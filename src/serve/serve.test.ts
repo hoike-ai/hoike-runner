@@ -30,7 +30,7 @@ describe('readServeConfig', () => {
     expect(() => readServeConfig({ ...base, HOIKE_RUNNER_TYPE: 'hosted' })).toThrow(/HOIKE_EGRESS_PROXY/);
     expect(readServeConfig({ ...base, HOIKE_RUNNER_TYPE: 'hosted', HOIKE_EGRESS_PROXY: 'http://egress:4750' }).keyType).toBe('hosted');
   });
-  describe('the hosted runner key file (/run/hoike/runner.key)', () => {
+  describe('the hosted runner key file', () => {
     const hosted = { HOIKE_URL: 'http://server:8080', HOIKE_RUNNER_TYPE: 'hosted', HOIKE_EGRESS_PROXY: 'http://egress:4750', HOIKE_RUNNER_KEY_FILE: '/run/secrets/hoike-runner-key' };
     const errno = (code: string): Error => Object.assign(new Error(code), { code });
     const said = (modeOf: (p: string) => number, read: (p: string) => string = () => KEY): string => {
@@ -81,9 +81,9 @@ const jobOf = (n: number): Extract<ClaimResponse, { status: 'job' }> => ({
   status: 'job', heartbeatSeconds: 1, leaseExpiresAt: 1,
   job: {
     contract: CONTRACT_VERSION, jobId: `job${String(n)}`, leaseId: `lease${String(n)}`, kind: 'journey', capture: 'light', maxSeconds: 60,
-    target: { product: { id: 'p' }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: 'https://x.test', baseUrls: {}, allowedOrigins: ['https://x.test'], refusedHosts: [] },
+    target: { product: { id: 'p' }, environment: { id: 'e', name: 's' }, baseUrl: 'https://x.test', baseUrls: {}, allowedOrigins: ['https://x.test'], refusedHosts: [] },
     signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules(['https://x.test']) }, browser: { device: 'Desktop' },
-    work: { journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [] },
+    work: { journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [] },
   } as unknown as Job,
 });
 
@@ -97,6 +97,21 @@ const finishedEvent = (jobId: string) => ({ contract: CONTRACT_VERSION, jobId, t
 
 describe('serve', () => {
   const opts = { config: { concurrency: 1 }, version: '1.0.0', kinds: ['journey'] as const, sleep: fastSleep, retry: { attempts: 3, baseMs: 1 } };
+
+  it('asks for every kind of job, a check that an environment answers and a crawl among them', async () => {
+    const { kinds: _seam, ...rest } = opts;
+    const asked: string[][] = [];
+    await serve({
+      ...rest, signal: new AbortController().signal, stopAfterJobs: 1,
+      client: {
+        claim: async (req) => { asked.push(req.kinds); return jobOf(1); },
+        heartbeat: async (jobs) => ({ jobs: jobs.map((j) => ({ ...j, state: 'active' as const })) }),
+        events: async () => ({ accepted: 1, repeated: 0, state: 'active' as const }),
+      },
+      execute: async (job, run) => { await run.emit(finishedEvent(job.jobId)); },
+    });
+    expect(asked[0]).toEqual(['journey', 'sweep', 'crawl', 'sign_in_check', 'session', 'reach']);
+  });
 
   it('claims one job at a time, sends its events with its lease, and ends with the job', async () => {
     const sent: unknown[] = [];

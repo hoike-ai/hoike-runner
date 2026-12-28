@@ -1,6 +1,7 @@
 import type { BrowserDriver } from '../core/driver.js';
 import { scrubUrl } from '../replay/scrub.js';
 import { isAllowedUrl } from '../net/origin.js';
+import { withoutQuery } from '../net/refused-address.js';
 
 // The origin fence at the start of a step and of a look. Every other origin check runs at the moment a
 // command is given or just after a step; the page can still move later (a redirect after an awaited call, a setTimeout). So a step
@@ -30,7 +31,7 @@ export async function sendBack(driver: Pick<BrowserDriver, 'open'>, ctx: { baseU
 
 /** The words for a page found off the environment. `back` is where the browser was sent, when it could be. */
 export function offEnvironmentMessage(url: string, back: string | undefined, what: 'step' | 'look'): string {
-  const where = scrubUrl(url, 120);
+  const where = scrubUrl(withoutQuery(url), 120);
   const done = what === 'step' ? 'nothing was done and ' : '';
   return `the page had left this environment (${where}), so ${done}${back !== undefined ? `the browser was sent back to ${scrubUrl(back, 120)}` : 'the browser could not be sent back; open an address on this environment'}`;
 }

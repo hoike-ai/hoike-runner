@@ -11,9 +11,9 @@ type Raw = Record<string, any>; // a message as it arrives: not yet checked
 const answer = async (change: (j: Raw) => void = () => undefined): Promise<string> => {
   const j: Raw = {
     contract: CONTRACT_VERSION, jobId: 'jr_1', leaseId: 'lease_1', kind: 'sweep', capture: 'compare', maxSeconds: 600,
-    target: { product: { id: 'books' }, environment: { id: 'e', name: 'preview', kind: 'tested' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE], refusedHosts: [] },
+    target: { product: { id: 'books' }, environment: { id: 'e', name: 'preview' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE], refusedHosts: [] },
     signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
-    work: { journeyId: 'j1', name: 'Books', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [{ event: { kind: 'navigate', payload: '/books' } }] },
+    work: { journeyId: 'j1', name: 'Books', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [{ event: { kind: 'navigate', payload: '/books' } }] },
   };
   change(j);
   const r = await acceptJob(j, { keyType: 'customer', lookup });

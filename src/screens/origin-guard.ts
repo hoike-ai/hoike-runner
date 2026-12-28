@@ -1,9 +1,16 @@
 import type { BrowserDriver } from '../core/driver.js';
 import { forwardOptional } from '../medium/browser/forward.js';
 import { isAllowedUrl, rawAddressPositions, resolveNavigateTarget, resolveRawAddress } from '../net/origin.js';
+import { withoutQuery } from '../net/refused-address.js';
 import { linkLeavesEnvironment } from './link-guard.js';
 
-const outside = (what: string): Error => new Error(`${what} is outside this environment, so it was not performed`);
+/** The browser was to load `url`, which is off the environment. The message has no query: it can hold a secret. */
+export class OutsideEnvironmentError extends Error {
+  constructor(what: 'opening' | 'navigating to', public readonly url: string, shown = url) {
+    super(`${what} "${withoutQuery(shown)}" is outside this environment, so it was not performed`);
+    this.name = 'OutsideEnvironmentError';
+  }
+}
 
 /** Options of the origin guard. */
 export interface OriginGuardOptions {
@@ -89,8 +96,8 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
   return {
     ...inner,
     open: async (url) => {
-      if (!isAllowedUrl(url, allowedOrigins)) throw outside(`opening "${url}"`);
-      refused(`opening "${url}"`, url);
+      if (!isAllowedUrl(url, allowedOrigins)) throw new OutsideEnvironmentError('opening', url);
+      refused(`opening "${withoutQuery(url)}"`, url);
       forget();
       lastUrl = url;
       return inner.open(url);
@@ -109,7 +116,7 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
       if (why !== undefined) {
         forget();
         await inner.open(baseUrl).catch(() => undefined);
-        throw new Error(`the page the browser is on (${snap.url.slice(0, 120)}) was refused: ${why}; the browser was sent back to ${baseUrl}`);
+        throw new Error(`the page the browser is on (${withoutQuery(snap.url).slice(0, 120)}) was refused: ${why}; the browser was sent back to ${baseUrl}`);
       }
       return snap;
     },
@@ -118,8 +125,8 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
       if (event.kind === 'navigate') {
         forget();
         const target = resolveNavigateTarget(event.payload, baseUrl);
-        if (!isAllowedUrl(target, allowedOrigins)) throw outside(`navigating to "${target}"`);
-        refused(`navigating to "${target}"`, target);
+        if (!isAllowedUrl(target, allowedOrigins)) throw new OutsideEnvironmentError('navigating to', target);
+        refused(`navigating to "${withoutQuery(target)}"`, target);
         lastUrl = target;
         return inner.dispatch({ ...event, payload: target });
       }
@@ -128,7 +135,7 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
         // Where the link goes is read once, and the click that follows uses that answer.
         if (refuse !== undefined && hrefOf !== undefined) {
           const href = await hrefOf(event.target.ref).catch(() => undefined);
-          if (href !== undefined) refused('the click, whose link leads to ' + `"${href.slice(0, 120)}",`, href);
+          if (href !== undefined) refused('the click, whose link leads to ' + `"${withoutQuery(href).slice(0, 120)}",`, href);
         }
         const link = await linkLeavesEnvironment(remembered(event.target.ref), event.target.ref, allowedOrigins);
         if (link.leaves) throw new Error(`the link leads outside this environment, so it was not clicked${link.why ? ` (${link.why})` : ''}`);
@@ -189,8 +196,9 @@ async function guardRawArgs(inner: BrowserDriver, argv: string[], allowedOrigins
   const out = [...argv];
   for (const i of rawAddressPositions(argv)) {
     const target = resolveRawAddress(argv[i]!, baseUrl);
-    if (!isAllowedUrl(target, allowedOrigins)) throw outside(`opening "${argv[i]!.slice(0, 80)}"`);
-    refused(`opening "${argv[i]!.slice(0, 80)}"`, target);
+    const shown = withoutQuery(argv[i]!).slice(0, 80);
+    if (!isAllowedUrl(target, allowedOrigins)) throw new OutsideEnvironmentError('opening', target, shown);
+    refused(`opening "${shown}"`, target);
     out[i] = target;
   }
   if ((verb === 'click' || verb === 'dblclick') && argv[1] !== undefined && !argv[1].startsWith('-')) {

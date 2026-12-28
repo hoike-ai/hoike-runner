@@ -14,14 +14,14 @@ type Raw = Record<string, any>; // a job as it arrives: not yet checked
 const job = (change: (j: Raw) => void = () => undefined): Raw => {
   const j: Raw = {
     contract: CONTRACT_VERSION, jobId: 'jr_1', leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 600,
-    target: { product: { id: 'books' }, environment: { id: 'books-staging', name: 'staging', kind: 'tested' }, baseUrl: `${SITE}/shop`, baseUrls: { web: `${SITE}/shop` }, allowedOrigins: [SITE], refusedHosts: ['www.books.test'] },
+    target: { product: { id: 'books' }, environment: { id: 'books-staging', name: 'staging' }, baseUrl: `${SITE}/shop`, baseUrls: { web: `${SITE}/shop` }, allowedOrigins: [SITE], refusedHosts: ['www.books.test'] },
     signIn: { how: 'visitor', role: 'anonymous' },
     // What `recipe()` types: a list may hold a name the job does not use.
     secrets: ['owner_email', 'owner_password'],
     safety: { writes: 'none', rules: readOnlyRules([SITE]) },
     browser: { device: 'Desktop' },
     work: {
-      journeyId: 'j1', versionId: 'jv_1', name: 'Look at a book', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [],
+      journeyId: 'j1', versionId: 'jv_1', name: 'Look at a book', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [],
       steps: [{ event: { kind: 'navigate', payload: '/books' } }, { event: { kind: 'click' }, targetName: 'Dune' }],
     },
   };
@@ -54,15 +54,18 @@ describe('versions', () => {
     expect(checkRunnerVersion({ contract: 4, version: '2.0.0' }, policy)).toMatchObject({ ok: false, code: 'runner_too_new' });
   });
 
-  it('a runner that can\'t open protected previews (contract 7) is told to update', () => {
-    expect(checkRunnerVersion({ contract: 7, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
-    expect(checkRunnerVersion({ contract: 8, version: '1.0.0' })).toEqual({ ok: true });
+  it('a runner that doesn\'t know the product\'s map (contract 11, and any before it) is told to update', () => {
+    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([12, 12]);
+    for (const contract of [7, 8, 9, 10, 11]) expect(checkRunnerVersion({ contract, version: '1.0.0' }), String(contract)).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
+    expect(checkRunnerVersion({ contract: 12, version: '1.0.0' })).toEqual({ ok: true });
+    expect(checkRunnerVersion({ contract: 13, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
   });
 
-  it('a runner that can\'t do compare captures (contract 8) is still taken, beside the current one', () => {
-    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([11, 8]);
-    for (const contract of [9, 10, 11]) expect(checkRunnerVersion({ contract, version: '1.0.0' })).toEqual({ ok: true });
-    expect(checkRunnerVersion({ contract: 12,version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
+  it('a job has none of the fields that only older runners needed', async () => {
+    expect(await answer(job())).toBe('ok');
+    expect(await answer(job((j) => { j.target.environment.kind = 'tested'; }))).toBe('invalid');
+    expect(await answer(job((j) => { j.work.templates.fixture = {}; }))).toBe('invalid');
+    expect(await answer(job((j) => { j.work.checks = [{ route: '/shop', role: 'anonymous', tests: [] }]; }))).toBe('invalid');
   });
 
   it('compares releases as numbers; an unreadable version or a pre-release of the minimum is too old', () => {
@@ -98,8 +101,8 @@ describe('what a job may ask for', () => {
     expect(await answer(job((j) => { j.work.guards = { 'sensitive-field': 'off' }; }))).toBe('invalid');
   });
 
-  it('takes an environment of any kind, and refuses a denied host in any address', async () => {
-    for (const kind of ['tested', 'production', 'other']) expect(await answer(job((j) => { j.target.environment.kind = kind; })), kind).toBe('ok');
+  it('takes an environment whatever it is called, and refuses a denied host in any address', async () => {
+    expect(await answer(job((j) => { j.target.environment.name = 'production'; }))).toBe('ok');
     for (const keyType of ['hosted', 'customer'] as const) expect(await answer(job(moveTo('https://WWW.books.test'.toLowerCase())), { keyType })).toBe('env_refused');
     expect(await answer(job(moveTo('https://www.books.test.')))).toBe('env_refused');
     expect(await answer(job(), { keyType: 'customer', settings: { ...DEFAULT_RUNNER_SETTINGS, refusedHosts: ['books.test'] } })).toBe('env_refused');
@@ -236,7 +239,7 @@ describe('an open job from Hoʻike: it changes data, with no setting needed', ()
     expect(await asked(open((j) => { j.target.refusedHosts = ['books.test']; }), { settings: s })).toMatchObject({ ok: false, code: 'env_refused' });
     expect(await asked(open(), { settings: { ...s, refusedHosts: ['books.test'] } })).toMatchObject({ ok: false, code: 'env_refused' });
     // What the environment is called decides nothing.
-    expect(await asked(open((j) => { j.target.environment.kind = 'production'; }), { settings: s })).toMatchObject({ ok: true });
+    expect(await asked(open((j) => { j.target.environment.name = 'production'; }),{ settings: s })).toMatchObject({ ok: true });
   });
 
   it.each([

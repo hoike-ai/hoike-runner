@@ -5,7 +5,7 @@ import type { SignInNeed } from '../contract/transport.js';
 import { ownFolder, writePrivateFile } from '../setup/files.js';
 import { savedSessionsOf, type SavedSessions } from './saved-sessions.js';
 import { STORE_NAMES, SecureStoreError, secureStoreFor, storeOf, type SecureStore, type StoreKind } from './secure-store.js';
-import { ENV_PREFIX, SECRET_NAME, SecretsError, isStored, loadSecrets, parseSecretsFile, placesOf, secretStoreOf, secretsFileOf, type FileEntry, type NamedSecret, type SecretStore } from './store.js';
+import { ENV_PREFIX, SECRET_NAME, SecretsError, entryOf, isStored, loadSecrets, nameOfEntry, parseSecretsFile, placesOf, secretStoreOf, secretsFileOf, type FileEntry, type NamedSecret, type SecretStore } from './store.js';
 
 export { secretsFileOf } from './store.js';
 
@@ -36,43 +36,68 @@ export interface SecretsCommandDeps {
 
 const PICKED_UP = 'A running runner picks this up by itself.';
 
-/** For a password that may be typed on the app's own address only: names it, and gives the line that allows a sign-in page elsewhere. */
-function sayOwnAddressOnly(name: string, deps: SecretsCommandDeps): void {
+/** For a password that may be typed on the app's own address only: names it (`label`), and gives the line that allows a sign-in page elsewhere (`which`: how that line names it). */
+function sayOwnAddressOnly(which: string, label: string, deps: SecretsCommandDeps): void {
   const apps = [...new Set((deps.apps?.() ?? []).flatMap((a) => originOf(a) ?? []))];
-  deps.say(`No --site was given, so ${name} will only be typed on your app’s own address${apps.length > 0 ? ` (${apps.join(', ')})` : ''}. If your sign-in page is on another site, add it:`);
-  deps.say(`  hoike-runner secrets set ${name} --site https://login.example.com`);
+  deps.say(`No --site was given, so ${label} will only be typed on your app’s own address${apps.length > 0 ? ` (${apps.join(', ')})` : ''}. If your sign-in page is on another site, add it:`);
+  deps.say(`  hoike-runner secrets set ${which} --site https://login.example.com`);
 }
 
-const USAGE = 'usage: hoike-runner secrets set <name> [--site <origin>]... [--product <key>]... | secrets unset <name> | secrets list | secrets clear-sessions';
-const setHint = (name: string): string => `Run hoike-runner secrets set ${name} and type the value at the prompt.`;
+const USAGE = 'usage: hoike-runner secrets set <name> [--site <origin>]... [--product <key>]... [--environment <name>] | secrets unset <name> [--environment <name>] | secrets list | secrets clear-sessions';
+type Named = { id: string; name: string };
+/** An environment as a command line takes it: its name, or its id when the name isn't one plain word. */
+const inCommand = (e: Named): string => (/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(e.name) ? e.name : e.id);
+const setHint = (name: string, environment?: Named): string => `Run hoike-runner secrets set ${name}${environment !== undefined ? ` --environment ${inCommand(environment)}` : ''} and type the value at the prompt.`;
 
 /** 0 done, 2 asked wrongly, 78 something to fix first (the file), 1 the value was refused. */
 export async function runSecretsCommand(argv: readonly string[], deps: SecretsCommandDeps): Promise<number> {
   const [sub, ...rest] = argv;
   if (sub === 'set') return set(rest, deps);
   if (sub === 'list' && rest.length === 0) return list(deps);
-  if (sub === 'unset' && rest.length === 1) return unset(rest[0]!, deps);
+  if (sub === 'unset' && (rest.length === 1 || (rest.length === 3 && rest[1] === '--environment'))) return unset(rest[0]!, rest[2], deps);
   if (sub === 'clear-sessions' && rest.length === 0) return clearSessions(deps);
   deps.say(USAGE);
   return sub === undefined || sub === '--help' || sub === '-h' ? 0 : 2;
 }
 
 /**
- * `--site <origin>` and `--product <key>` pairs after the name; undefined when anything else is there (it could be a value, which is never read or repeated). A site is an origin
- * as the browser says it: no path, no user name, nothing a shell or a file could take for more. A product key is letters, digits, `-` and `_`.
+ * `--site <origin>`, `--product <key>` and one `--environment <name>` after the name; undefined when anything else is there (it could be a value, which is never read or
+ * repeated). A site is an origin as the browser says it: no path, no user name, nothing a shell or a file could take for more. A product key is letters, digits, `-` and `_`.
  */
-function optionsIn(args: readonly string[]): { sites: string[]; products: string[] } | undefined {
+function optionsIn(args: readonly string[]): { sites: string[]; products: string[]; environment?: string } | undefined {
   const sites: string[] = [];
   const products: string[] = [];
+  let environment: string | undefined;
   for (let i = 0; i < args.length; i += 2) {
     const [flag, v] = [args[i], args[i + 1]];
+    if (flag === '--environment' && v !== undefined && v.trim() !== '' && environment === undefined) { environment = v; continue; }
     if (flag === '--product' && v !== undefined && /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(v)) { if (!products.includes(v)) products.push(v); continue; }
     const origin = flag === '--site' && v !== undefined && /^https?:\/\/[^\s/@]+\/?$/i.test(v) ? originOf(v) : undefined;
     if (origin === undefined) return undefined;
     if (!sites.includes(origin)) sites.push(origin);
   }
-  return { sites, products };
+  return { sites, products, ...(environment !== undefined ? { environment } : {}) };
 }
+
+/**
+ * The environment called `asked` (its name or id) and its product, as Hoʻike names them with what the roles need. Undefined, with what was said, when it names none like that or
+ * more than one: a value is never kept for an environment that was guessed.
+ */
+async function environmentFor(asked: string, products: readonly string[], deps: SecretsCommandDeps): Promise<(Named & { product: string }) | undefined> {
+  const known = new Map<string, Named & { product: string }>();
+  for (const r of await neededBy(deps)) {
+    if (r.environment !== undefined && (products.length === 0 || products.includes(r.product))) known.set(r.environment.id, { ...r.environment, product: r.product });
+  }
+  const all = [...known.values()];
+  const found = all.filter((e) => e.id === asked || e.name === asked);
+  if (found.length === 1) return found[0];
+  deps.say(found.length > 1 ? `${found.map((e) => e.product).join(' and ')} each have an environment ${asked}. Say which with --product. Nothing was changed.`
+    : `${asked.slice(0, 100)} is not an environment Hoʻike names for the roles that sign in here${all.length > 0 ? ` (${all.map((e) => e.name).join(', ')})` : ''}. Nothing was changed.`);
+  return undefined;
+}
+
+/** What the roles need, or nothing when Hoʻike can't say. */
+const neededBy = async (deps: SecretsCommandDeps): Promise<readonly SignInNeed[]> => deps.needs?.().catch((): readonly SignInNeed[] => []) ?? [];
 
 /**
  * The product ids a secret set now is for: the products named with `--product`, else every product setup signed this computer in for. Undefined, with what was said, when a
@@ -94,21 +119,26 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
   const { say } = deps;
   const options = optionsIn(args.slice(1));
   const sites = options?.sites;
-  if (!deps.interactive || (options === undefined && args.slice(1).some((a) => a !== '--site' && a !== '--product' && !/^https?:\/\//i.test(a)))) {
+  if (!deps.interactive || (options === undefined && args.slice(1).some((a) => a !== '--site' && a !== '--product' && a !== '--environment' && !/^https?:\/\//i.test(a)))) {
     say('hoike-runner secrets set asks for the value at a prompt that doesn’t show it. Run it in a terminal and type the value there: it never takes one from a pipe or the command line.');
     return 2;
   }
   if (sites === undefined) { say('After the name, give each site as --site and its origin, as in --site https://login.example.com: an address with no path.'); return 2; }
-  const [name] = args;
-  if (name === undefined) { say(USAGE); return 2; }
-  if (!SECRET_NAME.test(name)) {
-    say(`"${name.slice(0, 60)}" is not a secret name: use lower-case letters, digits and _, starting with a letter, as in admin_password.`);
+  const [bare] = args;
+  if (bare === undefined) { say(USAGE); return 2; }
+  if (!SECRET_NAME.test(bare)) {
+    say(`"${bare.slice(0, 60)}" is not a secret name: use lower-case letters, digits and _, starting with a letter, as in admin_password.`);
     return 2;
   }
-  // A secret is for the products this computer was set up for (or those named): a job for another product finds no secret of this name.
-  const products = productsFor(options!.products, deps);
+  const environment = options!.environment !== undefined ? await environmentFor(options!.environment, options!.products, deps) : undefined;
+  if (options!.environment !== undefined && environment === undefined) return 2;
+  // What it is kept under, and what a person reads.
+  const name = entryOf(bare, environment?.id);
+  const label = environment !== undefined ? `${bare} for ${environment.name}` : bare;
+  // A secret is for the products this computer was set up for (or those named): a job for another product finds no secret of this name. An environment is one product's.
+  const products = productsFor(environment !== undefined && (deps.products?.() ?? []).length > 0 ? [environment.product] : options!.products, deps);
   if (products === undefined) return 2;
-  const forWhom = products.length > 0 ? ` It is for ${productKeys(products, deps).join(', ')} only.` : '';
+  const forWhom = environment !== undefined ? ` It is for the environment ${environment.name} only.` : products.length > 0 ? ` It is for ${productKeys(products, deps).join(', ')} only.` : '';
   const where = secretsFileOf(deps.env);
   if (where === undefined) { say('There is nowhere to keep it: set HOME, or HOIKE_SECRETS_FILE to the file to use.'); return 78; }
   // Read before asking, so a file that can't be used costs nobody their typing.
@@ -120,7 +150,7 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
   // Every site not allowed yet is confirmed by the person, one by one: a line with --site may have been copied from somewhere that chose the site. One no saves nothing.
   const allowed = typeof had === 'object' ? had.origins ?? had.sites ?? [] : [];
   for (const site of sites.filter((s) => !allowed.includes(s))) {
-    const answer = await deps.confirm(`Type the password for ${name} on ${site}? [y/N] `);
+    const answer = await deps.confirm(`Type the password for ${label} on ${site}? [y/N] `);
     if (!/^y(es)?$/i.test(answer?.trim() ?? '')) { say('Nothing was saved.'); return 1; }
   }
   // A value that is there is not asked for again.
@@ -135,11 +165,11 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
     }
     const limited = typeof had === 'object' && had.origins !== undefined;
     // Where a password may be typed changed: a session signed in under the old sites is not kept.
-    savedSessionsOf(deps.env)?.dropNaming([name]);
-    say(`${sites.length > 0 ? `${name} may now be typed on ${sites.join(', ')}${limited ? '' : ' too, besides your app’s own sites'}.` : `${name} is kept.`}${named ? forWhom : ''} ${PICKED_UP}`);
+    savedSessionsOf(deps.env)?.dropNaming([bare]);
+    say(`${sites.length > 0 ? `${label} may now be typed on ${sites.join(', ')}${limited ? '' : ' too, besides your app’s own sites'}.` : `${label} is kept.`}${named ? forWhom : ''} ${PICKED_UP}`);
     return 0;
   }
-  const value = await deps.ask(`Value for ${name} (not shown): `);
+  const value = await deps.ask(`Value for ${label} (not shown): `);
   if (value === undefined) { say('Nothing was saved.'); return 1; }
   const again = await deps.ask('Type it again: ');
   if (again === undefined) { say('Nothing was saved.'); return 1; }
@@ -164,25 +194,29 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
   // Kept in a store before and not now: the old copy goes.
   if (isStored(had) && had.store !== held) { try { storeOf(had.store, deps.env)?.delete(name); } catch { /* it stays there, unused */ } }
   // A new value: the sessions signed in with the old one are not trusted again.
-  savedSessionsOf(deps.env)?.dropNaming([name]);
+  savedSessionsOf(deps.env)?.dropNaming([bare]);
   const at = held === 'file' ? where.path : `${STORE_NAMES[held]} (its sites in ${where.path})`;
-  say(`${fellBack}Saved ${name} in ${at}${sites.length > 0 ? `, to be typed on ${sites.join(', ')} too, besides your app’s own sites` : ''}.${forWhom} ${PICKED_UP}`);
+  say(`${fellBack}Saved ${label} in ${at}${sites.length > 0 ? `, to be typed on ${sites.join(', ')} too, besides your app’s own sites` : ''}.${forWhom} ${PICKED_UP}`);
   const kept = typeof had === 'object' && (had.origins !== undefined || had.sites !== undefined);
-  if (sites.length === 0 && !kept) sayOwnAddressOnly(name, deps);
+  if (sites.length === 0 && !kept) sayOwnAddressOnly(`${bare}${environment !== undefined ? ` --environment ${inCommand(environment)}` : ''}`, label, deps);
   return 0;
 }
 
-async function unset(name: string, deps: SecretsCommandDeps): Promise<number> {
+async function unset(bare: string, inEnvironment: string | undefined, deps: SecretsCommandDeps): Promise<number> {
   const { say, env } = deps;
-  if (!SECRET_NAME.test(name)) { say(`"${name.slice(0, 60)}" is not a secret name.`); return 2; }
+  if (!SECRET_NAME.test(bare)) { say(`"${bare.slice(0, 60)}" is not a secret name.`); return 2; }
+  const environment = inEnvironment !== undefined ? await environmentFor(inEnvironment, [], deps) : undefined;
+  if (inEnvironment !== undefined && environment === undefined) return 2;
+  const name = entryOf(bare, environment?.id);
+  const label = environment !== undefined ? `${bare} for ${environment.name}` : bare;
   const where = secretsFileOf(env);
   let had: FileEntry | undefined;
   try { had = where !== undefined ? readFileOf(where.path)[name] : undefined; } catch (err) { say(err instanceof SecretsError ? err.message : 'The secrets file could not be read.'); return 78; }
-  const sessions = savedSessionsOf(env)?.dropNaming([name]) ?? 0;
+  const sessions = savedSessionsOf(env)?.dropNaming([bare]) ?? 0;
   const gone = sessions > 0 ? ` and ${String(sessions)} saved sign-in${sessions === 1 ? '' : 's'} that used it` : '';
   if (had === undefined || where === undefined) {
     const inEnv = (env[`${ENV_PREFIX}${name.toUpperCase()}`] ?? '') !== '';
-    say(inEnv ? `${name} comes from ${ENV_PREFIX}${name.toUpperCase()} in the environment: take it out there.${gone !== '' ? ` Deleted${gone}.` : ''}` : `There is no secret named ${name}.${gone !== '' ? ` Deleted${gone}.` : ''}`);
+    say(inEnv ? `${name} comes from ${ENV_PREFIX}${name.toUpperCase()} in the environment: take it out there.${gone !== '' ? ` Deleted${gone}.` : ''}` : `There is no secret named ${label}.${gone !== '' ? ` Deleted${gone}.` : ''}`);
     return inEnv ? 0 : 1;
   }
   try {
@@ -194,7 +228,7 @@ async function unset(name: string, deps: SecretsCommandDeps): Promise<number> {
     say(err instanceof SecretsError || err instanceof SecureStoreError ? err.message : 'The secrets file could not be written.');
     return 78;
   }
-  say(`Deleted ${name}${isStored(had) ? ` from ${STORE_NAMES[had.store]}` : ''}${gone}. ${PICKED_UP}`);
+  say(`Deleted ${label}${isStored(had) ? ` from ${STORE_NAMES[had.store]}` : ''}${gone}. ${PICKED_UP}`);
   return 0;
 }
 
@@ -288,8 +322,10 @@ async function list(deps: SecretsCommandDeps): Promise<number> {
   const { say, env } = deps;
   let store: SecretStore;
   try { store = loadSecrets(env); } catch (err) { say(err instanceof SecretsError ? err.message : 'The secrets could not be read.'); return 78; }
-  const needs = deps.needs !== undefined ? await deps.needs().catch((): readonly SignInNeed[] => []) : [];
+  const needs = await neededBy(deps);
   const names = store.names();
+  const environments = new Map(needs.flatMap((r) => (r.environment !== undefined ? [[r.environment.id, r.environment.name] as const] : [])));
+  const labelOf = (entry: string): string => { const { name, environment: id } = nameOfEntry(entry); return id === undefined ? name : `${name} for ${environments.get(id) ?? id}`; };
   if (names.length === 0 && needs.length === 0) {
     say('No secrets yet. Add one with hoike-runner secrets set <name>, as in hoike-runner secrets set owner_password.');
     return 0;
@@ -299,11 +335,12 @@ async function list(deps: SecretsCommandDeps): Promise<number> {
   const where = secretsFileOf(env);
   try { if (where !== undefined) file = readFileOf(where.path); } catch { /* loadSecrets read it a moment ago */ }
   const holder = (n: string): string => { const e = file[n]; return fromEnv.has(n) ? '(environment)' : isStored(e) ? `(${HOLDERS[e.store]})` : '(file)'; };
-  const width = Math.max(0, ...names.map((n) => n.length));
+  const width = Math.max(0, ...names.map((n) => labelOf(n).length));
   const hw = Math.max(0, ...names.map((n) => holder(n).length));
   for (const n of names) {
-    const who = whoNeeds(needs, n);
-    say(`${n.padEnd(width)}  ${holder(n).padEnd(hw)}  ${sitesOf(store.get(n)!)}${forProducts(store.get(n)!, deps)}${who !== '' ? `  needed by ${who}` : ''}`.trimEnd());
+    const { name, environment } = nameOfEntry(n);
+    const who = whoNeeds(environment === undefined ? needs : needs.filter((r) => r.environment?.id === environment), name);
+    say(`${labelOf(n).padEnd(width)}  ${holder(n).padEnd(hw)}  ${sitesOf(store.get(n)!)}${forProducts(store.get(n)!, deps)}${who !== '' ? `  needed by ${who}` : ''}`.trimEnd());
   }
   for (const line of missingSecrets(needs, store)) say(line);
   return 0;
@@ -321,13 +358,22 @@ const forProducts = (s: NamedSecret, deps: SecretsCommandDeps): string =>
   s.products !== undefined ? `, for ${productKeys(s.products, deps).join(', ')} only` : (deps.products?.() ?? []).length > 0 ? ', for every product on this computer' : '';
 
 const whoNeeds = (needs: readonly SignInNeed[], name: string): string =>
-  needs.filter((r) => r.names.includes(name)).map((r) => `${r.roleName} (${r.product})`).join(', ');
+  [...new Set(needs.filter((r) => r.names.includes(name)).map((r) => `${r.roleName} (${r.product})`))].join(', ');
 
-/** One line for each name a role needs and the runner doesn't have, saying who needs it and how to add it. Names only. */
+/**
+ * One line for each name a role needs and the runner doesn't have, saying who needs it and how to add it. Names only. When some of the environments that need it have a value of
+ * their own and there is none for any environment, one line for each that has none.
+ */
 export function missingSecrets(needs: readonly SignInNeed[], store: Pick<SecretStore, 'names'>): string[] {
   const have = new Set(store.names());
-  const missing = [...new Set(needs.flatMap((r) => r.names))].filter((n) => !have.has(n)).sort();
-  return missing.map((n) => `Missing: ${n}, needed by ${whoNeeds(needs, n)}. ${setHint(n)}`);
+  return [...new Set(needs.flatMap((r) => r.names))].sort().flatMap((n) => {
+    if (have.has(n)) return [];
+    const needing = needs.filter((r) => r.names.includes(n));
+    const lacking = needing.filter((r) => r.environment === undefined || !have.has(entryOf(n, r.environment.id)));
+    if (lacking.length === needing.length) return [`Missing: ${n}, needed by ${whoNeeds(needing, n)}. ${setHint(n)}`];
+    const each = new Map(lacking.flatMap((r) => (r.environment !== undefined ? [[r.environment.id, r.environment] as const] : [])));
+    return [...each.values()].map((e) => `Missing: ${n} for ${e.name}, needed by ${whoNeeds(lacking.filter((r) => r.environment?.id === e.id), n)}. ${setHint(n, e)}`);
+  });
 }
 
 /**

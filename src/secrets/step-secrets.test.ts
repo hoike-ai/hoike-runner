@@ -35,10 +35,10 @@ const lockout: JourneyStep[] = [
 
 const jobOf = (steps: JourneyStep[], secrets?: string[]): Job => ({
   contract: CONTRACT_VERSION, jobId: 'job1', leaseId: 'lease1', kind: 'journey', capture: 'light', maxSeconds: 60,
-  target: { product: { id: 'p' }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], refusedHosts: [] },
+  target: { product: { id: 'p' }, environment: { id: 'e', name: 's' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], refusedHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
   ...(secrets !== undefined ? { secrets } : {}),
-  work: { journeyId: 'j', name: 'lockout', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps },
+  work: { journeyId: 'j', name: 'lockout', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps },
 } as unknown as Job);
 
 async function run(job: Job, o: { secrets?: SecretStore; keyType?: 'customer' | 'hosted' } = {}) {
@@ -113,6 +113,26 @@ describe('a secret saved for other products', () => {
       expect(finished.status, JSON.stringify(finished)).toBe('passed');
       expect(typed.some((e) => e.payload === PASSWORD)).toBe(true);
     }
+  });
+});
+
+describe('a secret saved for one environment', () => {
+  const OF_STAGING = `st-${randomBytes(8).toString('hex')}`;
+  const typedBy = async (held: Parameters<typeof secretStoreOf>[0]): Promise<string[]> =>
+    (await run(jobOf(lockout, ['lockout_password']), { secrets: secretStoreOf(held) })).typed.filter((e) => e.kind === 'fill').map((e) => String(e.payload)).slice(1);
+
+  it('is typed before the one that is for any environment, by that environment’s job alone', async () => {
+    expect(await typedBy({ lockout_password: PASSWORD, 'lockout_password@e': OF_STAGING })).toEqual([OF_STAGING]);
+    expect(await typedBy({ lockout_password: PASSWORD, 'lockout_password@other': OF_STAGING })).toEqual([PASSWORD]);
+  });
+
+  it('is, for another environment’s job, one that is not saved', async () => {
+    const other = await run(jobOf(lockout, ['lockout_password']), { secrets: secretStoreOf({ 'lockout_password@other': OF_STAGING }) });
+    expect(other).toMatchObject({ browsers: 0, finished: { status: 'error', summary: { error: 'missing_secrets' } } });
+  });
+
+  it('falls to the one for any environment when it is for another product', async () => {
+    expect(await typedBy({ lockout_password: PASSWORD, 'lockout_password@e': { value: OF_STAGING, products: ['ledger'] } })).toEqual([PASSWORD]);
   });
 });
 

@@ -47,7 +47,7 @@ describe.skipIf(!BIN)('the step engine over a real browser', () => {
     const port = String((server.address() as AddressInfo).port);
     base = `http://127.0.0.1:${port}`;
     outside = `http://localhost:${port}`;
-    driver = withOriginGuard(withSemanticSig(withSettleOnNavigate(raw), { role: 'leader' }), [base], base);
+    driver = withOriginGuard(withSemanticSig(withSettleOnNavigate(raw)), [base], base);
   });
   afterAll(async () => {
     await raw.close().catch(() => undefined);

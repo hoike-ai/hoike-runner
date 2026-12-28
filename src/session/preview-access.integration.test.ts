@@ -84,12 +84,12 @@ describe.skipIf(!AB_BIN)('a protected preview, in a real browser', () => {
   const jobOf = (id: string, signIn: object = { how: 'visitor', role: 'anonymous' }): Job => ({
     contract: CONTRACT_VERSION, jobId: id, leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 100, secrets: 'steps' in signIn ? ['owner_password'] : [],
     target: {
-      product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${preview.origin}/`, baseUrls: { web: `${preview.origin}/` }, allowedOrigins: [preview.origin], refusedHosts: [],
+      product: { id: 'books' }, environment: { id: 'e', name: 'staging' }, baseUrl: `${preview.origin}/`, baseUrls: { web: `${preview.origin}/` }, allowedOrigins: [preview.origin], refusedHosts: [],
       previewAccess: { origin: preview.origin, header: HEADER, secret: 'preview_bypass' },
     },
     signIn, safety: { writes: 'none', rules: readOnlyRules([preview.origin]) }, browser: { device: 'Desktop' },
     work: {
-      journeyId: 'j', name: 'Look', role: 'steps' in signIn ? 'owner' : 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [
+      journeyId: 'j', name: 'Look', role: 'steps' in signIn ? 'owner' : 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [
         { id: 's1', event: { kind: 'navigate', payload: '/?again=1' }, checks: [{ kind: 'text', contains: 'All asked' }] },
         { id: 's2', event: { kind: 'navigate', payload: '/echo' }, checks: [{ kind: 'text', contains: HEADER }] },
       ],

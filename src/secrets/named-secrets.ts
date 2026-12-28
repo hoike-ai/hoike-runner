@@ -10,7 +10,7 @@ import type { SecretStore } from './store.js';
 // The wall between a secret's value and everything else. It goes directly around the browser, under every other wrapper: above it a step, an
 // event, an error and a log only ever hold `{{secret.name}}`, and the value exists for the one keystroke. What the page shows comes back through here too, so a page that repeats the
 // value (a "signed in as" line, a visible password) reads `[redacted]` before anything can keep it.
-//   - It types only the secrets the job lists (`secretsForJob`), saved for the job's product (`secretsForProduct`): any other name reads as one that is not saved.
+//   - It types only the secrets the job lists (`secretsForJob`), saved for the job's product and environment (`secretsAt`): any other name reads as one that is not saved.
 //   - It types a value only where its owner said it may be typed: the secret's own sites, or else the app's sites (`siteless`) and the sites allowed on this computer.
 //   - It types none in a browser in which a script ran: a script can leave a listener behind that reads the next field.
 //   - While a field shows a value in plain text (a user name, a password made visible), no script and no raw read runs. A hidden field is the script fence's to notice.

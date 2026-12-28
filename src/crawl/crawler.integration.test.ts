@@ -1,5 +1,5 @@
 import { describe, it, expect, afterAll } from 'vitest';
-import { crawl } from './crawler.js';
+import { crawl, type CrawledPage } from './crawler.js';
 import { createAgentBrowserDriver } from '../medium/browser/agent-browser-driver.js';
 import { withSemanticSig } from '../medium/browser/semantic-sig.js';
 import { withSettleOnNavigate } from '../medium/browser/settle.js';
@@ -14,7 +14,7 @@ import { AgentBrowserCli } from '../medium/browser/cli.js';
 describe.skipIf(!process.env['ENGINE_LIVE_CRAWL'])('live anonymous crawl', () => {
   const sessionName = `qa-anon-crawl-${Date.now()}`;
   const raw = createAgentBrowserDriver(sessionName);
-  const driver = withSemanticSig(withSettleOnNavigate(raw), { role: 'anonymous' });
+  const driver = withSemanticSig(withSettleOnNavigate(raw));
 
   afterAll(async () => {
     try {
@@ -25,27 +25,15 @@ describe.skipIf(!process.env['ENGINE_LIVE_CRAWL'])('live anonymous crawl', () =>
   });
 
   it(
-    'discovers at least one node, all edge.from sigs are in graph.nodes, and crawl stays same-origin',
+    'finds at least one page, each address once, and stays on its origin',
     async () => {
-      const graph = await crawl(driver, {
-        startUrl: 'http://localhost:5040/',
-        maxStates: 5,
-        maxDepth: 2,
-      });
-
-      console.info('[crawl] nodes:', graph.nodes.length, 'edges:', graph.edges.length);
-      console.info('[crawl] node list:', graph.nodes);
-
-      expect(graph.nodes.length).toBeGreaterThanOrEqual(1);
-
-      const nodeSet = new Set(graph.nodes);
-      for (const edge of graph.edges) {
-        expect(nodeSet.has(edge.from)).toBe(true);
-      }
-      // Same-origin bound is enforced structurally in crawler.ts and unit-tested
-      // in crawler.test.ts. The live test confirms the crawl completes without
-      // ERR_ABORTED and that no external nodes were enqueued (all nodes are
-      // reachable only by following same-origin links from localhost:5040).
+      const pages: CrawledPage[] = [];
+      const { skipped } = await crawl(driver, { startUrls: ['http://localhost:5040/'], maxPages: 5, maxDepth: 2, onDone: (p) => { pages.push(p); } });
+      const addresses = pages.map((p) => p.snapshot.url);
+      console.info('[crawl] pages:', addresses, 'skipped:', skipped);
+      expect(pages.length).toBeGreaterThanOrEqual(1);
+      expect(new Set(addresses).size).toBe(pages.length);
+      expect(new Set(addresses.map((a) => new URL(a).origin))).toEqual(new Set(['http://localhost:5040']));
     },
     180_000,
   );

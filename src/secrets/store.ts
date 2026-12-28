@@ -15,6 +15,9 @@ import { STORE_KINDS, STORE_NAMES, SecureStoreError, storeOf, type StoreKind } f
 //                                                {"admin_password": {"store": "keychain", "sites": ["https://login.example-idp.test"]}}
 // `secrets set` also records which products' jobs may use it (their ids, from this computer's setup): {"admin_password": {"store": "keychain", "products": ["…"]}}.
 // One with no `products` (set before they were recorded, or by hand) is for every product this computer runs jobs for.
+// A test account may have another password in another environment: `secrets set admin_password --environment Staging` keeps a second value, under the name and the environment's id:
+//                                                {"admin_password": "…", "admin_password@env_1": {"value": "…"}}
+// A job on that environment enters it; every other job enters the one with no environment.
 
 export interface NamedSecret {
   value: string;
@@ -45,6 +48,13 @@ export class SecretsError extends Error {
 }
 
 export const SECRET_NAME = /^[a-z][a-z0-9_]{0,59}$/;
+/** What a value is kept under: its name, and for one environment's value the environment's id too. */
+const ENTRY = /^([a-z][a-z0-9_]{0,59})(?:@([A-Za-z0-9][A-Za-z0-9_.:-]{0,199}))?$/;
+export const entryOf = (name: string, environment?: string): string => (environment === undefined ? name : `${name}@${environment}`);
+export const nameOfEntry = (entry: string): { name: string; environment?: string } => {
+  const [, name = entry, environment] = ENTRY.exec(entry) ?? [];
+  return { name, ...(environment !== undefined ? { environment } : {}) };
+};
 export const ENV_PREFIX = 'HOIKE_SECRET_';
 
 /** A secret whose value the computer's secure store keeps: the file holds where, and the sites. */
@@ -72,7 +82,7 @@ export function secretStoreOf(secrets: Readonly<Record<string, string | NamedSec
   const all = new Map<string, NamedSecret>();
   for (const [name, s] of Object.entries(secrets)) {
     const secret = typeof s === 'string' ? { value: s } : s;
-    if (!SECRET_NAME.test(name)) throw new SecretsError(`"${name.slice(0, 60)}" is not a secret name: use lower-case letters, digits and _, starting with a letter.`);
+    if (!ENTRY.test(name)) throw new SecretsError(`"${name.slice(0, 60)}" is not a secret name: use lower-case letters, digits and _, starting with a letter.`);
     // A shorter value cannot be told from ordinary text, so it could not be kept out of a result.
     if (secret.value.length < MIN_SECRET_LENGTH) throw new SecretsError(`The secret ${name} is shorter than ${String(MIN_SECRET_LENGTH)} characters, so it could not be kept out of results. Use a longer one.`);
     if (/[\r\n]/.test(secret.value)) throw new SecretsError(`The secret ${name} has a line break in it, which cannot be typed into a field.`);
@@ -92,7 +102,7 @@ export function parseSecretsFile(text: string, file: string): Record<string, Fil
   const parsed = fileSchema.safeParse(raw);
   if (!parsed.success) {
     const name = parsed.error.issues[0]?.path[0];
-    throw new SecretsError(`The secrets file ${file} is not valid${typeof name === 'string' && SECRET_NAME.test(name) ? ` at ${name}` : ''}: each name has a text, or { "value": a text, "origins": ["https://…"] } or { "value": a text, "sites": ["https://…"] }.`);
+    throw new SecretsError(`The secrets file ${file} is not valid${typeof name === 'string' && ENTRY.test(name) ? ` at ${name}` : ''}: each name has a text, or { "value": a text, "origins": ["https://…"] } or { "value": a text, "sites": ["https://…"] }.`);
   }
   const out: Record<string, FileEntry> = {};
   for (const [name, s] of Object.entries(parsed.data)) {
@@ -121,12 +131,15 @@ export const placesOf = (e: { origins?: readonly string[] | undefined; sites?: r
 });
 
 /**
- * The secrets a job for `product` may use: one bound to other products reads as not saved, through the same lookup as a name nobody saved. Every value stays in `values()`, so
- * redaction still takes out all of them.
+ * The secrets a job on `at` may use, each under its name: its environment's own value, else the one for any environment. One bound to other products, or saved for another
+ * environment only, reads as not saved, through the same lookup as a name nobody saved. Every value stays in `values()`, so redaction still takes out all of them.
+ * With no `at` (Claude using this runner directly, where no job names a product or an environment), the values for any environment.
  */
-export function secretsForProduct(store: SecretStore, product: string): SecretStore {
-  const mine = (name: string): boolean => { const p = store.get(name)?.products; return p === undefined || p.includes(product); };
-  return { names: () => store.names().filter(mine), get: (name) => (mine(name) ? store.get(name) : undefined), values: () => store.values() };
+export function secretsAt(store: SecretStore, at?: { product: string; environment: string }): SecretStore {
+  const get = (name: string): NamedSecret | undefined =>
+    (at === undefined ? [name] : [entryOf(name, at.environment), name]).map((e) => store.get(e)).find((s) => s !== undefined && (at === undefined || (s.products?.includes(at.product) ?? true)));
+  const names = (): string[] => [...new Set(store.names().map((e) => nameOfEntry(e).name))].filter((n) => get(n) !== undefined);
+  return { names, get: (name) => (SECRET_NAME.test(name) ? get(name) : undefined), values: () => store.values() };
 }
 
 const SESSION_VALUE = 'session-value-';

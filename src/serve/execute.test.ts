@@ -21,10 +21,10 @@ const specOf = (path: string): FixtureSpec => ({
 });
 const jobOf = (path: string, over: { capture?: 'light' | 'full' } = {}): Job => ({
   contract: CONTRACT_VERSION, jobId: 'job1', leaseId: 'lease1', kind: 'journey', capture: over.capture ?? 'full', maxSeconds: 60,
-  target: { product: { id: 'p' }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE], refusedHosts: [] },
+  target: { product: { id: 'p' }, environment: { id: 'e', name: 's' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE], refusedHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
   work: {
-    journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, pictures: [], steps: [{ event: { kind: 'navigate', payload: path } }],
+    journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, pictures: [], steps: [{ event: { kind: 'navigate', payload: path } }],
     checks: [],
   },
 } as unknown as Job);
@@ -43,6 +43,34 @@ describe('a job\'s checks', () => {
     expect(finished).toMatchObject({ status: 'failed', summary: { failedSteps: [0] } });
     expect(steps[0]!.screenChecks.find((c) => c.checkId === 'ui/no-error-surface')?.status).toBe('fail');
     expect((await run('/a')).finished.status).toBe('passed');
+  });
+});
+
+describe('a first page that never settles', () => {
+  /** Its look is another one each time it is read. */
+  const restless = (): FixtureDriver => {
+    const d = new FixtureDriver(specOf('/a'));
+    const read = d.snapshot.bind(d);
+    let n = 0;
+    d.snapshot = async () => ({ ...(await read()), sig: `look ${String(++n)}` });
+    return d;
+  };
+  const ended = async (job: Job): Promise<JobEvent[]> => {
+    const events: JobEvent[] = [];
+    const execute = makeExecutor({ keyType: 'customer', version: '1.0.0', env: {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }], createDriver: restless });
+    await execute(job, { emit: async (e) => { events.push(e); }, signal: new AbortController().signal, lost: false, exchange: async () => ({ state: 'lost', commands: [] }) });
+    return events;
+  };
+
+  it('is told of by a crawl, which does not end there', async () => {
+    const crawl = { ...jobOf('/a'), kind: 'crawl', work: { role: 'anonymous', startUrls: [`${SITE}/`], stopWhenFull: true, checks: [] } } as unknown as Job;
+    const events = await ended(crawl);
+    expect(events.at(-1)).toMatchObject({ type: 'finished', status: 'passed', skipped: [{ address: `${SITE}/`, reason: 'unsettled' }] });
+    expect(events.filter((e) => e.type === 'step')).toHaveLength(1);
+  });
+
+  it('ends any other job', async () => {
+    expect((await ended(jobOf('/a'))).at(-1)).toMatchObject({ type: 'finished', status: 'error', summary: { error: 'runner_error' } });
   });
 });
 

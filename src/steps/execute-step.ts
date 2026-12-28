@@ -9,6 +9,7 @@ import { linkLeavesEnvironment } from '../screens/link-guard.js';
 import type { CheckOutcome, MatchedBranch, PageState, StepContext, StepOutcome } from './types.js';
 import type { StepObservation } from '../replay/scrub.js';
 import { isAllowedUrl } from '../net/origin.js';
+import { withoutQuery } from '../net/refused-address.js';
 import { ACTIONABLE_KINDS, actionTimeoutOf, awaitActionable } from './actionable.js';
 import { checkOutcomeOf, type EvalEnv, type PredicateResult, evaluateCondition } from './conditions.js';
 import { describeConditionClause, skipReason } from './describe-condition.js';
@@ -528,7 +529,7 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
       const link = await linkLeavesEnvironment(driver, r.event.target.ref, ctx.allowedOrigins);
       if (link.leaves) {
         diffs.push({
-          kind: 'ui-mismatch', expected: 'a link on this environment', actual: link.href ?? 'unknown address',
+          kind: 'ui-mismatch', expected: 'a link on this environment', actual: link.href !== undefined ? withoutQuery(link.href) : 'unknown address',
           message: `the link leads outside this environment, so it was not clicked${link.why ? ` (${link.why})` : ''}`,
           ...elementOf(acting.acted),
         });
@@ -634,7 +635,7 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
 
   // A script or a raw command can load another page: never leave the environment (the origin guard, after the fact).
   if (ctx.allowedOrigins !== undefined && isAllowedUrl(before.url, ctx.allowedOrigins) && !isAllowedUrl(after.url, ctx.allowedOrigins)) {
-    diffs.push({ kind: 'ui-mismatch', expected: 'a page on this environment', actual: after.url, message: 'the step left this environment, so the browser was sent back' });
+    diffs.push({ kind: 'ui-mismatch', expected: 'a page on this environment', actual: withoutQuery(after.url), message: 'the step left this environment, so the browser was sent back' });
     try {
       await driver.open(before.url);
       after = await readState();

@@ -9,7 +9,7 @@ import { ConfigError } from '../serve/config.js';
 import { describeError } from '../serve/describe-error.js';
 import type { Job } from '../contract/index.js';
 import { jobFailed, makeExecutor, type ExecutorDeps } from '../serve/execute.js';
-import { CUSTOMER_KINDS, Pool, serve, type JobExecutor, type ServeOptions } from '../serve/serve.js';
+import { Pool, serve, type JobExecutor, type ServeOptions } from '../serve/serve.js';
 import { findAgentBrowser, findChrome, readStartOptions, thisMachine, waitForApp, type AppCheck, type Machine, type StartOptions } from './preflight.js';
 import { LOOK_EVERY_MS, type HeldJob, type Taken } from './requests.js';
 
@@ -157,7 +157,7 @@ export async function startRunner(deps: StartDeps): Promise<number> {
   const concurrency = products[0]!.options.config.concurrency;
   const pool = new Pool(concurrency);
   const savedSessions = deps.savedSessions ?? savedSessionsOf(env);
-  // One executor for every product: a job sees only its own product's secrets (`secretsForProduct`, in the executor), whichever loop claimed it.
+  // One executor for every product: a job sees only its own product's secrets (`secretsAt`, in the executor), whichever loop claimed it.
   const execute = deps.execute ?? makeExecutor({ keyType: 'customer', version: deps.version, env, settings: loaded.settings, secrets, maxSessions: concurrency, ...(savedSessions !== undefined ? { savedSessions } : {}), ...deps.executor });
   if (secrets.names().length > 0) log(`secrets by name: ${secrets.names().join(', ')}`);
   if (deps.products !== undefined) log(`Hoʻike runner ${deps.build ?? deps.version}. Serving ${products.map((p) => `${p.name} (${p.options.app.origin})`).join(', ')} in ${chrome.path}.`);
@@ -367,7 +367,7 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
   dropRetiredSessions(shared.savedSessions, own, await warnMissingSecrets({ ...(inner.signInNames !== undefined ? { signInNames: () => inner.signInNames!() } : {}) }, shared.secrets, log), log);
   try {
     const served = await serve({
-      client, config, version: deps.version, platform: `${platform()}-${arch()}`, kinds: CUSTOMER_KINDS,
+      client, config, version: deps.version, platform: `${platform()}-${arch()}`,
       execute, signal: shared.signal, log, hoikeUrl: config.url, pool: shared.pool, secretValues: () => shared.secrets.values(),
       ...(shared.drain !== undefined ? { drain: shared.drain } : {}),
       ...(deps.sleep ? { sleep: deps.sleep } : {}),

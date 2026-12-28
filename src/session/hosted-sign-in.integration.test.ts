@@ -53,13 +53,13 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
     };
     const job = {
       contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 100, secrets: ['password'],
-      target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: `${origin}/`, baseUrls: { web: `${origin}/` }, allowedOrigins: [origin], refusedHosts: [] },
+      target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging' }, baseUrl: `${origin}/`, baseUrls: { web: `${origin}/` }, allowedOrigins: [origin], refusedHosts: [] },
       signIn: {
         how: 'recipe', role: 'member', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }],
         steps: [{ event: { kind: 'navigate', payload: '/sign-in' } }, { event: { kind: 'click' }, targetName: 'Accept cookies' }, { event: { kind: 'fill', payload: '{{secret.password}}' }, targetName: 'Password' }, { event: { kind: 'click' }, targetName: 'Sign in', locator: { role: 'button' } }],
       },
       safety: { writes: 'none', rules: readOnlyRules([origin]) }, browser: { device: 'Desktop' },
-      work: { journeyId: 'j', name: 'Look', role: 'member', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], steps: [] },
+      work: { journeyId: 'j', name: 'Look', role: 'member', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [] },
     } as unknown as Job;
     const browser = await openSessionBrowser(job, {
       settings: DEFAULT_RUNNER_SETTINGS, env: priv.env, createDriver, secrets: secretStoreOf({ password: PASSWORD }), signInWritesOnce: true, secretsFromHoike: true,

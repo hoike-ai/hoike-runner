@@ -39,10 +39,10 @@ describe.skipIf(!AB_BIN)('a writing journey whose page also calls another host, 
     const origin = `http://localhost:${port}`;
     const job = {
       contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 100,
-      target: { product: { id: 'p' }, environment: { id: 'e', name: 'staging', kind: 'tested' }, baseUrl: origin, baseUrls: { web: origin }, allowedOrigins: [origin], refusedHosts: [] },
+      target: { product: { id: 'p' }, environment: { id: 'e', name: 'staging' }, baseUrl: origin, baseUrls: { web: origin }, allowedOrigins: [origin], refusedHosts: [] },
       signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'open', rules: readOnlyRules([origin]) }, browser: { device: 'Desktop' },
       work: {
-        journeyId: 'j', name: 'Buy', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [],
+        journeyId: 'j', name: 'Buy', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [],
         steps: [{ event: { kind: 'click' }, targetName: button, locator: { role: 'button' }, ...(button === 'Buy' ? { checks: [{ kind: 'text', contains: 'Done' }] } : {}) }],
       },
     } as unknown as Job;

@@ -6,7 +6,7 @@ import type { ResolvedTarget } from '../screens/identity.js';
 import { INSPECT_VERBS } from '../session/inspect-target.js';
 import { EXTRA_NAMES, type ChangeSummary, type ProposedCheck, type ScreenExtras, type ScreenView, type StepOutcome, type StoryProgress } from '../steps/types.js';
 import { countSchema, idSchema, objectOf, sha256Schema, timeSchema, type SchemaOf } from './parts.js';
-import { candidateFields, checkOutcome, diff, guardSkip, matchedBranch, nativeDialog, observation, page, write, type PageElement, type ReportedObservation } from './result.js';
+import { candidateFields, checkOutcome, diff, guardSkip, matchedBranch, nativeDialog, observation, page, visitsSchema, write, type PageElement, type ReportedObservation, type Visit } from './result.js';
 import { box, engineEvent, landmark, refusedAddress, sizeSchema } from './shared.js';
 import { CONTRACT_VERSION } from './version.js';
 
@@ -28,8 +28,8 @@ const keyed = {
   /** A command that arrives twice is done once: the second is given the first one's answer. */
   commandId: idSchema,
 };
-/** What the `{{gen.*}}` tokens stand for. Never a secret. `fixture` is always empty: a runner in the field refuses a command without it. */
-const templates = z.object({ fixture: z.record(z.string()), tag: z.string().min(1).max(40) }).strict();
+/** What the `{{gen.*}}` tokens stand for. Never a secret. */
+const templates = z.object({ tag: z.string().min(1).max(40) }).strict();
 const look = {
   detail: z.enum(['summary', 'normal', 'full']).optional(),
   extras: z.array(z.enum(EXTRA_NAMES)).max(EXTRA_NAMES.length).optional(),
@@ -135,7 +135,7 @@ const screen = objectOf<SessionScreen>()({
 
 export interface SessionPage { url: string; route: string; sig: string; elements: PageElement[] }
 /** A step's outcome without the two page snapshots, which hold what is in the fields: the pages are sent as the screens library keeps them. */
-export type SessionStepOutcome = Omit<StepOutcome, 'before' | 'after' | 'observation'> & { before: SessionPage; after: SessionPage; observation?: ReportedObservation };
+export type SessionStepOutcome = Omit<StepOutcome, 'before' | 'after' | 'observation'> & { before: SessionPage; after: SessionPage; visits: Visit[]; observation?: ReportedObservation };
 const changes = objectOf<ChangeSummary>()({
   none: z.boolean(), url: z.object({ from: z.string(), to: z.string() }).strict().optional(), newScreen: z.boolean(),
   dialogsOpened: z.array(z.string()), dialogsClosed: z.array(z.string()), added: z.array(z.string()), removed: z.array(z.string()),
@@ -147,7 +147,7 @@ const changes = objectOf<ChangeSummary>()({
 const outcome = objectOf<SessionStepOutcome>()({
   status: z.enum(['pass', 'fail', 'skipped']), reason: z.string().optional(), action: z.string(), event: engineEvent.optional(),
   target: objectOf<ResolvedTarget>()({ ...candidateFields, ref: z.string() }).optional(),
-  before: page, after: page, changes, checks: z.array(checkOutcome), observation: observation.optional(), writes: z.array(write), diffs: z.array(diff), recordable: step,
+  before: page, after: page, /** The pages the step was on, the one it ended on last. */ visits: visitsSchema, changes, checks: z.array(checkOutcome), observation: observation.optional(), writes: z.array(write), diffs: z.array(diff), recordable: step,
   timing: objectOf<StepOutcome['timing']>()({ actMs: z.number(), waitMs: z.number(), totalMs: z.number(), readyMs: z.number().optional() }),
   /** What a script or a raw command answered, scrubbed and cut. Only a live session has it: somebody asked for it. */
   result: z.unknown(),
@@ -188,7 +188,7 @@ export type BrowserEnding = (typeof BROWSER_ENDS)[number];
 const answered = { contract: z.literal(CONTRACT_VERSION), jobId: idSchema, commandId: idSchema, at: timeSchema };
 const ok = { ...answered, ok: z.literal(true) };
 const doneSchema = z.discriminatedUnion('kind', [
-  z.object({ ...ok, kind: z.literal('open'), ...seen }).strict(),
+  z.object({ ...ok, kind: z.literal('open'), /** The page it opened on. Absent when it could not be read. */ visits: visitsSchema.optional(), ...seen }).strict(),
   z.object({
     ...ok, kind: z.literal('execute'), outcomes: z.array(outcome),
     /** The step it stopped at, when it did not run them all, and why when the browser could not go on. */

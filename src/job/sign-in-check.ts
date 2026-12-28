@@ -22,7 +22,7 @@ export function journeyOfSignInCheck(job: SignInCheckJob): JourneyJob {
       role,
       steps: [{ id: 's1', event: { kind: 'navigate', payload: startPath }, note: `Open ${startPath} as ${role}` }],
       window: {},
-      templates: { fixture: {}, tag: 'signin' },
+      templates: { tag: 'signin' },
       checks: [],
     },
   };

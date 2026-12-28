@@ -267,7 +267,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
       return v.ok || v.rule === 'stay_on_allowed_origins' ? undefined : v.why; // the origin guard has its own words for an address outside
     };
     const driver = withScriptFence(
-      withOriginGuard(withSemanticSig(withSettleOnNavigate(d), { role: job.work.role }), allowedOrigins, target.baseUrl, refuse, { identityOrigins: rules.identityOrigins }),
+      withOriginGuard(withSemanticSig(withSettleOnNavigate(d)), allowedOrigins, target.baseUrl, refuse, { identityOrigins: rules.identityOrigins }),
       { beforeProgram: () => fence.freeze() },
     );
     return { driver, fence, allowedOrigins, writePolicy: writePolicyOf(rules, mode), close, kill, lost: () => !ours && d.closedReason?.() !== undefined };

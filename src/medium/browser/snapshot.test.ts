@@ -61,7 +61,6 @@ describe('parseSnapshot regions (real snapshot -c)', () => {
     const interactive = parseSnapshot(load('snapshot-pricing-i'), 'file:///fixture/pricing.html');
     const strip = (s: typeof pricing) => ({ ...s, elements: [...s.elements].sort((a, b) => a.ref.localeCompare(b.ref)).map(({ ref, role, name }) => ({ ref, role, ...(name !== undefined ? { name } : {}) })) });
     expect(structuralSignature(strip(pricing))).toBe(structuralSignature(strip(interactive)));
-    expect(structuralSignature(pricing)).toBe(structuralSignature({ ...pricing, elements: pricing.elements.map(({ region: _r, ...rest }) => rest) }));
   });
 
   it('handles unnamed landmarks, escaped quotes and an iframe', () => {

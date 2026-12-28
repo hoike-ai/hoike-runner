@@ -61,12 +61,11 @@ function lowerFirst(s: string): string {
   return s.length > 0 ? s[0]!.toLowerCase() + s.slice(1) : s;
 }
 
-/** What a journey step does and where it should land. `screenName` is the expected screen's name when known. */
+/** What a journey step does and where it should land. `screenName`: the screen it is expected to land on. */
 export function describeStep(step: JourneyStep, screenName?: string): string {
   let out = describeAction(step);
   if (step.when !== undefined) out = `If ${describeConditionClause(step.when.if)}: ${lowerFirst(out)}`;
   if (step.wait !== undefined) out += `, then waits until ${describeConditionClause(step.wait.for)}`;
-  if (step.expectedScreenId !== undefined) out += `, landing on screen ${screenName ?? step.expectedScreenId}`;
-  if (step.expectedSig !== undefined) out += ', matching its recorded look';
+  if (screenName !== undefined) out += `, landing on ${screenName}`;
   return out;
 }

@@ -3,6 +3,7 @@ import type { Diff, EngineEvent } from '../core/types.js';
 import type { JourneyStep, TargetLocator } from '../control/types.js';
 import { nearNames, sameName } from '../control/near.js';
 import { isAllowedUrl } from '../net/origin.js';
+import { withoutQuery } from '../net/refused-address.js';
 import { candidateOf, identify, matchesRegion, regionLabel, targetOf, type Candidate, type IdentifiedElement, type ResolvedTarget } from './identity.js';
 
 export type ResolvedStep =
@@ -145,7 +146,7 @@ export function resolveStep(step: JourneyStep, pre: A11ySnapshot, baseUrl?: stri
   if (allowedOrigins !== undefined && event.kind === 'navigate') {
     const target = typeof event.payload === 'string' ? event.payload : '';
     if (!isAllowedUrl(target, allowedOrigins)) {
-      return stepFailure(`navigating to "${target}" is outside this environment, so the step was not performed`, [...allowedOrigins], target);
+      return stepFailure(`navigating to "${withoutQuery(target)}" is outside this environment, so the step was not performed`, [...allowedOrigins], withoutQuery(target));
     }
   }
 

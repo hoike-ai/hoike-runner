@@ -341,8 +341,6 @@ const journeyStep = () =>
       event: hinted({ kind: z.enum(EVENT_KINDS), target: hinted({ ref: z.string() }, 'an event target').optional(), payload: z.unknown().optional() }, 'a step\'s event', EVENT_ADVICE),
       targetName: z.string().optional(),
       locator: targetLocatorSchema.optional(),
-      expectedSig: z.string().optional(),
-      expectedScreenId: z.string().regex(/^scr_[0-9a-f]{16}$/).optional(),
       ...liveStepFields,
     },
     'a step',
@@ -356,15 +354,13 @@ export const journeyStepSchema = journeyStep().superRefine(refuseCapturePoint);
 /** The same, for a capture context (a capture-set recipe, a state recipe or a capture target). Not wired to any route until phase 2. */
 export const captureContextStepSchema = journeyStep();
 
-/** The MCP flavour: the event kind is a free string (the route vets it), the screen id is not pattern-checked. A field it does not list is refused, never dropped. */
+/** The MCP flavour: the event kind is a free string (the route vets it). A field it does not list is refused, never dropped. */
 const mcpStep = () =>
   hinted(
     {
       event: hinted({ kind: z.string().min(1), target: hinted({ ref: z.string() }, 'an event target').optional(), payload: z.unknown().optional() }, 'a step\'s event', EVENT_ADVICE),
       targetName: z.string().optional(),
       locator: targetLocatorSchema.optional(),
-      expectedSig: z.string().optional(),
-      expectedScreenId: z.string().optional(),
       ...liveStepFields,
     },
     'a step',

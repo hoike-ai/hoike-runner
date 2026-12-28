@@ -41,11 +41,9 @@ describe('describeInvariant', () => {
 });
 
 describe('describeStep', () => {
-  it('adds the expected landing screen and look', () => {
+  it('adds the screen it should land on', () => {
     const step = { event: { kind: 'click' as const }, targetName: 'Pricing' };
     expect(describeStep(step)).toBe('Click "Pricing"');
-    expect(describeStep({ ...step, expectedScreenId: 'scr_0123456789abcdef' })).toBe('Click "Pricing", landing on screen scr_0123456789abcdef');
-    expect(describeStep({ ...step, expectedScreenId: 'scr_0123456789abcdef' }, 'Pricing')).toBe('Click "Pricing", landing on screen Pricing');
-    expect(describeStep({ ...step, expectedSig: 'uss:v1:a' })).toBe('Click "Pricing", matching its recorded look');
+    expect(describeStep(step, 'Plans')).toBe('Click "Pricing", landing on Plans');
   });
 });

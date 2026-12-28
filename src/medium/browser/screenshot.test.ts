@@ -50,7 +50,7 @@ describe('driver screenshots', () => {
   });
 
   it('withSemanticSig forwards screenshot', async () => {
-    const d = withSemanticSig(new FixtureDriver(spec), { role: 'member' });
+    const d = withSemanticSig(new FixtureDriver(spec));
     expect((await d.screenshot!()).bytes).toBe(FIXTURE_PNG);
   });
 
@@ -60,7 +60,7 @@ describe('driver screenshots', () => {
   });
 
   it('wrappers leave screenshot absent when the inner driver has none', () => {
-    expect(withSemanticSig(base(), { role: 'm' }).screenshot).toBeUndefined();
+    expect(withSemanticSig(base()).screenshot).toBeUndefined();
     expect(withSettleOnNavigate(base()).screenshot).toBeUndefined();
   });
 });
@@ -93,10 +93,10 @@ describe('hrefOf', () => {
 
   it('wrappers forward hrefOf, and leave it absent when the inner driver has none', async () => {
     const spec2 = { start: 's', states: [{ sig: 's', url: 'http://x/', elements: [{ ref: '@e1', role: 'link', name: 'A', href: 'http://x/a' }] }], transitions: [] };
-    expect(await withSemanticSig(new FixtureDriver(spec2), { role: 'm' }).hrefOf!('@e1')).toBe('http://x/a');
+    expect(await withSemanticSig(new FixtureDriver(spec2)).hrefOf!('@e1')).toBe('http://x/a');
     expect(await withSettleOnNavigate(new FixtureDriver(spec2)).hrefOf!('@e1')).toBe('http://x/a');
     const bare: BrowserDriver = { open: async () => undefined, applyAuth: async () => undefined, snapshot: async () => ({ url: 'u', sig: 's', elements: [] }), dispatch: async () => undefined, close: async () => undefined };
-    expect(withSemanticSig(bare, { role: 'm' }).hrefOf).toBeUndefined();
+    expect(withSemanticSig(bare).hrefOf).toBeUndefined();
     expect(withSettleOnNavigate(bare).hrefOf).toBeUndefined();
   });
 });
@@ -182,11 +182,11 @@ describe('elementBoxes', () => {
   it('wrappers forward elementBoxes and leave it absent when the inner driver has none', async () => {
     const spec2 = { start: 's', states: [{ sig: 's', url: 'http://x/', elements: [{ ref: '@e1', role: 'link', name: 'A', box: { x: 1, y: 2, width: 3, height: 4 } }] }], transitions: [] };
     const want = { viewport: { width: 1280, height: 800 }, byRef: { '@e1': { role: 'link', name: 'A', box: { x: 1, y: 2, width: 3, height: 4 } } } };
-    expect(await withSemanticSig(new FixtureDriver(spec2), { role: 'm' }).elementBoxes!()).toEqual(want);
+    expect(await withSemanticSig(new FixtureDriver(spec2)).elementBoxes!()).toEqual(want);
     expect(await withSettleOnNavigate(new FixtureDriver(spec2)).elementBoxes!()).toEqual(want);
     expect(await withOriginGuard(new FixtureDriver(spec2), ['http://x'], 'http://x').elementBoxes!()).toEqual(want);
     const bare: BrowserDriver = { open: async () => undefined, applyAuth: async () => undefined, snapshot: async () => ({ url: 'u', sig: 's', elements: [] }), dispatch: async () => undefined, close: async () => undefined };
-    expect(withSemanticSig(bare, { role: 'm' }).elementBoxes).toBeUndefined();
+    expect(withSemanticSig(bare).elementBoxes).toBeUndefined();
     expect(withSettleOnNavigate(bare).elementBoxes).toBeUndefined();
     expect(withOriginGuard(bare, ['http://x'], 'http://x').elementBoxes).toBeUndefined();
   });

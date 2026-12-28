@@ -25,6 +25,14 @@ import { forwardOptional } from './forward.js';
 /** Raw verbs after which the page may have changed. */
 const SETTLE_AFTER_RAW: ReadonlySet<string> = new Set(['open', 'click', 'dblclick', 'back', 'forward', 'reload', 'pushstate', 'find']);
 
+/** The page kept changing for as long as it was watched. It is open, and can be read as it is at any moment. */
+export class PageUnsettledError extends Error {
+  constructor(snapshots: number) {
+    super(`withSettleOnNavigate: page did not settle after ${String(snapshots)} snapshots`);
+    this.name = 'PageUnsettledError';
+  }
+}
+
 export function withSettleOnNavigate(inner: BrowserDriver): BrowserDriver {
   /** Poll until two consecutive snapshots share the same sig (max 10 attempts). */
   async function awaitSettled(): Promise<void> {
@@ -35,7 +43,7 @@ export function withSettleOnNavigate(inner: BrowserDriver): BrowserDriver {
       if (next === prev) return; // stable
       prev = next;
     }
-    throw new Error(`withSettleOnNavigate: page did not settle after ${MAX} snapshots`);
+    throw new PageUnsettledError(MAX);
   }
 
   return {

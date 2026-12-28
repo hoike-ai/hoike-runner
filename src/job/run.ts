@@ -3,6 +3,7 @@ import type { FinishedEvent } from '../contract/result.js';
 import { runCrawlJob, type CrawlJobDeps } from './crawl.js';
 import { runJourneyJob, type JourneyJobDeps } from './journey.js';
 import { measuringOf } from './measure.js';
+import { runReachJob } from './reach.js';
 import { runSignInCheckJob } from './sign-in-check.js';
 
 // One entry for a runner that has been handed a job it has accepted (`acceptJob`): which half runs it. The caller has opened the browser and signed in as the job's role; it closes it.
@@ -29,6 +30,8 @@ export function runJob(job: Job, rawDeps: RunJobDeps): Promise<FinishedEvent> {
       return runSignInCheckJob(job, deps);
     case 'crawl':
       return runCrawlJob(job, deps);
+    case 'reach':
+      return runReachJob(job, deps);
     case 'session':
       return Promise.reject(new NotRunHere(job.kind));
   }

@@ -5,10 +5,11 @@ import { acceptJob, jobSecrets, type AcceptContext, type FinishedEvent, type Job
 import { DEFAULT_RUNNER_SETTINGS, sitesWritten, type RunnerSettings } from '../contract/safety.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import { runJob } from '../job/run.js';
+import { PageUnsettledError } from '../medium/browser/settle.js';
 import type { HostAccess } from '../net/host-forwarder.js';
 import { withSecretPathSegments } from '../replay/scrub.js';
 import type { SavedSessions } from '../secrets/saved-sessions.js';
-import { jobSecretsOf, secretsForProduct, type SecretStore } from '../secrets/store.js';
+import { jobSecretsOf, secretsAt, type SecretStore } from '../secrets/store.js';
 import { allProducts, configDirOf } from '../setup/files.js';
 import { Unreachable, openSessionBrowser, type SessionBrowser, type SessionDriverFactory } from '../session/browser.js';
 import { PreviewProtected, cannotOpenPreview, sentence } from '../session/preview-access.js';
@@ -133,8 +134,8 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       return;
     }
     const job = accepted.job;
-    // A customer's secret saved for other products is, for this job, one that is not saved: the same words, the same code, before any browser opens.
-    const secrets = held !== undefined && deps.keyType === 'customer' ? secretsForProduct(held, job.target.product.id) : held;
+    // A customer's secret saved for other products or another environment is, for this job, one that is not saved: the same words, the same code, before any browser opens.
+    const secrets = held !== undefined && deps.keyType === 'customer' ? secretsAt(held, { product: job.target.product.id, environment: job.target.environment.id }) : held;
     // A customer's runner may get this role's session from the login service instead of typing the recipe (`session/login-service.ts`). Its file is read for each job.
     let loginService: LoginService | undefined;
     if (deps.keyType === 'customer' && job.signIn.how === 'recipe') {
@@ -189,11 +190,13 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
         ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}),
       }, () => undefined);
       const { driver, writePolicy, fence } = browser;
-      await driver.open(job.target.baseUrl);
+      // A reach job opens the address itself: whether it opens is its result.
+      // A page that never settles is not the end of a crawl, which says so of each page that doesn't.
+      if (job.kind !== 'reach') await driver.open(job.target.baseUrl).catch((err: unknown) => { if (job.kind !== 'crawl' || !(err instanceof PageUnsettledError)) throw err; });
       await runJob(job, {
         driver, emit, runner: { version: deps.version, where: deps.keyType }, writePolicy,
         // A crawl that runs out of time keeps what it found: it stops by itself, and only a cancel cuts it short.
-        ...(job.kind === 'crawl' ? { signal: run.signal, beganAt } : { signal: limit.signal }), refused: (url) => fence.hasRefused(url), takeRefused: () => fence.takeRefused(),
+        ...(job.kind === 'crawl' ? { signal: run.signal, beganAt } : { signal: job.kind === 'reach' ? run.signal : limit.signal }), refused: (url) => fence.hasRefused(url), takeRefused: () => fence.takeRefused(),
         screenChecks: true,
         // With nowhere to send them, each step says so: a picture that is not there is never left unsaid.
         pictures: { keep: run.keepPicture ?? (async () => { throw new Error('this runner can’t send pictures'); }) },

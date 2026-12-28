@@ -37,12 +37,12 @@ class Browser extends FixtureDriver {
 const jobOf = (over: { kind?: 'journey' | 'sweep'; steps?: unknown[]; locked?: boolean; compare?: object } = {}): Job => ({
   contract: CONTRACT_VERSION, jobId: 'job1', leaseId: 'lease1', kind: over.kind ?? 'sweep', capture: 'compare', maxSeconds: 60, ...(over.compare !== undefined ? { compare: over.compare } : {}),
   target: {
-    product: { id: 'p' }, environment: { id: 'e', name: 's', kind: 'tested' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE], refusedHosts: [],
+    product: { id: 'p' }, environment: { id: 'e', name: 's' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE], refusedHosts: [],
     ...(over.locked === true ? { previewAccess: { origin: SITE, header: 'x-vercel-protection-bypass', secret: 'preview_bypass' } } : {}),
   },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
   work: {
-    journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { fixture: {}, tag: 'hk000001' }, checks: [], pictures: [], pictureMode: 'on',
+    journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], pictureMode: 'on',
     steps: over.steps ?? [{ event: { kind: 'navigate', payload: '/a' }, checks: [{ kind: 'text', contains: 'not there' }] }, { event: { kind: 'scroll' } }],
   },
 } as unknown as Job);

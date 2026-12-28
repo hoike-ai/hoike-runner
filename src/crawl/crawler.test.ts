@@ -1,245 +1,142 @@
 import { describe, it, expect } from 'vitest';
-import { crawl } from './crawler.js';
-import type { BrowserDriver, A11ySnapshot } from '../core/driver.js';
+import { crawl as crawlFrom, type CrawledPage, type CrawlOptions } from './crawler.js';
+import type { BrowserDriver, A11ySnapshot, Landmark } from '../core/driver.js';
 import type { EngineEvent } from '../core/types.js';
 
-/**
- * URL-addressable in-memory driver. `pages[url]` = { sig, links:[{name,target}] }.
- * open(url) sets current; snapshot() returns the page (refs synthesized per
- * snapshot as `${url}#${i}` to mimic agent-browser ref regeneration); a click on
- * a link ref navigates current to that link's target url.
- */
-function mapDriver(pages: Record<string, { sig: string; links: { name: string; target: string }[] }>): BrowserDriver {
+// The crawler on its own: which link it follows, and which it stays away from. What a job reports of it, the budgets, the deny list and the places left out are in `job/crawl-visits.test.ts`.
+
+const STAGING = 'https://staging.example.com';
+
+interface FakeLink { name: string; region?: Landmark[]; href?: string; /** Where a click goes. */ to?: string }
+
+/** Pages by address. `reads` false: a driver that can't say where a link goes. */
+function browser(pages: Record<string, FakeLink[]>, o: { reads?: boolean; shows?: (url: string, links: FakeLink[]) => FakeLink[] } = {}) {
   let current = '';
-  let refMap: Record<string, string> = {}; // ref -> target url, valid until next snapshot
-  return {
-    open: async (url: string) => { current = url; refMap = {}; },
+  let links: FakeLink[] = [];
+  const clicked: string[] = [];
+  const opened: string[] = [];
+  const at = (ref: string): FakeLink => links[Number(ref.slice(2))]!;
+  const driver: BrowserDriver = {
+    open: async (url) => { opened.push(url); current = url; },
     applyAuth: async () => {},
     close: async () => {},
     snapshot: async (): Promise<A11ySnapshot> => {
       const page = pages[current];
-      if (!page) throw new Error(`mapDriver: no page for ${current}`);
-      refMap = {};
-      const elements = page.links.map((lnk, i) => {
-        const ref = `${current}#${i}`;
-        refMap[ref] = lnk.target;
-        return { ref, role: 'link', name: lnk.name };
-      });
-      return { url: current, sig: page.sig, elements };
+      if (!page) throw new Error(`a page outside the fixture was loaded: ${current}`);
+      links = o.shows?.(current, page) ?? page;
+      return { url: current, sig: `look of ${String(page.length)}`, elements: links.map((l, i) => ({ ref: `@e${String(i)}`, role: 'link', name: l.name, ...(l.region !== undefined ? { region: l.region } : {}) })) };
     },
     dispatch: async (event: EngineEvent) => {
-      if (event.kind === 'click' && event.target) {
-        const target = refMap[event.target.ref];
-        if (target !== undefined) current = target;
-      }
+      const link = at(event.target!.ref);
+      clicked.push(link.name);
+      current = link.to ?? link.href ?? current;
     },
+    ...(o.reads === false ? {} : { hrefOf: async (ref: string) => at(ref).href }),
   };
+  return { driver, clicked, opened };
 }
 
-it('discovers all reachable states + edges via BFS over links', async () => {
-  // a -> b, a -> c, b -> c (c is a leaf). sigs are 1:1 with urls here.
-  const pages = {
-    '/a': { sig: 'uss:a', links: [{ name: 'to B', target: '/b' }, { name: 'to C', target: '/c' }] },
-    '/b': { sig: 'uss:b', links: [{ name: 'to C', target: '/c' }] },
-    '/c': { sig: 'uss:c', links: [] },
-  };
-  const g = await crawl(mapDriver(pages), { startUrl: '/a' });
-  expect([...g.nodes].sort()).toEqual(['uss:a', 'uss:b', 'uss:c']);
-  // edges: a->b, a->c, b->c
-  const norm = g.edges.map((e) => `${e.from}->${e.to}`).sort();
-  expect(norm).toEqual(['uss:a->uss:b', 'uss:a->uss:c', 'uss:b->uss:c']);
-});
+async function crawl(b: ReturnType<typeof browser>, start: string, opts: Partial<CrawlOptions> = {}) {
+  const pages: CrawledPage[] = [];
+  const found = await crawlFrom(b.driver, { startUrls: [start], onDone: (p) => { pages.push(p); }, ...opts });
+  pages.sort((x, y) => x.order - y.order);
+  return { ...found, pages: pages.map((p) => p.snapshot.url), links: pages.flatMap((p) => p.links) };
+}
 
-it('respects maxStates (stops discovering new nodes past the cap)', async () => {
-  const pages = {
-    '/a': { sig: 'uss:a', links: [{ name: 'B', target: '/b' }] },
-    '/b': { sig: 'uss:b', links: [{ name: 'C', target: '/c' }] },
-    '/c': { sig: 'uss:c', links: [] },
-  };
-  const g = await crawl(mapDriver(pages), { startUrl: '/a', maxStates: 2 });
-  expect(g.nodes.length).toBe(2);
-});
+describe('how far a crawl goes', () => {
+  const chain = { '/a': [{ name: 'B', to: '/b' }], '/b': [{ name: 'C', to: '/c' }, { name: 'A', to: '/a' }], '/c': [] };
 
-it('respects maxDepth (does not expand past the depth limit)', async () => {
-  const pages = {
-    '/a': { sig: 'uss:a', links: [{ name: 'B', target: '/b' }] },
-    '/b': { sig: 'uss:b', links: [{ name: 'C', target: '/c' }] },
-    '/c': { sig: 'uss:c', links: [] },
-  };
-  // depth 0 = a; depth 1 = b. maxDepth 1 means b is recorded but not expanded, so c never found.
-  const g = await crawl(mapDriver(pages), { startUrl: '/a', maxDepth: 1 });
-  expect([...g.nodes].sort()).toEqual(['uss:a', 'uss:b']);
-});
+  it('to every page it can reach, and round in no circles', async () => {
+    const r = await crawl(browser(chain), '/a');
+    expect(r.pages).toEqual(['/a', '/b', '/c']);
+    expect(r.links.map((l) => l.to)).toEqual(['/b', '/c', '/a']);
+    expect(r).not.toHaveProperty('ended');
+  });
 
-it('handles cycles without infinite looping', async () => {
-  const pages = {
-    '/a': { sig: 'uss:a', links: [{ name: 'B', target: '/b' }] },
-    '/b': { sig: 'uss:b', links: [{ name: 'A', target: '/a' }] },
-  };
-  const g = await crawl(mapDriver(pages), { startUrl: '/a' });
-  expect([...g.nodes].sort()).toEqual(['uss:a', 'uss:b']);
-  expect(g.edges.map((e) => `${e.from}->${e.to}`).sort()).toEqual(['uss:a->uss:b', 'uss:b->uss:a']);
-});
+  it('no deeper than it may', async () => {
+    const b = browser(chain);
+    expect((await crawl(b, '/a', { maxDepth: 1 })).pages).toEqual(['/a', '/b']);
+    expect(b.clicked).toEqual(['B']);
+  });
 
-it('does not enqueue off-origin targets (same-origin bound)', async () => {
-  // Start on http://localhost:5040/a. The page has a link to an external origin.
-  // The external page stub exists in mapDriver so snapshot() can return after the
-  // click navigates there, but the origin check prevents it from being enqueued.
-  const pages: Record<string, { sig: string; links: { name: string; target: string }[] }> = {
-    'http://localhost:5040/a': {
-      sig: 'uss:a',
-      links: [{ name: 'External', target: 'https://external.example/x' }],
-    },
-    // Stub for the external page: mapDriver navigates here on click so snapshot()
-    // must not throw. The origin check prevents this node from being enqueued.
-    'https://external.example/x': {
-      sig: 'uss:external',
-      links: [],
-    },
-  };
-  const g = await crawl(mapDriver(pages), { startUrl: 'http://localhost:5040/a' });
-  // The start node must be present.
-  expect(g.nodes).toContain('uss:a');
-  // The external sig must NOT be in nodes (off-origin; never enqueued).
-  expect(g.nodes).not.toContain('uss:external');
-  expect(g.nodes.length).toBe(1);
-  // The edge to the external target IS recorded (informative), so edges is non-empty.
-  expect(g.edges.length).toBe(1);
-  expect(g.edges[0]?.from).toBe('uss:a');
+  it('nowhere once it is told to stop, and that is no end of its own', async () => {
+    const stop = new AbortController();
+    const r = await crawl(browser(chain), '/a', { signal: stop.signal, onPage: () => stop.abort() });
+    expect(r.pages).toEqual(['/a']);
+    expect(r).not.toHaveProperty('ended');
+  });
+
+  it('tells of every page it found when it ends in an error', async () => {
+    const pages: string[] = [];
+    const b = browser({ '/a': [{ name: 'B', to: '/b' }, { name: 'Gone', to: '/gone' }], '/b': [] });
+    await expect(crawlFrom(b.driver, { startUrls: ['/a'], onDone: (p) => { pages.push(p.snapshot.url); } })).rejects.toThrow('/gone');
+    // /a waited for its last click, which broke the browser.
+    expect(pages).toEqual(['/b', '/a']);
+  });
 });
 
 describe('crawl never loads a page outside the allowed origins', () => {
-  const STAGING = 'https://staging.example.com';
-  function hrefDriver(pages: Record<string, { sig: string; links: { name: string; href: string }[] }>, withHref = true) {
-    let current = '';
-    let refMap: Record<string, string> = {};
-    const clicked: string[] = [];
-    const opened: string[] = [];
-    const driver: BrowserDriver = {
-      open: async (url: string) => { opened.push(url); current = url; refMap = {}; },
-      applyAuth: async () => {},
-      close: async () => {},
-      snapshot: async (): Promise<A11ySnapshot> => {
-        const page = pages[current];
-        if (!page) throw new Error(`a page outside the fixture was loaded: ${current}`);
-        refMap = {};
-        const elements = page.links.map((l, i) => { refMap[`@e${String(i)}`] = l.href; return { ref: `@e${String(i)}`, role: 'link', name: l.name }; });
-        return { url: current, sig: page.sig, elements };
-      },
-      dispatch: async (event: EngineEvent) => {
-        if (event.kind === 'click' && event.target) {
-          const target = refMap[event.target.ref]!;
-          clicked.push(target);
-          current = target;
-        }
-      },
-      ...(withHref ? { hrefOf: async (ref: string) => refMap[ref] } : {}),
-    };
-    return { driver, clicked, opened };
-  }
-
   const pages = {
-    [`${STAGING}/`]: { sig: 'home', links: [{ name: 'Story', href: `${STAGING}/story` }, { name: 'Footer: example.com', href: 'https://example.com/' }, { name: 'Metadata', href: 'http://169.254.169.254/latest/' }] },
-    [`${STAGING}/story`]: { sig: 'story', links: [] },
+    [`${STAGING}/`]: [{ name: 'Story', href: `${STAGING}/story` }, { name: 'Footer: example.com', href: 'https://example.com/' }, { name: 'Metadata', href: 'http://169.254.169.254/latest/' }, { name: 'Mail', href: 'mailto:a@b.test' }],
+    [`${STAGING}/story`]: [],
   };
 
-  it('skips a footer link to production without clicking it, but follows internal links', async () => {
-    const { driver, clicked } = hrefDriver(pages);
-    const graph = await crawl(driver, { startUrl: `${STAGING}/`, allowedOrigins: [STAGING] });
-    expect(clicked).toEqual([`${STAGING}/story`]);
-    expect(graph.nodes.sort()).toEqual(['home', 'story']);
-    expect(graph.edges).toHaveLength(1);
+  it('skips a footer link to production without opening it, but follows internal links', async () => {
+    const b = browser(pages);
+    const r = await crawl(b, `${STAGING}/`, { allowedOrigins: [STAGING] });
+    expect([b.opened, b.clicked]).toEqual([[`${STAGING}/`, `${STAGING}/story`], []]);
+    expect(r.links.map((l) => l.to)).toEqual([`${STAGING}/story`]);
   });
 
   it('fails closed when an allowlist is set but the driver cannot read link addresses', async () => {
-    const { driver, clicked } = hrefDriver(pages, false);
-    const graph = await crawl(driver, { startUrl: `${STAGING}/`, allowedOrigins: [STAGING] });
-    expect(clicked).toEqual([]);
-    expect(graph.nodes).toEqual(['home']);
+    const b = browser(pages, { reads: false });
+    expect((await crawl(b, `${STAGING}/`, { allowedOrigins: [STAGING] })).pages).toEqual([`${STAGING}/`]);
+    expect(b.clicked).toEqual([]);
   });
 
-  it('without an allowlist (fixture crawls) behaves as before', async () => {
-    const { driver, clicked } = hrefDriver({ ...pages, 'https://example.com/': { sig: 'prod', links: [] }, 'http://169.254.169.254/latest/': { sig: 'meta', links: [] } });
-    await crawl(driver, { startUrl: `${STAGING}/` });
-    expect(clicked.length).toBe(3);
+  it('without an allowlist (fixture crawls) opens no page of another origin either', async () => {
+    const b = browser(pages);
+    await crawl(b, `${STAGING}/`);
+    expect(b.opened).toEqual([`${STAGING}/`, `${STAGING}/story`]);
+  });
+
+  it('lists a link to another app of the environment, and does not go there', async () => {
+    const other = 'https://docs.example.com';
+    const b = browser({ [`${STAGING}/`]: [{ name: 'Docs', href: `${other}/start` }] });
+    const r = await crawl(b, `${STAGING}/`, { allowedOrigins: [STAGING, other] });
+    expect(r.links.map((l) => l.to)).toEqual([`${other}/start`]);
+    expect(b.opened).toEqual([`${STAGING}/`]);
+  });
+
+  it('a start address that leads out of it ends the crawl', async () => {
+    const b = browser({ 'https://login.test/': [] });
+    const { driver } = b;
+    const away: BrowserDriver = { ...driver, open: () => driver.open('https://login.test/') };
+    await expect(crawlFrom(away, { startUrls: [`${STAGING}/`], allowedOrigins: [STAGING] })).rejects.toThrow('outside this environment');
   });
 });
 
-describe('same-named links are separate edges', () => {
+describe('same-named links are separate links', () => {
   const MENU = [{ role: 'banner' }, { role: 'navigation', name: 'Main' }];
   const FOOT = [{ role: 'contentinfo' }];
   /** /pricing has "For members" in the menu and in the footer; they go to different pages. */
-  function pricingDriver(clicks: string[]): BrowserDriver {
-    let current = '/pricing';
-    return {
-      open: async (url: string) => { current = url; },
-      applyAuth: async () => {},
-      close: async () => {},
-      snapshot: async (): Promise<A11ySnapshot> => current === '/pricing'
-        ? { url: current, sig: 'pricing', elements: [
-            { ref: '@e6', role: 'link', name: 'For members', region: MENU },
-            { ref: '@e5', role: 'link', name: 'For members', region: FOOT },
-            { ref: '@e7', role: 'link', name: 'Edit', region: [] },
-            { ref: '@e8', role: 'link', name: 'Edit', region: [] },
-          ] }
-        : { url: current, sig: current, elements: [] },
-      dispatch: async (event: EngineEvent) => {
-        const ref = event.target?.ref ?? '';
-        clicks.push(ref);
-        current = ({ '@e6': '/menu', '@e5': '/footer', '@e7': '/edit-1', '@e8': '/edit-2' } as Record<string, string>)[ref] ?? current;
-      },
-    };
-  }
-
-  it('two same-named links in different regions are two edges, each clicking its own ref', async () => {
-    const clicks: string[] = [];
-    const g = await crawl(pricingDriver(clicks), { startUrl: '/pricing' });
-    expect(clicks).toEqual(['@e6', '@e5', '@e7', '@e8']);
-    expect(g.edges.map((e) => [e.to, e.via.region, e.via.ordinal])).toEqual([
-      ['/menu', MENU, undefined], ['/footer', FOOT, undefined], ['/edit-1', [], 1], ['/edit-2', [], 2],
-    ]);
-    expect(g.nodes.sort()).toEqual(['/edit-1', '/edit-2', '/footer', '/menu', 'pricing']);
-  });
-
-  it('a link whose identity is gone from the fresh snapshot is skipped, not mis-clicked', async () => {
-    const clicks: string[] = [];
-    const base = pricingDriver(clicks);
-    let snaps = 0;
-    const flaky: BrowserDriver = {
-      ...base, open: base.open.bind(base), applyAuth: base.applyAuth.bind(base), close: base.close.bind(base), dispatch: base.dispatch.bind(base),
-      snapshot: async () => {
-        const s = await base.snapshot();
-        // after the first expansion snapshot, the footer link disappears while the sig stays the same
-        return snaps++ >= 1 && s.url === '/pricing' ? { ...s, elements: s.elements.filter((e) => e.ref !== '@e5') } : s;
-      },
-    };
-    const g = await crawl(flaky, { startUrl: '/pricing' });
-    expect(clicks).not.toContain('@e5');
-    expect(g.edges.some((e) => e.via.region?.[0]?.role === 'contentinfo')).toBe(false);
-  });
-});
-
-describe('a capped crawl of a site of someone else', () => {
   const pages = {
-    '/a': { sig: 'uss:a', links: [{ name: 'B', target: '/b' }, { name: 'A', target: '/a' }] },
-    '/b': { sig: 'uss:b', links: [{ name: 'A', target: '/a' }] },
-  };
-  const opens = (driver: BrowserDriver): { driver: BrowserDriver; count: () => number } => {
-    let n = 0;
-    return { driver: { ...driver, open: async (url) => { n += 1; await driver.open(url); } }, count: () => n };
+    '/pricing': [{ name: 'For members', region: MENU, to: '/menu' }, { name: 'For members', region: FOOT, to: '/footer' }, { name: 'Edit', region: [], to: '/edit-1' }, { name: 'Edit', region: [], to: '/edit-2' }],
+    '/menu': [], '/footer': [], '/edit-1': [], '/edit-2': [],
   };
 
-  it('stops once it has maxStates, with stopWhenFull', async () => {
-    const d = opens(mapDriver(pages));
-    const g = await crawl(d.driver, { startUrl: '/a', maxStates: 2, stopWhenFull: true });
-    expect(g.nodes).toEqual(['uss:a', 'uss:b']);
-    expect(d.count()).toBe(3); // the start, the state again, the one link's click
+  it('each is clicked, and says where it alone led', async () => {
+    const r = await crawl(browser(pages), '/pricing');
+    expect(r.links.map((l) => [l.to, l.element.region, l.element.ordinal])).toEqual([['/menu', MENU, undefined], ['/footer', FOOT, undefined], ['/edit-1', [], 1], ['/edit-2', [], 2]]);
+    expect(r.pages).toEqual(['/pricing', '/menu', '/footer', '/edit-1', '/edit-2']);
   });
 
-  it('tries no link after its deadline', async () => {
-    const d = opens(mapDriver(pages));
-    const g = await crawl(d.driver, { startUrl: '/a', deadline: Date.now() - 1 });
-    expect(g.nodes).toEqual(['uss:a']);
-    expect(d.count()).toBe(1);
+  it('one that is gone when the page is opened again is told of, not mis-clicked', async () => {
+    let reads = 0;
+    const b = browser(pages, { shows: (url, links) => (url === '/pricing' && reads++ > 0 ? links.filter((l) => l.region !== FOOT) : links) });
+    const r = await crawl(b, '/pricing');
+    expect(b.clicked).toEqual(['For members', 'Edit', 'Edit']);
+    expect(r.links.map((l) => l.to)).toEqual(['/menu', '/edit-1', '/edit-2']);
+    expect(r.skipped).toEqual([{ address: '/pricing', reason: 'drifted', link: 'For members' }]);
   });
 });

@@ -10,8 +10,10 @@ import { CONTRACT_VERSION } from '../contract/version.js';
 import type { Story } from '../control/types.js';
 import type { A11ySnapshot, BrowserDriver, EmulationSettings } from '../core/driver.js';
 import { takePicture } from '../job/picture.js';
-import { pageOf, reported } from '../job/journey.js';
+import { pageOf, reported, visitTo } from '../job/journey.js';
+import { wordsOf } from '../map/index.js';
 import { resolveNavigateTarget } from '../net/origin.js';
+import type { MapWords } from '../replay/scrub.js';
 import { createStepEngine, evaluateStory } from '../steps/engine.js';
 import { stepBudgetMs, validateStep } from '../steps/execute-step.js';
 import { ranKeysOf } from '../steps/ran.js';
@@ -21,6 +23,7 @@ import type { ExtraName, StepContext, StepEngine, StepOutcome } from '../steps/t
 import { openSessionBrowser, type OpenBrowserDeps, type SessionBrowser, type SessionJob } from './browser.js';
 import { readExtras } from './extras.js';
 import { resolveInspectTarget } from './inspect-target.js';
+import { secretsAt, type SecretStore } from '../secrets/store.js';
 import { redactSecrets } from './redact.js';
 import { SignInFailed, cannotSignIn } from './sign-in.js';
 import { proposeLayoutChecks, type TouchedTarget } from './suggest-checks.js';
@@ -62,9 +65,13 @@ interface Held {
   ran: Set<string>;
   /** Writes go through (`holdDirect`). Never for a job that came from Hoʻike. */
   openWrites: boolean;
+  /** The values it may type. */
+  secrets: SecretStore | undefined;
   /** Steps the command in hand has done: they may have changed something in the app, so an answer that loses them says how many. */
   did: number;
   templates: StepContext['templates'];
+  /** The words of the job's map, which an address keeps. */
+  words: MapWords | undefined;
   lastUrl?: string;
   idle?: NodeJS.Timeout;
   life: NodeJS.Timeout;
@@ -107,7 +114,7 @@ export class SessionService {
 
   /** Takes on a claimed job of kind `session`. Its browser opens with the first `open` command. */
   hold(raw: unknown): Promise<Accepted<'job', SessionJob>> {
-    return this.take(raw, false);
+    return this.take(raw, { direct: false, openWrites: false });
   }
 
   /**
@@ -115,10 +122,10 @@ export class SessionService {
    * more, and the permission is the person's: the site marked a test site and `allowOpenWrites`, both in the runner's own settings. What serves jobs from Hoʻike never calls this.
    */
   holdDirect(raw: unknown, opts: { writes: 'none' | 'open' }): Promise<Accepted<'job', SessionJob>> {
-    return this.take(raw, opts.writes === 'open');
+    return this.take(raw, { direct: true, openWrites: opts.writes === 'open' });
   }
 
-  private async take(raw: unknown, openWrites: boolean): Promise<Accepted<'job', SessionJob>> {
+  private async take(raw: unknown, { direct, openWrites }: { direct: boolean; openWrites: boolean }): Promise<Accepted<'job', SessionJob>> {
     const accepted = await acceptJob(raw, {
       keyType: this.deps.keyType, settings: this.settings, ...(this.deps.lookup !== undefined ? { lookup: this.deps.lookup } : {}),
       deferWithoutDns: this.deps.keyType === 'hosted' && (this.env['HOIKE_EGRESS_PROXY'] ?? '').trim() !== '',
@@ -129,7 +136,10 @@ export class SessionService {
     if (job.kind !== 'session') return no(`a ${job.kind} job is not a live session`);
     if (this.deps.keyType === 'hosted' && (this.env['HOIKE_EGRESS_PROXY'] ?? '').trim() === '') return no('Hoʻike\'s own runner opens no browser without its egress proxy (HOIKE_EGRESS_PROXY)');
     // A live session on Hoʻike's own runner does not sign in: only a journey, a sweep and a sign-in check are given a test sign-in.
-    const unable = cannotSignIn(job, this.deps.keyType, this.deps.keyType === 'hosted' ? undefined : this.deps.secrets);
+    // A job from Hoʻike has the values of its own product and environment. Used directly, the person's own are all for it.
+    const forJob = this.deps.secrets === undefined || this.deps.keyType === 'hosted' ? undefined
+      : secretsAt(this.deps.secrets, direct ? undefined : { product: job.target.product.id, environment: job.target.environment.id });
+    const unable = cannotSignIn(job, this.deps.keyType, forJob);
     if (unable !== undefined) return no(unable);
     if (openWrites) {
       if (job.safety.writes !== 'none') return no('open writes are asked for beside the job, not in it');
@@ -140,8 +150,8 @@ export class SessionService {
     if (this.active().length >= (this.deps.maxSessions ?? 4)) return no('this runner has no room for another session');
     const abort = new AbortController();
     const held: Held = {
-      job, tail: Promise.resolve(), waiting: 0, answers: new Map(), abort, stops: new Map(), signal: abort.signal, ran: new Set(), openWrites, did: 0,
-      templates: { gen: { tag: tagFor(job.jobId), now: () => new Date() } },
+      job, tail: Promise.resolve(), waiting: 0, answers: new Map(), abort, stops: new Map(), signal: abort.signal, ran: new Set(), openWrites, secrets: forJob, did: 0,
+      templates: { gen: { tag: tagFor(job.jobId), now: () => new Date() } }, words: job.map !== undefined ? wordsOf(job.map.entries) : undefined,
       life: setTimeout(() => void this.finish(held, 'time_up'), Math.min(job.maxSeconds * 1000, 2 ** 31 - 1)),
     };
     held.life.unref();
@@ -308,7 +318,7 @@ export class SessionService {
     if (first) {
       try {
         h.openedAt = Date.now();
-        h.browser = await openSessionBrowser(h.job, { ...this.deps, env: this.env, settings: this.settings, engine: this.engine, signal: h.signal }, (b) => { h.opening = b; }, h.openWrites ? 'open' : h.job.safety.writes);
+        h.browser = await openSessionBrowser(h.job, { ...this.deps, secrets: h.secrets, env: this.env, settings: this.settings, engine: this.engine, signal: h.signal }, (b) => { h.opening = b; }, h.openWrites ? 'open' : h.job.safety.writes);
       } catch (err) {
         throw new Failure('open_failed', messageOf(err));
       } finally {
@@ -330,7 +340,7 @@ export class SessionService {
         throw new Failure('open_failed', messageOf(err));
       }
     }
-    return this.look(open, {}, { picture: false, moved: true });
+    return this.look(open, {}, { picture: false, moved: true, opened: true });
   }
 
   private async execute(h: Open, c: SessionCommandOf<'execute'>): Promise<Body<'execute'>> {
@@ -343,6 +353,7 @@ export class SessionService {
     const guards = c.guards ?? h.job.work.guards;
     const dialogPolicy = c.dialogPolicy ?? h.job.work.dialogPolicy;
     const outcomes: StepOutcome[] = [];
+    const endedAt: number[] = [];
     let stoppedAt: number | undefined;
     let error: string | undefined;
     for (const [i, step] of c.steps.entries()) {
@@ -357,6 +368,7 @@ export class SessionService {
       }
       await this.sameBrowser(h, o.before.url);
       outcomes.push(o);
+      endedAt.push(Date.now());
       h.did++;
       h.lastUrl = o.after.url;
       if (o.status !== 'skipped') for (const k of ranKeysOf(step.id, o)) h.ran.add(k);
@@ -367,7 +379,7 @@ export class SessionService {
     const when = c.picture ?? 'auto';
     const picture = when === 'always' || (when === 'auto' && (moved || error !== undefined || outcomes.some((o) => o.status === 'fail')));
     const seen = await this.look(h, c, { picture, reuse: true, last, ...(c.suggestChecks === true && last !== undefined ? { touched: touchedOn(last.after.route, outcomes) } : {}) });
-    return { outcomes: outcomes.map(sent), ...(stoppedAt !== undefined ? { stoppedAt } : {}), ...(error !== undefined ? { error } : {}), ...seen };
+    return { outcomes: outcomes.map((o, i) => sent(o, [visitTo(o.after.snapshot, endedAt[i]!, h.words)])), ...(stoppedAt !== undefined ? { stoppedAt } : {}), ...(error !== undefined ? { error } : {}), ...seen };
   }
 
   private async inspect(h: Open, c: SessionCommandOf<'inspect'>): Promise<Body<'inspect'>> {
@@ -441,10 +453,10 @@ export class SessionService {
   }
 
   /** The page, the story, the extras and the picture that end an answer. A page that cannot be read is said so, beside whatever else the command did. */
-  private async look(h: Open, c: Look, o: { picture: boolean; reuse?: boolean; moved?: boolean; device?: boolean; last?: StepOutcome | undefined; touched?: TouchedTarget[] }): Promise<Seen> {
+  private async look(h: Open, c: Look, o: { picture: boolean; reuse?: boolean; moved?: boolean; opened?: boolean; device?: boolean; last?: StepOutcome | undefined; touched?: TouchedTarget[] }): Promise<Pick<Body<'open'>, 'visits'> & Seen> {
     const { driver, fence } = h.browser;
     if (c.ran !== undefined) h.ran = new Set(c.ran);
-    let seen: Seen;
+    let seen: Pick<Body<'open'>, 'visits'> & Seen;
     try {
       const viewport = o.device === true ? await driver.viewport?.().catch(() => undefined) : undefined;
       const { state, screen } = await this.engine.observe(this.context(h, READ_MS, h.abort.signal), {
@@ -457,6 +469,7 @@ export class SessionService {
       const extras = await readExtras(driver, state.snapshot, c.extras, messageOf);
       const proposed = o.touched !== undefined ? await proposeLayoutChecks(driver, state.snapshot, o.touched).catch(() => []) : []; // a courtesy: a page that cannot be measured proposes nothing
       seen = {
+        ...(o.opened === true ? { visits: [visitTo(state.snapshot, Date.now(), h.words)] } : {}),
         screen: { ...shown, ...extras, ...(proposed.length > 0 ? { proposedChecks: proposed } : {}) },
         ...(c.story !== undefined ? { story: evaluateStory(c.story, state, { ranSteps: h.ran, templates: h.templates, ...(o.last?.observation !== undefined ? { observation: o.last.observation } : {}) }) } : {}),
         ...(o.picture || c.extras?.includes('screenshot') ? await pictureOf(driver, state.snapshot) : {}),
@@ -478,9 +491,9 @@ const answered = (c: { jobId: string; commandId: string }): { contract: typeof C
   ({ contract: CONTRACT_VERSION, jobId: c.jobId, commandId: c.commandId, at: Date.now() });
 const failed = (c: { jobId: string; commandId: string }, code: SessionErrorCode, message: string): SessionAnswer => ({ ...answered(c), ok: false, code, message });
 
-const sent = (o: StepOutcome): SessionStepOutcome => {
+const sent = (o: StepOutcome, visits: SessionStepOutcome['visits']): SessionStepOutcome => {
   const { before, after, observation, ...rest } = o;
-  return { ...rest, before: pageOf(before.snapshot), after: pageOf(after.snapshot), ...(observation !== undefined ? { observation: reported(observation) } : {}) };
+  return { ...rest, before: pageOf(before.snapshot), after: pageOf(after.snapshot), visits, ...(observation !== undefined ? { observation: reported(observation) } : {}) };
 };
 
 async function pictureOf(driver: BrowserDriver, snapshot: A11ySnapshot): Promise<Pick<Seen, 'picture' | 'pictureError'>> {

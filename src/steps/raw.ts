@@ -1,4 +1,5 @@
 import { isAllowedUrl, rawAddressPositions, resolveRawAddress } from '../net/origin.js';
+import { withoutQuery } from '../net/refused-address.js';
 import { rawRefusal } from '../medium/browser/cli.js';
 import { isSensitiveName } from './util.js';
 
@@ -52,7 +53,7 @@ export function checkRaw(payload: unknown, opts: { allowedOrigins?: readonly str
     const target = resolveRawAddress(out[i]!, opts.baseUrl);
     if (!SCHEME.test(target)) return { ok: false, code: 'invalid_step', message: `cannot resolve "${out[i]!.slice(0, 80)}" against ${opts.baseUrl ?? 'no base address'}` };
     if (opts.allowedOrigins !== undefined && !isAllowedUrl(target, opts.allowedOrigins)) {
-      return { ok: false, code: 'unsupported_action', message: `"${out[i]!.slice(0, 80)}" is outside this environment, so the command was not run (give an address on this environment: a path like /groups, or a full address)` };
+      return { ok: false, code: 'unsupported_action', message: `"${withoutQuery(out[i]!).slice(0, 80)}" is outside this environment, so the command was not run (give an address on this environment: a path like /groups, or a full address)` };
     }
     out[i] = target;
   }
@@ -62,7 +63,7 @@ export function checkRaw(payload: unknown, opts: { allowedOrigins?: readonly str
     if (a.startsWith('-') || handled.has(i)) continue;
     if (SCHEME.test(a) && /^(https?|wss?|ftp|file|data|javascript|blob|about|chrome|view-source):/i.test(a)) {
       if (opts.allowedOrigins !== undefined && !isAllowedUrl(a.replace(/^wss?:/i, (m) => (m.toLowerCase() === 'wss:' ? 'https:' : 'http:')), opts.allowedOrigins)) {
-        return { ok: false, code: 'unsupported_action', message: `"${a.slice(0, 80)}" is outside this environment, so the command was not run` };
+        return { ok: false, code: 'unsupported_action', message: `"${withoutQuery(a).slice(0, 80)}" is outside this environment, so the command was not run` };
       }
     }
   }

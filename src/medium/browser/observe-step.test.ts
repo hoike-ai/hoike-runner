@@ -155,7 +155,7 @@ describe('wrappers forward observation', () => {
   const bare: BrowserDriver = { open: async () => undefined, applyAuth: async () => undefined, snapshot: async () => ({ url: 'u', sig: 's', elements: [] }), dispatch: async () => undefined, close: async () => undefined };
 
   it('semantic-sig, settle and origin-guard forward both calls and stay absent without them', async () => {
-    for (const wrap of [(d: BrowserDriver) => withSemanticSig(d, { role: 'm' }), (d: BrowserDriver) => withSettleOnNavigate(d), (d: BrowserDriver) => withOriginGuard(d, ['http://x'], 'http://x')]) {
+    for (const wrap of [(d: BrowserDriver) => withSemanticSig(d), (d: BrowserDriver) => withSettleOnNavigate(d), (d: BrowserDriver) => withOriginGuard(d, ['http://x'], 'http://x')]) {
       const w = wrap(new FixtureDriver(spec));
       await w.beginObservation!();
       expect((await w.endObservation!()).console).toEqual([{ level: 'error', text: 'e' }]);

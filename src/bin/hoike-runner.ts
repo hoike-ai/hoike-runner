@@ -14,7 +14,7 @@ import { askHidden, askShown, dropRetiredSessions, runSecretsCommand, warnMissin
 import { savedSessionsOf } from '../secrets/saved-sessions.js';
 import { liveSecrets } from '../secrets/live.js';
 import type { SecretStore } from '../secrets/store.js';
-import { CUSTOMER_KINDS, serve } from '../serve/serve.js';
+import { serve } from '../serve/serve.js';
 import { startRunner, UPDATED, type Served } from '../start/start.js';
 import { describeError } from '../serve/describe-error.js';
 import { appDirOf, installApp, installedParts, launchOf, stagedCopy, switchToStaged } from '../setup/app.js';
@@ -41,7 +41,7 @@ import { runUninstall } from '../setup/uninstall.js';
 // hoike-runner start   with no arguments and no key: the one runner, serving every product in its config (what setup's service runs)
 // hoike-runner uninstall [--everything] [--keep-secrets] [--yes]   takes off this computer what setup put on it
 // hoike-runner start   on your own computer, next to your app: checks Chrome, agent-browser and the app, then serves
-// hoike-runner secrets set <name> [--site <origin>]... | unset <name> | list | clear-sessions   a test password typed at a prompt that doesn't show it, kept in the computer's secure
+// hoike-runner secrets set <name> [--site <origin>]... [--environment <name>] | unset <name> | list | clear-sessions   a test password typed at a prompt that doesn't show it, kept in the computer's secure
 //                                          store (Keychain, Credential Manager, Secret Service) or else <config>/hoike-runner/secrets.json (mode 600); --site lets it be typed on a
 //                                          site besides the app's own (an identity provider), after a y at the terminal; list says names, holders and sites only; clear-sessions deletes saved sign-ins
 // hoike-runner serve   long-polls Hoʻike for jobs and runs them (the hosted runner's container and a customer's)
@@ -452,7 +452,7 @@ async function runServe(): Promise<number> {
     await serve({
       hoikeUrl: config.url,
       client,
-      config, version: VERSION, platform: `${platform()}-${arch()}`, secretValues: () => secrets?.values() ?? {}, ...(SOURCE !== undefined ? { source: SOURCE } : {}), kinds: config.keyType === 'customer' ? CUSTOMER_KINDS : ['journey', 'sweep', 'sign_in_check', 'session'],
+      config, version: VERSION, platform: `${platform()}-${arch()}`, secretValues: () => secrets?.values() ?? {}, ...(SOURCE !== undefined ? { source: SOURCE } : {}),
       execute: makeExecutor({ keyType: config.keyType, version: VERSION, settings, maxSessions: config.concurrency, ...(secrets !== undefined ? { secrets } : {}), ...(savedSessions !== undefined ? { savedSessions } : {}), ...(hostAccess !== undefined ? { hostAccess } : {}) }), signal: abort.signal, log,
     });
     return 0;

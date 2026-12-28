@@ -182,15 +182,12 @@ export interface TargetLocator {
   ordinal?: number;
 }
 
-/** One step of a journey: an event, optionally targeting a named element, with an optional expected post-state sig. */
+/** One step of a journey: an event, optionally targeting a named element. */
 export interface JourneyStep {
   event: EngineEvent;
   targetName?: string;
   /** Picks one element when `targetName` is shared. */
   locator?: TargetLocator;
-  expectedSig?: string;
-  /** The screen this step should land on. Travels across environments, unlike a sig pin. */
-  expectedScreenId?: string;
   /** Stable slug, unique in the journey (`s1`, `s2`, ...). Assigned by recording. */
   id?: string;
   /** Conditional step: false before the action means the step is skipped (a pass with a reason). */
@@ -452,7 +449,7 @@ export interface ComparisonRun {
  * for all of them; it takes no hosted browser. `hosted`: Hoʻike's own runner, and the run takes a hosted browser place like any other.
  * `runnerKeyId`: only the runner with that key may take it, because what it opens is on that runner's own computer.
  */
-export type RunnerPlace = { productId: string; kind: 'journey' | 'sweep' | 'crawl' | 'sign_in_check' | 'session' } & ({ runsOn: 'customer'; workspace: string; runnerKeyId?: string } | { runsOn: 'hosted' });
+export type RunnerPlace = { productId: string; kind: 'journey' | 'sweep' | 'crawl' | 'sign_in_check' | 'session' | 'reach' } & ({ runsOn: 'customer'; workspace: string; runnerKeyId?: string } | { runsOn: 'hosted' });
 
 /** At most `limit` of a `group`'s runs hold a browser at once: a product's comparisons, so they never take every browser. */
 export interface BrowserShare {

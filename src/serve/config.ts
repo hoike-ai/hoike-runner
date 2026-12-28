@@ -23,8 +23,8 @@ const KEY_SHAPE = /^hoike_rnk_[A-Za-z0-9_-]{10,}$/;
 const code = (err: unknown): string | undefined => (err as { code?: string } | null)?.code;
 
 /**
- * The key file. Hosted: it must exist, be readable by this user, and not be readable by everyone (`/run/hoike/runner.key` is written for uid 1000 only, mode 0400, by the
- * deploy's setup). A customer's mounted file (a Kubernetes or Docker secret is often 0644) is only checked for being there and readable.
+ * The key file. Hosted: it must exist, be readable by this user, and not be readable by everyone (the deploy makes it for uid 1000 only,
+ * mode 0400). A customer's mounted file (a Kubernetes or Docker secret is often 0644) is only checked for being there and readable.
  */
 function readKeyFile(file: string, hosted: boolean, read: (path: string) => string, modeOf: ((path: string) => number) | undefined): string {
   if (hosted && modeOf !== undefined) {
@@ -33,7 +33,7 @@ function readKeyFile(file: string, hosted: boolean, read: (path: string) => stri
       bits = modeOf(file);
     } catch (err) {
       if (code(err) === 'EACCES') throw new ConfigError(`The key file ${file} is there, but this user cannot read it. It must be readable by uid 1000 (the runner's user). The hosted runner does not start.`);
-      throw new ConfigError(`The key file ${file} is missing. The deploy writes it before the hosted runner starts. The hosted runner does not start.`);
+      throw new ConfigError(`The key file ${file} is missing. The deploy makes it (scripts/deploy-app.sh --with-runner) before the hosted runner starts. The hosted runner does not start.`);
     }
     if ((bits & 0o004) !== 0) throw new ConfigError(`The key file ${file} can be read by every user on the machine (mode ${(bits & 0o777).toString(8)}). Make it readable by uid 1000 only (mode 0400). The hosted runner does not start.`);
   }
