@@ -2,13 +2,13 @@ import type { PictureFingerprint } from '../contract/shared.js';
 import type { PICTURE_REASONS } from '../contract/result.js';
 import { changedBlocks } from './fingerprint.js';
 
-export type PictureReason = (typeof PICTURE_REASONS)[number];
+/** Why a picture was kept. */
+export type KeptReason = (typeof PICTURE_REASONS)[number];
+/** Or `unchanged`: it was not. No event says that; a picture that is not kept is the `same` as another. */
+export type PictureReason = KeptReason | 'unchanged';
 
-export interface KeepDecision {
-  /** Kept because it matters. False: it matches the last kept picture. */
-  keep: boolean;
-  why: PictureReason;
-}
+/** `keep`: it matters. False: it matches the last kept picture. */
+export type KeepDecision = { keep: true; why: KeptReason } | { keep: false; why: 'unchanged' };
 
 /**
  * Whether a picture matters, by the rules for keeping pictures. Kept when the step failed, it is the first picture for this journey version, step and device, the

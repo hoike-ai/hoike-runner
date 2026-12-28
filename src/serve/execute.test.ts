@@ -34,7 +34,7 @@ async function run(path: string, o: Parameters<typeof jobOf>[1] = {}, over: Part
   const execute = makeExecutor({ keyType: 'customer', version: '1.0.0', env: {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }], createDriver: () => new FixtureDriver(specOf(path)) });
   await execute(jobOf(path, o), { emit: async (e) => { events.push(e); }, signal: new AbortController().signal, lost: false, exchange: async () => ({ state: 'lost', commands: [] }), ...over });
   const finished = events.at(-1) as Extract<JobEvent, { type: 'finished' }>;
-  return { finished, steps: events.filter((e): e is StepEvent => e.type === 'step') };
+  return { finished, steps: events.filter((e): e is StepEvent => e.type === 'step'), pictures: events.flatMap((e) => (e.type === 'picture' ? [[e.step, e.picture]] : [])) };
 }
 
 describe('a job\'s checks', () => {
@@ -75,16 +75,17 @@ describe('a first page that never settles', () => {
 });
 
 describe('a job\'s pictures', () => {
-  it('go where the run sends them, and the step names the one it got', async () => {
-    const { finished, steps } = await run('/a', { capture: 'light' }, { keepPicture: async () => 'shot_1' });
-    expect(steps[0]!.picture).toMatchObject({ kept: 'uploaded', pictureId: 'shot_1' });
+  it('go where the run sends them, and are named after the step', async () => {
+    const { finished, steps, pictures } = await run('/a', { capture: 'light' }, { keepPicture: async () => 'shot_1' });
+    expect(steps[0]!.picture).toMatchObject({ kept: 'pending' });
+    expect(pictures).toMatchObject([[0, { kept: 'uploaded', pictureId: 'shot_1' }]]);
     expect(finished.usage).toMatchObject({ picturesTaken: 1, picturesKept: 1 });
   });
 
   it('that can be sent nowhere are said to be missing, and why', async () => {
-    expect((await run('/a')).steps[0]!.picture).toEqual({ kept: 'none', reason: expect.stringContaining('can’t send pictures') });
+    expect((await run('/a')).pictures).toEqual([[0, { kept: 'none', reason: expect.stringContaining('can’t send pictures') }]]);
     const refused = await run('/a', {}, { keepPicture: async () => { throw new Error('storage said no'); } });
-    expect([refused.finished.status, refused.steps[0]!.picture]).toEqual(['passed', { kept: 'none', reason: 'storage said no' }]);
+    expect([refused.finished.status, refused.pictures]).toEqual(['passed', [[0, { kept: 'none', reason: 'storage said no' }]]]);
   });
 });
 

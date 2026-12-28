@@ -6,7 +6,7 @@ export * from './job.js';
 export { COMPARE_LIMITS, LAYOUT_PINS, type CompareSettings, type LayoutItem, type LayoutPin } from './compare.js';
 export {
   MAX_WRITES_LISTED, PICTURE_REASONS, eventKey, jobEventSchema,
-  type FinishedEvent, type JobEvent, type PageElement, type ReachResult, type ReportedObservation, type ScreenCheckOutcome, type StartedEvent, type StepEvent, type StepPicture, type Visit, type Written,
+  type FinishedEvent, type JobEvent, type PageElement, type ReachResult, type ReportedObservation, type ScreenCheckOutcome, type StartedEvent, type PendingPicture, type PictureEvent, type StepEvent, type StepPicture, type Visit, type Written,
 } from './result.js';
 export * from './transport.js';
 export * from './session.js';

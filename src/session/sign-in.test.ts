@@ -108,7 +108,7 @@ async function execute(job: Job, over: Partial<ExecutorDeps> = {}) {
 describe('a job that signs in', () => {
   it('runs signed in, and no event holds a value', async () => {
     const { events, end, b } = await execute(journey());
-    expect(events.map((e) => e.type)).toEqual(['started', 'step', 'finished']);
+    expect(events.map((e) => e.type).filter((t) => t !== 'stage' && t !== 'picture')).toEqual(['started', 'step', 'finished']); // stages and pictures are checked for values with the rest
     expect(end.status).toBe('passed');
     expect(b.all[0]!.sent.some((e) => e.payload === PASSWORD)).toBe(true);
     without(JSON.stringify(events));

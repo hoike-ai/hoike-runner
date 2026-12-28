@@ -54,11 +54,11 @@ describe('versions', () => {
     expect(checkRunnerVersion({ contract: 4, version: '2.0.0' }, policy)).toMatchObject({ ok: false, code: 'runner_too_new' });
   });
 
-  it('a runner that doesn\'t know the product\'s map (contract 11, and any before it) is told to update', () => {
-    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([12, 12]);
-    for (const contract of [7, 8, 9, 10, 11]) expect(checkRunnerVersion({ contract, version: '1.0.0' }), String(contract)).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
-    expect(checkRunnerVersion({ contract: 12, version: '1.0.0' })).toEqual({ ok: true });
-    expect(checkRunnerVersion({ contract: 13, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
+  it('a runner that says no stages of a step (contract 12, and any before it) is told to update', () => {
+    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([13, 13]);
+    for (const contract of [7, 8, 9, 10, 11, 12]) expect(checkRunnerVersion({ contract, version: '1.0.0' }), String(contract)).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
+    expect(checkRunnerVersion({ contract: 13, version: '1.0.0' })).toEqual({ ok: true });
+    expect(checkRunnerVersion({ contract: 14, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
   });
 
   it('a job has none of the fields that only older runners needed', async () => {
@@ -416,7 +416,19 @@ describe('events and transport', () => {
     const fingerprint = { method: 1, image: { width: 2, height: 1 }, columns: 2, rows: 1, colors: 'ffffff000000', text: SHA, sig: 's' };
     expect(pictureFingerprintSchema.safeParse(fingerprint).success).toBe(true);
     expect(pictureFingerprintSchema.safeParse({ ...fingerprint, colors: 'ffffff' }).success).toBe(false);
-    for (const picture of [{ kept: 'uploaded', pictureId: 'shot_1', sha256: SHA, bytes: 9, fingerprint, why: 'first' }, { kept: 'same', sameAs: 'shot_0' }, { kept: 'none', reason: 'the browser closed' }]) expect(acceptEvent(step({ picture })).ok).toBe(true);
+    for (const picture of [{ kept: 'uploaded', pictureId: 'shot_1', sha256: SHA, bytes: 9, fingerprint, why: 'first' }, { kept: 'same', sameAs: 'shot_0' }, { kept: 'none', reason: 'the browser closed' }]) {
+      expect(acceptEvent(step({ picture })).ok).toBe(true);
+      const later = acceptEvent({ contract: CONTRACT_VERSION, jobId: 'jr_1', type: 'picture', at: 4, step: 0, picture });
+      expect(later.ok && eventKey(later.event)).toBe('jr_1:picture:0');
+    }
+  });
+
+  it('takes a pending picture in a step only, with what is on it, and no picture mode', () => {
+    const picture = { kept: 'pending', image: { width: 2, height: 1 }, viewport: { width: 2, height: 1 }, boxes: { 'button:ok': { x: 0, y: 0, width: 1, height: 1 } }, hidden: ['link:home'] };
+    expect(acceptEvent(step({ picture })).ok).toBe(true);
+    expect(acceptEvent({ contract: CONTRACT_VERSION, jobId: 'jr_1', type: 'picture', at: 4, step: 0, picture }).ok).toBe(false);
+    expect(acceptEvent(step({ picture: { kept: 'uploaded', pictureId: 'shot_1', sha256: SHA, bytes: 9, why: 'first', wouldDrop: true } })).ok).toBe(false);
+    expect(jobSchema.safeParse({ ...job(), work: { ...(job() as { work: Raw }).work, pictureMode: 'on' } }).success).toBe(false);
   });
 
   it('carries claims, heartbeats, batches and uploads through JSON unchanged', () => {

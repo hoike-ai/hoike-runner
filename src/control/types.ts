@@ -123,6 +123,10 @@ export type StepAllow = 'no-change' | 'failed-request';
 
 // ---- Flexibility for coding agents ----
 
+/** What a step goes through while it runs, in order: the page was read, its target was found and can be used, its command returned, the wait after it is over, and it ended where it should. */
+export const STEP_STAGES = ['page_ready', 'target_found', 'action_done', 'page_settled', 'screen_confirmed'] as const;
+export type StepStage = (typeof STEP_STAGES)[number];
+
 /** The implicit guards a step, a session or a journey can turn off or downgrade. `guard:sensitive-field` is never overridable. */
 export const GUARD_NAMES = ['no-change', 'value', 'option', 'failed-request', 'unscoped-write', 'write-not-allowed', 'denied-write', 'console-error', 'layout'] as const;
 export type GuardName = (typeof GUARD_NAMES)[number];

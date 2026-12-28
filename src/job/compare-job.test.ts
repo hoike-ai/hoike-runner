@@ -42,7 +42,7 @@ const jobOf = (over: { kind?: 'journey' | 'sweep'; steps?: unknown[]; locked?: b
   },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
   work: {
-    journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], pictureMode: 'on',
+    journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [],
     steps: over.steps ?? [{ event: { kind: 'navigate', payload: '/a' }, checks: [{ kind: 'text', contains: 'not there' }] }, { event: { kind: 'scroll' } }],
   },
 } as unknown as Job);
@@ -75,10 +75,11 @@ describe('a job whose capture is compare', () => {
   });
 
   it('ends where its path breaks, with a picture of it and no measurement', async () => {
-    const { steps, finished } = await run(jobOf({ steps: [{ event: { kind: 'click' }, targetName: 'Nobody has this' }, { event: { kind: 'scroll' } }] }));
+    const { events, steps, finished } = await run(jobOf({ steps: [{ event: { kind: 'click' }, targetName: 'Nobody has this' }, { event: { kind: 'scroll' } }] }));
     expect(finished).toMatchObject({ status: 'error', summary: { brokenAtStep: 0 } });
     expect(steps).toHaveLength(1);
-    expect([steps[0]!.picture?.kept, steps[0]!.measurement]).toEqual(['uploaded', undefined]);
+    expect([steps[0]!.picture?.kept, steps[0]!.measurement]).toEqual(['pending', undefined]);
+    expect(events.at(-2)).toMatchObject({ type: 'picture', step: 0, picture: { kept: 'uploaded', why: 'always_kept' } });
   }, 30_000);
 });
 

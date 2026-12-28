@@ -4,7 +4,7 @@ import type { ClassifiedRequest, WritePolicy } from '../core/write-policy.js';
 import type { ResolvedTarget } from '../screens/identity.js';
 import type { StepObservation } from '../replay/scrub.js';
 import type { SessionChecks } from '../review/measure/session-checks.js';
-import type { Check, Condition, DialogAnswer, GuardMode, GuardSettings, JourneyStep, LayoutCondition, NativeDialogRecord, TargetLocator, WriteMode } from '../control/types.js';
+import type { Check, Condition, DialogAnswer, GuardMode, GuardSettings, JourneyStep, LayoutCondition, NativeDialogRecord, StepStage, TargetLocator, WriteMode } from '../control/types.js';
 
 // The step engine's shared contract. Sessions and services are Hoʻike's.
 
@@ -127,6 +127,8 @@ export interface StepContext {
   signal?: AbortSignal;
   /** The session's or journey's guard overrides (already merged). A step's own `guards` beat them. */
   guards?: GuardSettings;
+  /** Told of each stage the step reaches, as it does. It must not throw, and the step does not wait for it. The last stage, `screen_confirmed`, is the caller's to know. */
+  onStage?: (stage: Exclude<StepStage, 'screen_confirmed'>) => void;
   /** The session's or journey's default answer to a native dialog. A step's own `dialog` beats it. Absent: dismiss. */
   dialogPolicy?: DialogAnswer;
 }

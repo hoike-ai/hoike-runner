@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { JobEvent, StepEvent } from '../contract/result.js';
+import type { StepPicture } from '../contract/result.js';
 import type { A11ySnapshot, ScreenshotImage } from '../core/driver.js';
 import { encodePng } from '../review/image/raster.js';
 import { decidePicture } from './decide.js';
 import { fingerprintOf } from './fingerprint.js';
-import { PictureKeeper, type Usage } from './keeper.js';
+import { PictureKeeper, type LastKept, type Usage } from './keeper.js';
 
 // The five cases of unit M2: a color-only change, a small text change, a moved button, a ticking clock, and a failed step (the step before it is kept).
 
@@ -67,70 +67,56 @@ describe('decidePicture', () => {
 });
 
 describe('PictureKeeper', () => {
-  const stepEvent = (step: number, status: 'pass' | 'fail'): StepEvent => ({ contract: 1, jobId: 'job', type: 'step', step, status } as unknown as StepEvent);
-  function harness(mode: 'shadow' | 'on', last: ReturnType<typeof lastOf>) {
-    const kept: number[] = [];
-    const usage: Usage = { picturesTaken: 0, picturesKept: 0, bytesCaptured: 0, bytesUploaded: 0 };
-    const keeper = new PictureKeeper({ mode, last }, { keep: async ({ step }) => { kept.push(step); return `pic_${String(step)}_${String(kept.length)}`; } }, usage);
-    const sent: JobEvent[] = [];
-    const emit = async (e: JobEvent): Promise<void> => { sent.push(e); };
-    /** One step as the runner does it: take, decide, send. */
-    const run = async (step: number, status: 'pass' | 'fail', image: ScreenshotImage, s: A11ySnapshot) => {
-      const settled = await keeper.settle({ step, image, boxes: undefined, fingerprint: fingerprintOf(image, s) }, status === 'fail');
-      const event = stepEvent(step, status);
-      if ('held' in settled) await keeper.send(event, emit, settled.held);
-      else await keeper.send({ ...event, picture: settled.picture } as JobEvent, emit);
-    };
-    return { keeper, sent, kept, run, usage };
-  }
-  const lastOf = (step: number, image: ScreenshotImage, s: A11ySnapshot) => [{ step, pictureId: 'pic_old', fingerprint: fp(image, s) }];
-  const pictureOf = (e: JobEvent | undefined) => (e as StepEvent | undefined)?.picture;
+  const lastOf = (step: number, image: ScreenshotImage, s: A11ySnapshot) => ({ step, pictureId: `old_${String(step)}`, fingerprint: fp(image, s) });
   const same = page([button(40)]);
   const text = snap(['Total $10.00']);
+  function harness(last: LastKept[], every = false) {
+    const uploads: number[] = [];
+    const said: Array<[number, StepPicture]> = [];
+    const usage: Usage = { picturesTaken: 0, picturesKept: 0, bytesCaptured: 0, bytesUploaded: 0 };
+    const keeper = new PictureKeeper(last, { keep: async ({ step }) => { uploads.push(step); return `new_${String(step)}`; } }, usage, every);
+    const say = async (step: number, picture: StepPicture): Promise<void> => { said.push([step, picture]); };
+    const step = (n: number, image: ScreenshotImage, failed = false) => keeper.stepEnded(failed, { step: n, image, boxes: undefined, fingerprint: every ? undefined : fp(image, text) }, say);
+    return { keeper, uploads, said, usage, say, step };
+  }
 
-  it('on: an unchanged picture is "same as" the last kept one and is not uploaded; events stay in order', async () => {
-    const h = harness('on', lastOf(0, same, text));
-    await h.run(0, 'pass', page([button(40)]), text);
-    expect(h.sent).toHaveLength(0); // held for the next step
-    await h.run(1, 'pass', page([button(700)]), text);
-    expect(h.sent.map((e) => (e as StepEvent).step)).toEqual([0, 1]);
-    expect(pictureOf(h.sent[0])).toMatchObject({ kept: 'same', sameAs: 'pic_old' });
-    expect(pictureOf(h.sent[1])).toMatchObject({ kept: 'uploaded', why: 'first' });
-    expect(h.kept).toEqual([1]);
-    expect(h.usage).toMatchObject({ picturesKept: 1 });
+  it('says that an unchanged picture is the last kept one, once the next step has ended, and does not upload it', async () => {
+    const h = harness([lastOf(0, same, text)]);
+    await h.step(0, page([button(40)]));
+    expect(h.said).toEqual([]);
+    await h.step(1, page([button(700)]));
+    expect(h.said).toMatchObject([[0, { kept: 'same', sameAs: 'old_0', bytes: same.bytes.byteLength }], [1, { kept: 'uploaded', pictureId: 'new_1', why: 'first' }]]);
+    expect([h.uploads, h.usage.picturesKept]).toEqual([[1], 1]);
   });
 
-  it('on: the step before a failure is kept, and the failed step is too', async () => {
-    const h = harness('on', [...lastOf(0, same, text), { step: 1, pictureId: 'pic_old1', fingerprint: fp(same, text) }]);
-    await h.run(0, 'pass', page([button(40)]), text);
-    await h.run(1, 'fail', page([button(40)]), text);
-    expect(pictureOf(h.sent[0])).toMatchObject({ kept: 'uploaded', why: 'before_failure' });
-    expect(pictureOf(h.sent[1])).toMatchObject({ kept: 'uploaded', why: 'step_failed' });
-    expect([...h.kept].sort()).toEqual([0, 1]);
+  it('keeps the step before a failure, and the failed step', async () => {
+    const h = harness([lastOf(0, same, text), lastOf(1, same, text)]);
+    await h.step(0, same);
+    await h.step(1, same, true);
+    expect(h.said).toMatchObject([[0, { kept: 'uploaded', why: 'before_failure' }], [1, { kept: 'uploaded', why: 'step_failed' }]]);
   });
 
-  it('on: a picture held at the end of the job is "same as", and finished still arrives after it', async () => {
-    const h = harness('on', lastOf(0, same, text));
-    await h.run(0, 'pass', page([button(40)]), text);
-    await h.keeper.send({ contract: 1, jobId: 'job', type: 'finished' } as unknown as JobEvent, async (e) => { h.sent.push(e); });
-    expect(h.sent.map((e) => e.type)).toEqual(['step', 'finished']);
-    expect(pictureOf(h.sent[0])).toMatchObject({ kept: 'same' });
+  it('settles the last step\'s picture at the end of the run, and one before a step that took none', async () => {
+    const h = harness([lastOf(0, same, text), lastOf(2, same, text)]);
+    await h.step(0, same);
+    await h.keeper.stepEnded(false, undefined, h.say);
+    expect(h.said).toMatchObject([[0, { kept: 'same' }]]);
+    await h.step(2, same);
+    await h.keeper.runEnded(h.say);
+    await h.keeper.runEnded(h.say);
+    expect(h.said).toMatchObject([[0, { kept: 'same' }], [2, { kept: 'same', sameAs: 'old_2' }]]);
   });
 
-  it('shadow: every picture is kept, and the event says what the rule decided', async () => {
-    const h = harness('shadow', lastOf(0, same, text));
-    await h.run(0, 'pass', page([button(40)]), text);
-    expect(h.sent).toHaveLength(1);
-    expect(pictureOf(h.sent[0])).toMatchObject({ kept: 'uploaded', why: 'unchanged', wouldDrop: true });
-    expect(h.kept).toEqual([0]);
+  it('that keeps every picture compares none', async () => {
+    const h = harness([lastOf(0, same, text)], true);
+    await h.step(0, same);
+    expect(h.said).toMatchObject([[0, { kept: 'uploaded', why: 'always_kept' }]]);
   });
 
-  it('shadow: a picture the rule would keep says why, without wouldDrop', async () => {
-    const h = harness('shadow', lastOf(0, same, text));
-    await h.run(0, 'pass', page([button(40, [200, 40, 40])]), text);
-    const p = pictureOf(h.sent[0]);
-    expect(p).toMatchObject({ kept: 'uploaded', why: 'pixels_changed' });
-    expect(p).not.toHaveProperty('wouldDrop');
-    expect(p).toHaveProperty('fingerprint');
+  it('says why a picture could not be kept', async () => {
+    const said: StepPicture[] = [];
+    const keeper = new PictureKeeper([], { keep: async () => { throw new Error('storage said no'); } }, { picturesTaken: 0, picturesKept: 0, bytesCaptured: 0, bytesUploaded: 0 });
+    await keeper.stepEnded(false, { step: 0, image: same, boxes: undefined, fingerprint: undefined }, async (_step, p) => { said.push(p); });
+    expect(said).toEqual([{ kept: 'none', reason: 'storage said no' }]);
   });
 });

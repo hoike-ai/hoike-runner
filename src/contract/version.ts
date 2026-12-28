@@ -10,10 +10,12 @@
  * 11 names an environment's secret path segments (`target.secretPathSegments`), and calls the hosts a job never opens `refusedHosts` and that refusal `env_refused`.
  * 12 brings the product's map: a job carries it (`map`), checks a screen by its id, says which screen a step should land on (`work.expects`), and may only try to open an
  * environment (`reach`); steps and session answers carry the pages visited (`visits`), a crawl the places it skipped, and a sign-in name its environment. An environment's kind,
- * checks by address, a crawl's graph and the templates' `fixture` are gone. A runner from before it says no pages it visited, so none is given work. */
-export const CONTRACT_VERSION = 12;
+ * checks by address, a crawl's graph and the templates' `fixture` are gone. A runner from before it says no pages it visited, so none is given work.
+ * 13 says each stage a journey's step reaches, while it runs (`stage`). A journey's step is sent as soon as it ends, with its picture `pending`, and what became of the picture
+ * follows (`picture`). There is no picture mode any more: a journey keeps the pictures that matter. */
+export const CONTRACT_VERSION = 13;
 /** The oldest version Hoʻike still takes from a runner. Every message is read in the current version only, so it is that one. A plain number: `scripts/check-runner-pin.sh` reads it. */
-export const MIN_CONTRACT_VERSION = 12;
+export const MIN_CONTRACT_VERSION = 13;
 
 export interface RunnerVersion {
   /** The contract version the runner speaks. */

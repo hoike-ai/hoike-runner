@@ -344,6 +344,7 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
   if (!problem.ok) return fail(`${problem.code}: ${problem.message}`, [uiMismatch(problem.code, problem.message, 'a valid step')], [], before);
   if (resolved === undefined) return fail(`invalid_step: ${templateError ?? 'a template token could not be resolved'}`, [uiMismatch('invalid_step', templateError ?? 'a template token could not be resolved', 'a known template token')], [], before);
   const action = describeAction(resolved);
+  ctx.onStage?.('page_ready');
 
   // ---- when: conditional step ----
   if (resolved.when !== undefined) {
@@ -557,6 +558,8 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
   };
   if (r.ok && diffs.length === 0 && !blocked && watch.lost && noteLostEvidence()) blocked = true;
 
+  if (r.ok && diffs.length === 0 && !blocked) ctx.onStage?.('target_found');
+
   // ---- the dialog answer ----
   // The page's native dialogs are answered by Hoʻike's shim, never by the page's own blocking call. Dismiss is the shim's default (and costs no command); a step's
   // `dialog`, or the session's or journey's, is set for the document the step acts in, and put back after it when it was the step's own.
@@ -608,6 +611,7 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
 
   // ---- wait ----
   const performed = dispatched || (r.ok && acting.event.kind === 'wait' && diffs.length === 0 && !blocked);
+  if (performed) ctx.onStage?.('action_done');
   const waitStart = opts.now();
   let after: PageState;
   let waitCheck: CheckOutcome | undefined;
@@ -629,6 +633,7 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
     after = blocked ? before : await readState(true);
   }
   const waitMs = opts.now() - waitStart;
+  if (performed && waitCheck?.status !== 'fail') ctx.onStage?.('page_settled');
   const observation = await endObservation();
   // A step's own answer ends with the step: the session's or journey's goes back (nothing to send when the step had none of its own, or neither exists).
   if (dialogSet && resolved.dialog !== undefined) await driver.setDialogPolicy!(ctx.dialogPolicy).catch(() => undefined);

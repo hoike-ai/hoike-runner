@@ -98,6 +98,28 @@ const finishedEvent = (jobId: string) => ({ contract: CONTRACT_VERSION, jobId, t
 describe('serve', () => {
   const opts = { config: { concurrency: 1 }, version: '1.0.0', kinds: ['journey'] as const, sleep: fastSleep, retry: { attempts: 3, baseMs: 1 } };
 
+  it('a stage that Hoʻike could not take is let go: it is not sent again, and the job keeps its lease', async () => {
+    const sent: string[] = [];
+    await serve({
+      ...opts, kinds: ['journey'], signal: new AbortController().signal, stopAfterJobs: 1,
+      client: {
+        claim: async () => jobOf(1),
+        heartbeat: async (jobs) => ({ jobs: jobs.map((j) => ({ ...j, state: 'active' as const })) }),
+        events: async (_lease, [e]) => {
+          sent.push(e!.type);
+          if (e!.type === 'stage') throw new Unavailable('status 503');
+          return { accepted: 1, repeated: 0, state: 'active' as const };
+        },
+      },
+      execute: async (job, run) => {
+        await expect(run.emit({ contract: CONTRACT_VERSION, jobId: job.jobId, type: 'stage', at: 1, step: 0, stage: 'page_ready' })).rejects.toThrow(Unavailable);
+        expect([run.lost, run.signal.aborted]).toEqual([false, false]);
+        await run.emit(finishedEvent(job.jobId));
+      },
+    });
+    expect(sent).toEqual(['stage', 'finished']);
+  });
+
   it('asks for every kind of job, a check that an environment answers and a crawl among them', async () => {
     const { kinds: _seam, ...rest } = opts;
     const asked: string[][] = [];

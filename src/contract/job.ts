@@ -124,9 +124,8 @@ const journeyWorkSchema = z.object({
   checks: z.array(screenChecksSchema).max(2000),
   /** Which screens its steps should land on, at most one each. A runner stops at a step that landed on another, before the next one can change anything there. */
   expects: z.array(expectedScreenSchema).max(2000).optional(),
+  /** M2: the last kept picture of each step. A step's picture that matches it is not uploaded again. */
   pictures: z.array(lastPictureSchema).max(2000),
-  /** M2: how the runner keeps pictures (the product's mode). Absent: every picture is kept, as before M2. `pictures` is what it compares with. */
-  pictureMode: z.enum(['off', 'shadow', 'on']).optional(),
 }).strict();
 export type JourneyWork = z.infer<typeof journeyWorkSchema>;
 

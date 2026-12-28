@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { ClassifiedRequest } from '../core/write-policy.js';
 import type { Diff, DiffCandidate } from '../core/types.js';
 import type { NativeDialogRecord } from '../control/types.js';
-import { GUARD_NAMES, NATIVE_DIALOG_TYPES, SELECTOR_KINDS } from '../control/types.js';
+import { GUARD_NAMES, NATIVE_DIALOG_TYPES, SELECTOR_KINDS, STEP_STAGES } from '../control/types.js';
 import type { CrawlVia } from '../crawl/crawler.js';
 import { MAX_SKIPPED, MAX_SKIPPED_TEXT, SKIP_REASONS, type Skipped } from '../crawl/skipped.js';
 import { MAX_ADDRESS, type BrowserClient, type StepObservation } from '../replay/scrub.js';
@@ -18,7 +18,7 @@ import { countSchema, idSchema, objectOf, sha256Schema, timeSchema, type SchemaO
 import { box, engineEvent, landmark, pictureFingerprintSchema, refusedAddress, sizeSchema } from './shared.js';
 import { CONTRACT_VERSION } from './version.js';
 
-// The result: `started`, one `step` for each step, and `finished`. The runner reports what it saw; Hoʻike decides what counts. Every object is
+// The result: `started`, one `step` for each step, and `finished`; while a journey's step runs, a `stage` for each stage it reaches; and after it, a `picture` for its picture. The runner reports what it saw; Hoʻike decides what counts. Every object is
 // strict, so what must never leave the customer's network (request and response bodies, cookies, storage, a field's value, a script's output) has no place to go: an event that
 // carries one is refused, not trimmed. Text is scrubbed BEFORE an event is made.
 
@@ -97,31 +97,40 @@ export const guardSkip = objectOf<GuardSkip>()({ id: z.enum(guardIds), mode: z.e
 export const matchedBranch = objectOf<MatchedBranch>()({ in: z.string(), branch: z.number().int(), of: z.number().int(), label: z.string() });
 
 /** Why a picture matters (M2). */
-export const PICTURE_REASONS = ['step_failed', 'before_failure', 'first', 'structure_changed', 'pixels_changed', 'text_changed', 'always_kept', 'unchanged'] as const;
+export const PICTURE_REASONS = ['step_failed', 'before_failure', 'first', 'structure_changed', 'pixels_changed', 'text_changed', 'always_kept'] as const;
 
-/** The step's picture: uploaded, the same as one Hoʻike has, or none. */
-const picture = z.discriminatedUnion('kept', [
+/** Where things are on a picture. */
+const shownFields = {
+  image: sizeSchema.optional(),
+  /** The viewport the boxes are in, in CSS pixels. */
+  viewport: sizeSchema.optional(),
+  /** Where each element is, by identity. */
+  boxes: z.record(box).optional(),
+  hidden: z.array(z.string()).optional(),
+};
+
+/** What became of a picture: uploaded, the same as one Hoʻike has, or none. */
+const pictureOutcomes = [
   z.object({
     kept: z.literal('uploaded'),
     /** From the answer to the upload request. Hoʻike chose it, and the storage key behind it. */
     pictureId: idSchema,
     sha256: sha256Schema,
     bytes: z.number().int().min(1),
-    image: sizeSchema.optional(),
-    /** The viewport the boxes are in, in CSS pixels. */
-    viewport: sizeSchema.optional(),
-    /** Where each element is, by identity. */
-    boxes: z.record(box).optional(),
-    hidden: z.array(z.string()).optional(),
+    /** Absent when the step said it already. */
+    ...shownFields,
     fingerprint: pictureFingerprintSchema.optional(),
     why: z.enum(PICTURE_REASONS),
-    /** Shadow mode: the picture was kept, and would not have been. */
-    wouldDrop: z.literal(true).optional(),
   }).strict(),
-  z.object({ kept: z.literal('same'), sameAs: idSchema, boxes: z.record(box).optional(), /** What the picture would have weighed, for the usage record of a picture that was taken and not kept. */ bytes: z.number().int().min(1).optional() }).strict(),
+  z.object({ kept: z.literal('same'), sameAs: idSchema, /** What the picture would have weighed, for the usage record of a picture that was taken and not kept. */ bytes: z.number().int().min(1).optional() }).strict(),
   z.object({ kept: z.literal('none'), reason: z.string() }).strict(),
-]);
+] as const;
+const picture = z.discriminatedUnion('kept', [...pictureOutcomes]);
 export type StepPicture = z.infer<typeof picture>;
+
+/** A picture that was taken, and what is on it. What becomes of it follows in a `picture` event, so the step waits for neither an upload nor the next step. */
+const pendingPicture = z.object({ kept: z.literal('pending'), ...shownFields }).strict();
+export type PendingPicture = z.infer<typeof pendingPicture>;
 
 const via = objectOf<CrawlVia>()({ role: z.string(), name: z.string().optional(), region: z.array(landmark).optional(), ordinal: z.number().int().optional() });
 
@@ -202,6 +211,12 @@ const startedSchema = z.object({
   viewport: viewport.optional(),
 }).strict();
 
+/** A journey's step that is running got this far. It says nothing of how the step ends, and one that never arrives is not missed: the step's own event says it all. */
+const stageSchema = z.object({ ...keyed, type: z.literal('stage'), at: timeSchema, step: countSchema, stage: z.enum(STEP_STAGES) }).strict();
+
+/** What became of the picture that a journey's step called `pending`. It comes after that step, once for each, and before `finished`. */
+const pictureSchema = z.object({ ...keyed, type: z.literal('picture'), at: timeSchema, step: countSchema, picture }).strict();
+
 const stepSchema = z.object({
   ...keyed,
   type: z.literal('step'),
@@ -239,7 +254,7 @@ const stepSchema = z.object({
   timing: z.object({ actMs: z.number(), waitMs: z.number(), readyMs: z.number().optional(), captureMs: z.number().optional() }).strict().optional(),
   /** The browser commands, scrubbed. */
   log: z.array(objectOf<ReplayLogEntry>()({ args: z.array(z.string()), exit: z.number().int(), ms: z.number(), batch: z.number().int().optional() })).optional(),
-  picture: picture.optional(),
+  picture: z.discriminatedUnion('kept', [...pictureOutcomes, pendingPicture]).optional(),
   /** The review or compare capture of the screen the step landed on (a job whose capture is `review` or `compare`). */
   measurement: measurementSchema.optional(),
 }).strict();
@@ -301,14 +316,17 @@ const finishedSchema = z.object({
   usage: z.object({ browserSeconds: z.number().min(0), bytesCaptured: countSchema, bytesUploaded: countSchema, picturesTaken: countSchema, picturesKept: countSchema }).strict(),
 }).strict();
 
-export const jobEventSchema = z.discriminatedUnion('type', [startedSchema, stepSchema, finishedSchema]);
+export const jobEventSchema = z.discriminatedUnion('type', [startedSchema, stageSchema, stepSchema, pictureSchema, finishedSchema]);
 export type JobEvent = z.infer<typeof jobEventSchema>;
 export type StartedEvent = Extract<JobEvent, { type: 'started' }>;
+export type StageEvent = Extract<JobEvent, { type: 'stage' }>;
 export type StepEvent = Extract<JobEvent, { type: 'step' }>;
+export type PictureEvent = Extract<JobEvent, { type: 'picture' }>;
 export type FinishedEvent = Extract<JobEvent, { type: 'finished' }>;
 
 /**
- * What an event is about. Two events with one key are the same event: the first is kept and a repeat changes nothing. So an event is final: a runner sends a step once its
- * picture is decided, which for "the step before a failure" is when the next step ends.
+ * What an event is about. Two events with one key are the same event: the first is kept and a repeat changes nothing. So an event is final: what
+ * is not known yet when a step ends (its picture) is an event of its own.
  */
-export const eventKey = (e: Pick<JobEvent, 'jobId' | 'type'> & { step?: number }): string => (e.type === 'step' ? `${e.jobId}:step:${String(e.step)}` : `${e.jobId}:${e.type}`);
+export const eventKey = (e: Pick<JobEvent, 'jobId' | 'type'> & { step?: number; stage?: string }): string =>
+  `${e.jobId}:${e.type}${e.step !== undefined ? `:${String(e.step)}` : ''}${e.type === 'stage' ? `:${String(e.stage)}` : ''}`;

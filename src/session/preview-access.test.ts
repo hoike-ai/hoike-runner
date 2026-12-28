@@ -87,7 +87,7 @@ describe('a journey on a protected preview', () => {
 
   it('keeps no picture of a page that shows the value, says so, and keeps the others', async () => {
     const { steps, pictures } = await run();
-    expect(steps[0]!.picture).toMatchObject({ kept: 'uploaded' });
+    expect(steps[0]!.picture).toMatchObject({ kept: 'pending' });
     expect(steps[1]!.picture).toEqual({ kept: 'none', reason: expect.stringContaining('the page shows the secret that opens this preview') });
     expect(pictures).toHaveLength(1);
     // The page really did show it.

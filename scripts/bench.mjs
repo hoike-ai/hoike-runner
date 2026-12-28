@@ -172,7 +172,7 @@ const run = async (job, drive) => {
   const done = entry.events.find((e) => e.type === 'finished');
   const each = entry.events.filter((e) => e.type === 'step');
   const started = entry.events.find((e) => e.type === 'started');
-  const kept = each.map((e) => e.picture).filter((p) => p?.kept === 'uploaded');
+  const kept = entry.events.map((e) => (e.type === 'picture' || e.type === 'step' ? e.picture : undefined)).filter((p) => p?.kept === 'uploaded');
   return {
     entry, done, each,
     total: done.seen - entry.handedAt,

@@ -4,7 +4,7 @@ import type { JourneyWork } from '../contract/job.js';
 import { MAX_REFUSED_LISTED, MAX_WRITES_LISTED, type FinishedEvent, type JobEvent, type StartedEvent, type StepEvent, type StepPicture, type Written } from '../contract/result.js';
 import { writePolicyOf, type ContractWriteMode, type RequestRules } from '../contract/safety.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
-import type { CaptureLevel, JourneyStep, WriteMode } from '../control/types.js';
+import type { CaptureLevel, JourneyStep, StepStage, WriteMode } from '../control/types.js';
 import type { A11ySnapshot, BrowserDriver, ScreenshotImage } from '../core/driver.js';
 import type { WritePolicy } from '../core/write-policy.js';
 import { entriesAt, place, wordsOf, type ProductMap } from '../map/index.js';
@@ -28,7 +28,7 @@ import { resolveConditionTemplates } from '../steps/templates.js';
 import type { CheckOutcome, StepContext, StepEngine, StepOutcome } from '../steps/types.js';
 import { fingerprintOf } from '../picture/fingerprint.js';
 import type { PictureFingerprint, RefusedAddress } from '../contract/shared.js';
-import { PictureKeeper, pictureScopeOf, type PictureKeepPolicy, type PictureSink, type Taken } from '../picture/keeper.js';
+import { PictureKeeper, pendingOf, type PictureSink, type Taken } from '../picture/keeper.js';
 import { takePicture } from './picture.js';
 import { measureStep, type Measuring } from './measure.js';
 
@@ -55,7 +55,7 @@ export interface JourneyJob {
   safety: { writes: ContractWriteMode; rules?: RequestRules | undefined };
   /** Says which screen an address is. Absent: the product has none, and no step expects a screen by its address. */
   map?: ProductMap | undefined;
-  work: Pick<JourneyWork, 'journeyId' | 'role' | 'steps' | 'story' | 'guards' | 'dialogPolicy' | 'window' | 'templates' | 'checks'> & Partial<Pick<JourneyWork, 'pictures' | 'pictureMode' | 'expects'>>;
+  work: Pick<JourneyWork, 'journeyId' | 'role' | 'steps' | 'story' | 'guards' | 'dialogPolicy' | 'window' | 'templates' | 'checks'> & Partial<Pick<JourneyWork, 'pictures' | 'expects'>>;
 }
 
 export type { PictureSink } from '../picture/keeper.js';
@@ -76,18 +76,13 @@ export interface ReviewedStep {
 export interface JourneyJobDeps {
   /** Open, signed in and guarded. The caller closes it. */
   driver: BrowserDriver;
-  /** The next step waits for it, so events arrive in order; a failure ends the job. */
+  /** The next step waits for it, so events arrive in order; a failure ends the job. A `stage` alone is sent while its step runs, and one that fails is let go. */
   emit(event: JobEvent): Promise<void>;
   runner: StartedEvent['runner'];
   /** Default: a new one. */
   engine?: StepEngine;
-  /** Absent: no pictures are taken. */
+  /** Absent: no pictures are taken. M2: one that matches the last kept picture of its step (`work.pictures`) is not sent here. Without those, and in a review or compare capture, every one is. */
   pictures?: PictureSink;
-  /**
-   * M2: keep only the pictures that matter. Absent, or mode `off`, or a `review` job (which keeps every picture so design review loses nothing): every picture is kept, as before.
-   * `shadow` keeps every picture too, and each event says what the rule decided. `on` leaves out a picture that matches the last kept one.
-   */
-  pictureKeep?: PictureKeepPolicy;
   /** How a picture is fingerprinted. Default: on this thread. A long-lived server passes one that decodes on a worker thread. */
   fingerprint?: (image: ScreenshotImage, snapshot: A11ySnapshot) => PictureFingerprint | undefined | Promise<PictureFingerprint | undefined>;
   /** Check the screen each step lands on. Absent: not done, as in a `light` or `compare` job. */
@@ -114,7 +109,7 @@ export interface JourneyJobDeps {
 
 type Summary = FinishedEvent['summary'];
 
-/** Runs the job and emits `started`, one `step` for each recorded step, and `finished`, which it also returns. A job cancelled before it began only finishes. */
+/** Runs the job and emits `started`, one `step` for each recorded step as soon as it ends, a `picture` after each step whose picture was pending, and `finished`, which it also returns. A job cancelled before it began only finishes. */
 export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Promise<FinishedEvent> {
   const { driver, signal } = deps;
   const { work, target } = job;
@@ -123,29 +118,30 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
   const total = steps.length;
   const usage: FinishedEvent['usage'] = { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 };
   const beganAt = Date.now();
-  let keeper: PictureKeeper | undefined;
-  // With a keeper, an event waits behind a step whose picture is held for the step after it, so events still arrive in order.
-  const emit = (event: JobEvent, held?: Parameters<PictureKeeper['send']>[2]): Promise<void> => (keeper ? keeper.send(event, deps.emit, held) : deps.emit(event));
+  const everyPicture = job.capture === 'review' || job.capture === 'compare' || work.pictures === undefined;
+  const keeper = deps.pictures && new PictureKeeper(work.pictures ?? [], deps.pictures, usage, everyPicture);
+  const sayPicture = (step: number, picture: StepPicture): Promise<void> => deps.emit({ ...keyed, type: 'picture', at: Date.now(), step, picture });
+  const stages = stageSender((step, stage, at) => deps.emit({ ...keyed, type: 'stage', at, step, stage }));
+  /** A step's result goes out before anything is done about a picture, its own or the one before. */
+  const emitStep = async (event: StepEvent, taken?: Taken): Promise<void> => {
+    stages.stop();
+    await deps.emit(event);
+    await keeper?.stepEnded(event.status === 'fail', taken, sayPicture);
+  };
   /** Open writes only: what the app got, and any other origin. */
   const written: Written[] = [];
   const finish = async (status: FinishedEvent['status'], summary: Summary): Promise<FinishedEvent> => {
+    await keeper?.runEnded(sayPicture);
     const at = Date.now();
     const refused = job.safety.writes === 'open' ? (deps.takeRefused?.() ?? []).slice(0, MAX_REFUSED_LISTED) : [];
     const listed = job.safety.writes !== 'open' ? {} : { ...(refused.length > 0 ? { refused } : {}), writes: written.slice(0, MAX_WRITES_LISTED), ...(written.length > MAX_WRITES_LISTED ? { moreWrites: written.length - MAX_WRITES_LISTED } : {}) };
     const event: FinishedEvent = { ...keyed, type: 'finished', at, status, summary: { ...summary, ...listed }, usage: { ...usage, browserSeconds: (at - beganAt) / 1000 } };
-    await emit(event);
+    await deps.emit(event);
     return event;
   };
   if (signal?.aborted) return finish('error', { steps: total, cancelled: true, cancelledAt: 0, failed: false, failedSteps: [] });
 
   const viewport = deps.viewport ?? await driver.viewport?.().catch((): undefined => undefined);
-  if (deps.pictures && job.capture !== 'review' && job.capture !== 'compare') {
-    const policy = deps.pictureKeep ?? (work.pictureMode !== undefined ? { mode: work.pictureMode, last: work.pictures ?? [] } : undefined) ?? await deps.pictures.policy?.({
-      journeyId: work.journeyId, scope: pictureScopeOf(steps, viewport),
-      ...(target.product !== undefined ? { productId: target.product.id } : {}), ...(target.environment !== undefined ? { envId: target.environment.id } : {}),
-    }).catch((): undefined => undefined);
-    if (policy !== undefined && policy.mode !== 'off') keeper = new PictureKeeper(policy, deps.pictures, usage);
-  }
 
   const engine = deps.engine ?? createStepEngine();
   // `review` is `full` and more: everything `full` does, and the review capture.
@@ -207,7 +203,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     ? evaluateStory(story, outcome.after, { ...(outcome.observation ? { observation: outcome.observation } : {}), ranSteps, templates })
     : undefined);
 
-  await emit({
+  await deps.emit({
     ...keyed, type: 'started', at: Date.now(), runner: deps.runner, browser: {},
     ...(viewport !== undefined ? { viewport: { width: viewport.width, height: viewport.height, deviceScaleFactor: viewport.deviceScaleFactor } } : {}),
   });
@@ -239,15 +235,18 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     driver.takeCommandLog?.(); // what came before this step (sign-in, replayed steps) is not its log
     const started = Date.now();
     let outcome: StepOutcome;
+    /** The step did what it does, and the wait after it is over. */
+    let settled = false;
+    const onStage = (stage: StepStage): void => { settled ||= stage === 'page_settled'; stages.reached(i, stage); };
     try {
-      outcome = await engine.execute(asRun, ctxFor(step));
+      outcome = await engine.execute(asRun, { ...ctxFor(step), ...(judged ? { onStage } : {}) });
     } catch (err) {
       // No usable page: the run ends here, and this and every later step fails without a page.
       ended = messageOf(err);
       failedSteps.push(i);
       for (let j = i; j <= last; j++) {
         const now = Date.now();
-        await emit({
+        await emitStep({
           ...keyed, type: 'step', step: j, ...(steps[j]!.id !== undefined ? { stepId: steps[j]!.id } : {}), status: 'fail', reason: ended, action: describeAction(steps[j]!),
           eventKind: steps[j]!.event.kind, event: steps[j]!.event,
           diffs: [{ kind: 'ui-mismatch', expected: 'a usable page', actual: ended, message: `no usable page: ${ended}` }],
@@ -278,26 +277,26 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
       if (job.capture === 'review') await deps.review?.({ index: i, step, outcome, page: after, storyDone: false });
       skippedSteps.push(i);
       const log = full ? driver.takeCommandLog?.() : undefined;
-      await emit({ ...common, status: 'skipped', diffs: [], checks: [], screenChecks: [], times: { started, judged: judgedAt, ended: Date.now() }, ...(log ? { log } : {}) });
+      await emitStep({ ...common, status: 'skipped', diffs: [], checks: [], screenChecks: [], times: { started, judged: judgedAt, ended: Date.now() }, ...(log ? { log } : {}) });
       continue;
     }
 
     const { address, screenId, wrong } = screens.landing(i, outcome);
+    // On the screen it expects; one that expects none has only its own checks to say that it is where it should be.
+    if (settled && (screens.expectsAddress(i) ? wrong === undefined : outcome.status === 'pass')) onStage('screen_confirmed');
     const visits: StepEvent['visits'] = [{ at: judgedAt, address, sig: post.sig, elements: after.elements, links: [] }];
 
     const captureAt = Date.now();
-    let picture: StepPicture | undefined;
-    // With a keeper the picture is taken now and decided once the step's verdict is known.
+    let picture: StepEvent['picture'];
+    // Taken now, and decided once the step's result is sent.
     let taken: Taken | undefined;
     // A compare capture has its own pictures of every page, and keeps only one of these: where its path broke.
     if (deps.pictures && (judged || outcome.status === 'fail')) {
       // Light capture reads boxes only when something failed on an element the step can point to.
       const found = judged && (outcome.diffs.some((d) => d.element !== undefined) || outcome.checks.some((c) => c.status === 'fail' && c.element !== undefined));
-      if (keeper) {
-        const got = await takeOnly(driver, post, i, full || found, usage, deps.fingerprint);
-        if ('kept' in got) picture = got;
-        else taken = got;
-      } else picture = await pictureOf(deps.pictures, driver, post, i, full || found, usage);
+      const got = await takeOnly(driver, post, i, full || found, usage, everyPicture ? () => undefined : deps.fingerprint);
+      if (!('kept' in got)) taken = got;
+      picture = 'kept' in got ? got : pendingOf(got);
     }
     if (job.capture === 'review') await deps.review?.({ index: i, step, outcome, page: after, screenId, storyDone: progressOf(outcome)?.done ?? false });
     // The measurement scrolls the page, so it comes after the picture and before the screen's checks.
@@ -330,18 +329,12 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
 
     const ok = diffs.length === 0 && !screenChecks.some((c) => c.status === 'fail') && !checks.some((c) => c.status === 'fail');
     if (!ok && judged) failedSteps.push(i);
-    let held: Parameters<PictureKeeper['send']>[2];
-    if (taken !== undefined && keeper) {
-      const settled = await keeper.settle(taken, !ok);
-      if ('held' in settled) held = settled.held;
-      else picture = settled.picture;
-    }
     const log = full ? driver.takeCommandLog?.() : undefined;
     const sensitive = outcome.checks.some((c) => c.id === 'guard:sensitive-field');
     const selector = selectorOf(step);
     const actionError = actionErrorOf(outcome);
     const { actMs, waitMs, readyMs } = outcome.timing;
-    await emit({
+    await emitStep({
       ...common, status: ok ? 'pass' : 'fail', visits, diffs, checks, screenChecks,
       ...(outcome.target !== undefined ? { target: outcome.target } : {}),
       ...(selector !== undefined ? { selector } : {}),
@@ -351,7 +344,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
       ...(log ? { log: sensitive ? log.map((e: ReplayLogEntry) => ({ ...e, args: hideTypedText(e.args) })) : log } : {}),
       ...(picture !== undefined ? { picture } : {}),
       ...(measurement !== undefined ? { measurement } : {}),
-    }, held);
+    }, taken);
     // The path is broken: what was reached has been seen, and no later screen of it can be trusted.
     if (!ok && !judged) {
       brokenAt = { step: i, reason: redactText(outcome.reason ?? 'the step failed', 500) };
@@ -378,6 +371,23 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     ...(ended !== undefined ? { ended } : {}),
     ...(skippedSteps.length > 0 ? { skippedSteps } : {}),
   });
+}
+
+/**
+ * Sends the stages of the step that runs, in order and one at a time, without the step waiting for them. `stop`: the step is over and its own event says
+ * more, so those not sent yet are dropped. The one on its way may arrive after the step, where it changes nothing.
+ */
+function stageSender(send: (step: number, stage: StepStage, at: number) => Promise<void>): { reached(step: number, stage: StepStage): void; stop(): void } {
+  let waiting: Array<Parameters<typeof send>> = [];
+  let sending: Promise<void> | undefined;
+  const run = async (): Promise<void> => {
+    for (let next = waiting.shift(); next !== undefined; next = waiting.shift()) await send(...next).catch(() => undefined);
+    sending = undefined;
+  };
+  return {
+    reached(step, stage) { waiting.push([step, stage, Date.now()]); sending ??= run(); },
+    stop() { waiting = []; },
+  };
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -431,6 +441,8 @@ function screensOf(job: JourneyJob, judged: boolean) {
         },
       };
     },
+    /** Does the step expect a screen that its address shows? */
+    expectsAddress: (step: number): boolean => { const e = expects.get(step); return e !== undefined && e.adHoc !== true; },
     /** Does the step expect a screen with no address, and did its own checks not show it? */
     isMissing: (step: number, ok: boolean): boolean => !ok && expects.get(step)?.adHoc === true,
     /** A screen the job does not name has nothing set up. */
@@ -441,6 +453,7 @@ function screensOf(job: JourneyJob, judged: boolean) {
   };
 }
 
+/** Takes a picture and keeps it at once, whatever is on it: a crawl's. */
 export async function pictureOf(sink: PictureSink, driver: BrowserDriver, snapshot: A11ySnapshot, step: number, boxes: boolean, usage: FinishedEvent['usage']): Promise<StepPicture> {
   const taken = await takePicture(driver, snapshot, { boxes });
   if ('error' in taken) return { kept: 'none', reason: taken.error };

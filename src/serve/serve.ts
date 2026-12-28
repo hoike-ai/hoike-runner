@@ -162,17 +162,21 @@ export async function serve(opts: ServeOptions): Promise<Served> {
     let sentFinished = false;
     const emit = async (event: JobEvent): Promise<void> => {
       if (h.lost) throw new Error('the lease is lost');
+      const isStage = event.type === 'stage';
       let last: unknown;
       for (let attempt = 0; attempt < retry.attempts; attempt++) {
         try {
           const res = await opts.client.events({ jobId: job.jobId, leaseId: job.leaseId }, [event]);
+          // It may have got there after the job's own end. A lease that is lost is found by the next event that counts, or the next heartbeat.
+          if (isStage && res.state === 'lost') return;
           if (res.state === 'lost') { h.lost = true; abort.abort(); throw new Error('the lease is lost'); }
           if (res.state === 'cancel') abort.abort();
           if (event.type === 'finished') sentFinished = true;
           return;
         } catch (err) {
           if (h.lost || err instanceof KeyRefused) { if (err instanceof KeyRefused) fatal = err; h.lost = true; abort.abort(); throw err; }
-          if (!(err instanceof Unavailable)) throw err;
+          // A stage is only news of a step that still runs: one that can't be sent is let go, and the job goes on.
+          if (!(err instanceof Unavailable) || isStage) throw err;
           if (err instanceof Blocked && !(last instanceof Blocked)) log(`job ${job.jobId}: can’t send its results: ${err.detail}. I’ll keep trying.`);
           last = err;
           await sleep(retry.baseMs * 2 ** attempt, opts.signal);
