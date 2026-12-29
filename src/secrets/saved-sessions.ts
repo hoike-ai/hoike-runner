@@ -7,7 +7,7 @@ import { ownFolder, writePrivateFile } from '../setup/files.js';
 // cookies and local storage after a sign-in that worked, loaded into the next job's browser and checked with the recipe's own `doneWhen` before it is trusted.
 //   <config>/hoike-runner/sessions/<hash of product, role, site>.json    mode 600, in a folder of mode 700, beside the secrets file
 // A session is never sent anywhere: the runner reads it from this folder into its own browser. It holds only what belongs to the sites the role's password may be typed on: the
-// app's own, and those allowed on this computer with `secrets set --site`. It is deleted when one of the secrets its recipe names is set again or unset, when its role is no longer
+// app's own, and those of its sign-in that a person confirmed on this computer. It is deleted when one of the secrets its recipe names is set again or unset, when its role is no longer
 // one Hoʻike says it may run, and by `hoike-runner secrets clear-sessions`.
 
 export interface SessionKey {

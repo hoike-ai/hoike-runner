@@ -76,7 +76,7 @@ function wrapped(o: { value?: string; origins?: string[]; driver?: FixtureDriver
   const sent: EngineEvent[] = [];
   const real = inner.dispatch.bind(inner);
   inner.dispatch = async (e) => { sent.push(e); await real(e); };
-  const driver = withNamedSecrets(inner, { secrets: secretStoreOf({ owner_password: { value: PASSWORD, ...(o.origins ? { origins: o.origins } : {}) } }), allowedOrigins: () => [SITE], siteless: () => [SITE] });
+  const driver = withNamedSecrets(inner, { secrets: secretStoreOf({ owner_password: { value: PASSWORD, origins: o.origins ?? [SITE] } }), allowedOrigins: () => [SITE] });
   return { inner, sent, driver };
 }
 const fill = { event: { kind: 'fill' as const, payload: '{{secret.owner_password}}' }, targetName: 'Password' };
@@ -104,7 +104,7 @@ describe('the wall around the browser', () => {
 
   it('types it only on its own sites, and says which name is missing', async () => {
     const away = wrapped({ origins: ['https://other.test'] });
-    expect((await engine().execute(fill, stepCtx(away.driver))).reason).toMatch(/not typed on https:\/\/books\.test: it is only for https:\/\/other\.test/);
+    expect((await engine().execute(fill, stepCtx(away.driver))).reason).toMatch(/not typed on https:\/\/books\.test: nobody confirmed that site for it on this runner’s computer.*hoike-runner secrets confirm owner_password/);
     const none = await engine().execute({ ...fill, event: { kind: 'fill', payload: '{{secret.nobody}}' } }, stepCtx(away.driver));
     expect(none.reason).toMatch(/no secret named nobody/);
     expect(away.sent).toEqual([]);

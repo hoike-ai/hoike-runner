@@ -8,7 +8,8 @@ import { readOnlyRules } from '../contract/safety.js';
 import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommandResult } from '../core/driver.js';
 import type { EngineEvent } from '../core/types.js';
 import { savedSessionsIn, stateForSites, type SavedSessions } from '../secrets/saved-sessions.js';
-import { secretStoreOf, type SecretStore } from '../secrets/store.js';
+import { type SecretStore } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { makeExecutor, type ExecutorDeps } from '../serve/execute.js';
 
 // PW1: a customer's runner signs in once per role and site, keeps the browser's signed-in state, and loads it into the next job's browser, where the recipe's own `doneWhen` must
@@ -108,7 +109,7 @@ const journey = (site = SITE, change: (j: any) => void = () => undefined): Job =
 };
 
 const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
-const secrets = secretStoreOf({ owner_email: EMAIL, owner_password: PASSWORD });
+const secrets = storeFor([SITE], { owner_email: EMAIL, owner_password: PASSWORD });
 
 function runner(over: { app?: App; sessions?: SavedSessions; secrets?: SecretStore; site?: string; deps?: Partial<ExecutorDeps> } = {}) {
   const app = over.app ?? new App();
@@ -201,8 +202,8 @@ describe('cookies never go to another site (PW1, the same rule as where a passwo
     expect(loaded.origins.map((o) => o.origin)).toEqual([SITE]);
   });
 
-  it('an identity provider’s cookies are kept and loaded only when the password may be typed there (`secrets set --site`)', async () => {
-    const allowed = secretStoreOf({ owner_email: { value: EMAIL, sites: [IDP] }, owner_password: { value: PASSWORD, sites: [IDP] } });
+  it('an identity provider’s cookies are kept and loaded only when the password may be typed there', async () => {
+    const allowed = storeFor([SITE], { owner_email: { value: EMAIL, sites: [IDP] }, owner_password: { value: PASSWORD, sites: [IDP] } });
     const r = runner({ secrets: allowed });
     await r.run(journey(SITE, (j) => { j.signIn.origins = [IDP]; }));
     const second = await r.run(journey(SITE, (j) => { j.signIn.origins = [IDP]; }));
@@ -211,7 +212,7 @@ describe('cookies never go to another site (PW1, the same rule as where a passwo
   });
 
   it('a session saved for one site is never loaded for another, even for the same product and role', async () => {
-    const r = runner();
+    const r = runner({ secrets: storeFor([SITE, OTHER], { owner_email: EMAIL, owner_password: PASSWORD }) });
     await r.run(journey(SITE));
     const other = await r.run(journey(OTHER));
     expect(other.browser.loaded).toEqual([]);

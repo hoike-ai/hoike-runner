@@ -14,10 +14,14 @@
  * 13 says each stage a journey's step reaches, while it runs (`stage`). A journey's step is sent as soon as it ends, with its picture `pending`, and what became of the picture
  * follows (`picture`). There is no picture mode any more: a journey keeps the pictures that matter.
  * 14 keeps every picture: a job no longer carries the last ones to compare with, an upload request says when each was taken, and its answer says which of them Hoʻike has already,
- * byte for byte (`have`). A runner from before it may say that a screen is the same as an earlier one when it only looks alike, so none is given work. */
-export const CONTRACT_VERSION = 14;
+ * byte for byte (`have`). A runner from before it may say that a screen is the same as an earlier one when it only looks alike, so none is given work.
+ * 15 says which visual faults a pictured page proves (`look`), on a visit and in a session's answer. It also names the calls that only read by method and path (`rules.readCalls`, in place of `readPaths`,
+ * which let any method through). And it ties each secret's value to the sites a person confirmed for it: a hosted job's values come with theirs (`secrets`), and the names a role needs come with
+ * the app's addresses (which is which, and who added it) and the sign-in's sites. A sign-in also carries the calls a person said are part of it (`calls`). A runner from before it can't read such
+ * rules, and types a value on whatever address the job names, so none is given work. */
+export const CONTRACT_VERSION = 15;
 /** The oldest version Hoʻike still takes from a runner. Every message is read in the current version only, so it is that one. A plain number: `scripts/check-runner-pin.sh` reads it. */
-export const MIN_CONTRACT_VERSION = 14;
+export const MIN_CONTRACT_VERSION = 15;
 
 export interface RunnerVersion {
   /** The contract version the runner speaks. */

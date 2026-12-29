@@ -49,7 +49,7 @@ export class AgentBrowserNotStartedError extends Error {
  */
 export class BrowserClosedError extends Error {
   constructor(public readonly reason: ClosedReason, detail?: string) {
-    super(`${reason}: ${detail ?? (reason === 'cancelled_by_close' ? 'the browser was closed while this call was running' : 'the browser was closed')}`);
+    super(`${reason}: ${detail ?? (reason === 'cancelled_by_close' ? 'the browser was closed while this call was running' : reason === 'guard_lost' ? 'the browser went away, or Hoʻike could no longer see what it sends, so it was closed' : 'the browser was closed')}`);
     this.name = 'BrowserClosedError';
   }
 }
@@ -173,6 +173,8 @@ export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
  */
 export const ALLOWED_VERBS: ReadonlySet<string> = new Set([
   'open', 'close', 'snapshot', 'get', 'click', 'hover', 'type', 'fill', 'press', 'select', 'scroll', 'back', 'forward',
+  // the driver's own, before a click on something that is out of sight (no event kind maps to it)
+  'scrollintoview',
   'check', 'uncheck', 'focus', 'screenshot', 'console', 'errors', 'network', 'set', 'cookies', 'storage', 'find', 'is',
   // run page script: only when the CLI allows it (adapters), apart from the fixed viewport probe below
   'eval', 'wait',
@@ -457,7 +459,7 @@ function dismissed(res: ExecResult): boolean {
 
 /** Verbs that normally answer in well under a second, so a command that is still silent after the watchdog's time is held by something the daemon cannot see past. */
 export const WATCHED_VERBS: ReadonlySet<string> = new Set([
-  'click', 'dblclick', 'hover', 'type', 'fill', 'press', 'select', 'scroll', 'focus', 'check', 'uncheck', 'snapshot', 'get', 'is', 'find', 'screenshot',
+  'click', 'dblclick', 'hover', 'type', 'fill', 'press', 'select', 'scroll', 'scrollintoview', 'focus', 'check', 'uncheck', 'snapshot', 'get', 'is', 'find', 'screenshot',
   'console', 'errors', 'network', 'set', 'cookies', 'storage', 'tab', 'eval', 'batch',
 ]);
 
@@ -465,6 +467,18 @@ interface Envelope<T> {
   success: boolean;
   data: T | null;
   error: string | null;
+}
+
+/** What stands before agent-browser's own words. */
+const HEAD = /^agent-browser (?:error: |exited with exit code \d+: \{(?:"success":false,|"data":null,)*"error":")/;
+
+/** agent-browser's own words in an error's message. From an exit they stand inside the JSON that was printed, perhaps cut short, and are read out of it. */
+export function browserWords(message: string): string {
+  const head = HEAD.exec(message)?.[0];
+  if (head === undefined) return message;
+  const rest = message.slice(head.length);
+  if (!head.endsWith('"')) return rest;
+  try { return JSON.parse(`"${/^(?:[^"\\]|\\.)*/.exec(rest)![0]}"`) as string; } catch { return rest; }
 }
 
 export class AgentBrowserCli implements CliRunner {

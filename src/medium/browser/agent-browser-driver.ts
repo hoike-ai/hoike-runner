@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   dateSegmentValues,
-  type BrowserDriver, type A11ySnapshot, type ConsoleRead, type DateField, type DeviceViewport, type ElementBoxes, type LayoutFact, type LayoutProbeTarget, type EmulationResult,
+  type BrowserDriver, type A11ySnapshot, type Box, type ConsoleRead, type DateField, type DeviceViewport, type ElementBoxes, type LayoutFact, type LayoutProbeTarget, type EmulationResult,
   type BrowserTab, type EmulationSettings, type InspectQuery, type NetworkEntry, type NetworkReadOptions, type RawResult, type ScreenshotImage,
   type BlockedWrite, type RequestGuardSpec, type ReviewCommand, type ReviewCommandResult, type ScrubbedResult, type SnapshotOptions, type StorageRead,
 } from '../../core/driver.js';
@@ -16,20 +16,27 @@ import type { BrowserAuthState } from '../../core/auth.js';
 import { RunnerSaid } from '../../core/runner-said.js';
 import type { ClosedReason } from '../../core/driver.js';
 import { loadNow, type Load } from '../../core/load.js';
-import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, DEFAULT_COMMAND_TIMEOUT_MS, SessionControl, VIEWPORT_PROBE, originProbe,WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
+import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, DEFAULT_COMMAND_TIMEOUT_MS, SessionControl, VIEWPORT_PROBE, browserWords, originProbe,WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
 import { closeAndKill, type CloseAndKillResult } from './session-kill.js';
 import { BOT_CHECK_SCRIPT, parseBotCheck, type BotCheckResult } from '../../screens/bot-check.js';
 import { viewportScript } from './box-probe.js';
+import { isSafeMethod } from '../../contract/safety.js';
 import { assembleInitScript, builtinInitParts, initSentinelScript, readSentinel, splitInitScriptLines, type AssembledInitScript, type ConsoleLine } from './init-script.js';
 import { directExec, nativeAgentBrowser, openWithHeaders } from './direct.js';
 import { dialogPolicyScript } from './dialog-shim.js';
 import { parseTarget, selectorExpression } from './target-ref.js';
 import { REDACTED, scrubKeyed, scrubMessage, scrubValue } from './scrub-output.js';
 import { parseSnapshot, type AgentSnapshotData } from './snapshot.js';
-import { allowDeniedScript, blockedKey, parseSentWrites, requestGuardScript, sentWritesScript, type SentWrite } from './request-guard.js';
-import { eventToArgv } from './event-vocabulary.js';
+import { startNetworkGuard, type NetworkGuard } from './network-guard.js';
+import { WHICH_PAGE, readShownText } from './shown-text.js';
+import { allowDeniedScript, blockedKey, parseSentWrites, requestGuardScript, sentWritesScript, type KnownReadLine, type SentWrite } from './request-guard.js';
+import type { ReplayRequest } from '../../replay/types.js';
+import { HIDE_FOCUSED_SCRIPT } from '../../secrets/pictures.js';
+import { eventToArgv, focusArgv } from './event-vocabulary.js';
 import { runReviewBatch } from './review-batch.js';
 import { layoutProbeScript, readLayoutFacts } from './layout-probe.js';
+import { lookProbeScript } from '../../look/probe.js';
+import { readLook, type LookReport } from '../../look/report.js';
 import { cookieSetArgs, headersArgs } from './auth-apply.js';
 import { harClient, redactText, scrubCommand, scrubConsole, scrubConsoleInfo, scrubHar, scrubUrl, type StepObservation } from '../../replay/scrub.js';
 import type { ReplayLogEntry } from '../../replay/types.js';
@@ -43,8 +50,31 @@ import type { ReplayLogEntry } from '../../replay/types.js';
 /** How many commands are kept between two reads, so a session that never reads them stays bounded. */
 const COMMAND_LOG_ENTRIES = 400;
 
-/** What a script's or a raw command's failure is told as: without secrets, and still of its type when its words are the runner's own. */
-const scrubbed = (err: unknown): Error => (err instanceof AgentBrowserTimeoutError || err instanceof BrowserClosedError ? err : new Error(scrubMessage(err instanceof Error ? err.message : String(err))));
+/** Selects all the text of the focused field, through open shadow roots and same-site frames. `empty`: there is none. `no`: it is not a field whose text can be selected from here. */
+const SELECT_ALL_SCRIPT = `(function () {
+  var el = document.activeElement;
+  try {
+    for (;;) {
+      if (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+      else if (el && el.tagName === 'IFRAME' && el.contentDocument && el.contentDocument.activeElement) el = el.contentDocument.activeElement;
+      else break;
+    }
+    if (!el) return 'no';
+    if (el.isContentEditable) {
+      if (el.textContent === '') return 'empty';
+      el.ownerDocument.defaultView.getSelection().selectAllChildren(el);
+      return 'selected';
+    }
+    if ((el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') || el.readOnly || el.disabled) return 'no';
+    if (el.tagName === 'INPUT' && !/^(text|search|email|url|tel|password|number)$/.test(el.type)) return 'no';
+    if (el.value === '' && !(el.validity && el.validity.badInput)) return 'empty';
+    el.select();
+    return 'selected';
+  } catch (e) { return 'no'; }
+})()`;
+
+/** What a script's or a raw command's failure is told as: without secrets, and still of its type when its words are the runner's own. The words are read out of the JSON first: hiding a secret in it could break it, or join two lines. */
+const scrubbed = (err: unknown): Error => (err instanceof AgentBrowserTimeoutError || err instanceof BrowserClosedError ? err : new Error(scrubMessage(browserWords(err instanceof Error ? err.message : String(err)))));
 
 /** Every agent-browser command of this driver, scrubbed as it is noted: the raw step log of a journey run. */
 class CommandLog {
@@ -136,30 +166,129 @@ export class AgentBrowserDriver implements BrowserDriver {
   /** How the last forced close ended, once it has: the owner reads it through `closedReason`. */
   private forcedHow: CloseAndKillResult['how'] | undefined;
 
+  private readonly connectWall: (() => Promise<NetworkGuard>) | undefined;
+  private wall: Promise<NetworkGuard | undefined> | undefined;
+  /** The same, once it is there. */
+  private wallNow: NetworkGuard | undefined;
+
+  /** The wall, connected the first time it is asked for. Undefined: it could not be, and `guardRequests` then refuses the browser. */
+  private theWall(): Promise<NetworkGuard | undefined> {
+    return this.wall ??= this.connectWall!().then((w) => (this.wallNow = w), () => undefined);
+  }
+
+  /** The browser died, and with it the wall. Kept until the wall is up again. */
+  private lost = false;
+  private raising: Promise<void> | undefined;
+  /** What the browser was last held to, and the addresses that were blocked in it. */
+  private heldTo: RequestGuardSpec | undefined;
+  private readonly routed = new Set<string>();
+  /** How many commands run in the browser now. */
+  private running = 0;
+
+  /**
+   * The wall's connection ended, and the browser's process with it. The session is over, unless the browser had died by itself: that took its pages with it, and the wall goes up
+   * again before the next command.
+   */
+  wallLost(died: boolean): void {
+    this.wall = undefined;
+    this.wallNow = undefined;
+    if (died) this.lost = true;
+    else void this.forceClose?.('guard_lost');
+  }
+
+  /**
+   * One command, behind the wall. agent-browser starts a new Chrome by itself when the one it had is gone, whatever the command, and that one has no wall. So before each command the
+   * wall is asked for an answer, which a browser that died a moment ago does not give, and is put up again first where it is lost.
+   */
+  private async through<T>(send: () => Promise<T>): Promise<T> {
+    if (this.control?.closed === undefined) {
+      await this.wallNow?.answers();
+      if (this.lost) await (this.raising ??= this.wallAgain().finally(() => { this.raising = undefined; }));
+    }
+    this.running++;
+    try {
+      return await send();
+    } finally {
+      this.running--;
+      if (this.isIdle()) await this.wallNow?.closeTabs();
+    }
+  }
+
+  /** The same command line, each command of it by `through`. */
+  private behindWall(cli: CliRunner): CliRunner {
+    if (this.connectWall === undefined) return cli;
+    return new Proxy(cli, {
+      get: (target, prop): unknown => {
+        const value = Reflect.get(target, prop) as unknown;
+        if (typeof value !== 'function') return value;
+        const call = (value as (...a: unknown[]) => Promise<unknown>).bind(target);
+        if (prop === 'run') return (args: string[]) => (args[0] === 'close' ? call(args) : this.through(() => call(args)));
+        return prop === 'batch' || prop === 'reviewBatch' ? (...a: unknown[]) => this.through(() => call(...a)) : call;
+      },
+    });
+  }
+
+  isIdle(): boolean { return this.running === 0; }
+
+  /** After the browser died: the one that takes its place is held as the last one was, before it opens anything of the app's. */
+  private async wallAgain(): Promise<void> {
+    const { cli, guardCli } = this.bare;
+    this.lost = false; // it can be lost again meanwhile
+    const held = async (): Promise<boolean> => {
+      await cli.run(['open', 'about:blank']);
+      const wall = await this.theWall();
+      if (wall === undefined) return false;
+      if (this.heldTo !== undefined) {
+        const page = await guardCli?.run<{ result?: unknown } | null>(['eval', requestGuardScript(this.heldTo)]);
+        if (page?.result !== 'updated' || !await wall.arm(this.heldTo)) return false;
+      }
+      for (const pattern of this.routed) await cli.run(['network', 'route', pattern, '--abort']);
+      return true;
+    };
+    if (!await held().catch(() => false) || this.lost) {
+      await this.forceClose?.('guard_lost');
+      throw new BrowserClosedError('guard_lost');
+    }
+  }
+
+  /** The command lines as they were given: only what puts the wall up goes by them. */
+  private readonly bare: { cli: CliRunner; guardCli: CliRunner | undefined };
+
   constructor(opts: {
     cli: CliRunner; rawCli?: CliRunner; guardCli?: CliRunner; onClosed?: () => Promise<void>;
     initScript?: AssembledInitScript; control?: SessionControl; killer?: (reason: ClosedReason) => Promise<CloseAndKillResult>;
     /** Opens an address with headers, past the command line and so past its log and the process list. */
     headerOpener?: (url: string, headers: Readonly<Record<string, string>>) => Promise<void>;
+    /** Connects the wall at the browser's network layer (`network-guard.ts`), once the browser runs. Absent: there is only the in-page guard (a unit test's driver). */
+    networkGuard?: () => Promise<NetworkGuard>;
+    /** Every text a picture of the page shows (`shown-text.ts`), read past the command line and so past its log. */
+    textReader?: () => Promise<string[]>;
   }) {
+    this.connectWall = opts.networkGuard;
+    this.control = opts.control;
+    this.bare = { cli: opts.cli, guardCli: opts.guardCli };
+    const { textReader } = opts;
+    if (textReader !== undefined) this.shownText = () => this.through(textReader);
     const { headerOpener } = opts;
     if (headerOpener !== undefined) {
       this.openWithHeaders = async (url, headers) => {
         this.pageMayHaveChanged();
-        try { await headerOpener(url, headers); } finally { this.pageMayHaveChanged(); }
+        try { await this.through(() => headerOpener(url, headers)); } finally { this.pageMayHaveChanged(); }
       };
     }
-    this.unlogged = opts.cli;
-    this.cli = this.commands.wrap(opts.cli);
-    this.rawCli = opts.rawCli !== undefined ? this.commands.wrap(opts.rawCli) : this.cli;
-    this.guardCli = opts.guardCli !== undefined ? this.commands.wrap(opts.guardCli) : undefined;
+    this.unlogged = this.behindWall(opts.cli);
+    this.cli = this.commands.wrap(this.unlogged);
+    this.rawCli = opts.rawCli !== undefined ? this.commands.wrap(this.behindWall(opts.rawCli)) : this.cli;
+    this.guardCli = opts.guardCli !== undefined ? this.commands.wrap(this.behindWall(opts.guardCli)) : undefined;
     this.onClosed = opts.onClosed;
     this.init = opts.initScript;
     this.lines = opts.initScript?.lines ?? DEFAULT_LINES;
-    this.control = opts.control;
     this.killer = opts.killer;
     if (opts.killer !== undefined) this.forceClose = (reason = 'cancelled_by_close') => this.forceCloseNow(reason);
   }
+
+  /** Present only when the driver can reach its browser beside the command line (`createAgentBrowserDriver`). See BrowserDriver.shownText. */
+  shownText?: () => Promise<string[]>;
 
   /** Present only when the driver was given a way to kill its browser (`createAgentBrowserDriver` gives one). See BrowserDriver.forceClose. */
   forceClose?: (reason?: ClosedReason) => Promise<{ how: 'closed' | 'killed' | 'gone' | 'not_killed'; detail?: string }>;
@@ -171,12 +300,15 @@ export class AgentBrowserDriver implements BrowserDriver {
     const attempt = (async (): Promise<CloseAndKillResult> => {
       this.pageMayHaveChanged();
       this.control?.shutDown(reason);
+      const wall = this.wallNow;
+      if (wall !== undefined) await wall.ending();
       let result: CloseAndKillResult;
       try {
         result = await this.killer!(reason);
       } catch (err) {
         result = { how: 'not_killed', killed: [], detail: err instanceof Error ? err.message : String(err) };
       }
+      wall?.release(); // only now: a page writes until its browser has ended
       this.forcedHow = result.how;
       await this.onClosed?.().catch(() => undefined);
       return result;
@@ -228,6 +360,8 @@ export class AgentBrowserDriver implements BrowserDriver {
     this.pageMayHaveChanged();
     try {
       await this.cli.run(['open', url]);
+      // The first page is the blank one: every tab, frame and worker after it is met before it runs.
+      if (this.connectWall !== undefined) await this.theWall();
     } finally {
       this.pageMayHaveChanged();
     }
@@ -281,13 +415,50 @@ export class AgentBrowserDriver implements BrowserDriver {
     return this.read(await this.cli.run<AgentSnapshotData>(['snapshot']));
   }
 
+  /**
+   * agent-browser 0.27.0 clicks and hovers at the middle of the element's box, wherever that is, and says it was done: below the window, or scrolled out of its own pane, nothing is
+   * there to be hit. So an element that is out of sight is brought into view first, and a page that scrolls smoothly is given time to get there. One that shows stays where it is:
+   * scrolling closes many menus.
+   */
+  private async bringIntoView(target: string): Promise<void> {
+    const { guardCli } = this;
+    if (guardCli === undefined) return; // a unit test's driver, with no command line for page programs
+    // An element that is gone has no box, and the action itself says that best.
+    const selector = await this.selectorFor(target).catch(() => undefined);
+    const boxNow = (): Promise<Partial<Box> | null> => (selector === undefined ? Promise.resolve(null) : this.cli.run<Partial<Box> | null>(['get', 'box', selector]).catch(() => null));
+    let box = await boxNow();
+    if (selector === undefined || box === null || isInSight(box, await guardCli.run<{ result?: unknown } | null>(['eval', viewportScript({ annotations: [{ box }] })]))) return;
+    await this.cli.run(['scrollintoview', selector]);
+    box = {};
+    for (const until = Date.now() + SCROLL_MS; Date.now() < until;) {
+      await new Promise((r) => setTimeout(r, 100));
+      const before: Partial<Box> = box;
+      box = await boxNow();
+      if (box === null || (box.x === before.x && box.y === before.y)) return;
+    }
+  }
+
   async dispatch(event: EngineEvent): Promise<void> {
     this.pageMayHaveChanged();
     try {
+      if ((event.kind === 'click' || event.kind === 'hover') && event.target?.ref !== undefined) await this.bringIntoView(event.target.ref);
+      if (event.kind === 'fill' && String(event.payload ?? '') === '' && await this.clearByKey(event)) return;
       await this.cli.run(eventToArgv(event));
     } finally {
       this.pageMayHaveChanged();
     }
+  }
+
+  /**
+   * Empties a field as a person does: focus, select all, Backspace. agent-browser's own `fill` with nothing to type (0.27.0) only sets the value by script, and an app that
+   * keeps the value itself (React) then sees no change. False where the text could not be selected (a field in another site's frame): the caller fills as before.
+   */
+  private async clearByKey(event: EngineEvent): Promise<boolean> {
+    if (this.guardCli === undefined) return false;
+    await this.cli.run(focusArgv(event));
+    const answer = (await this.guardCli.run<{ result?: unknown } | null>(['eval', SELECT_ALL_SCRIPT]))?.result;
+    if (answer === 'selected') await this.cli.run(['press', 'Backspace']);
+    return answer === 'selected' || answer === 'empty';
   }
 
   /** A command's arguments are in the machine's process list for anyone to read. A batch takes its commands on standard input, so a secret goes that way, and not into the log. */
@@ -310,6 +481,14 @@ export class AgentBrowserDriver implements BrowserDriver {
     }
   }
 
+  async hideTyping(event: EngineEvent): Promise<'secret' | 'plain' | undefined> {
+    if (this.guardCli === undefined) return undefined;
+    this.pageMayHaveChanged();
+    if (event.target !== undefined) await this.cli.run(focusArgv(event)); // typing puts the focus there anyway
+    const said = (await this.guardCli.run<{ result?: unknown } | null>(['eval', HIDE_FOCUSED_SCRIPT]))?.result;
+    return said === 'secret' || said === 'plain' ? said : undefined;
+  }
+
   async close(): Promise<void> {
     this.pageMayHaveChanged();
     // A browser that was closed on purpose has no daemon: `close` would start one just to close it.
@@ -318,19 +497,22 @@ export class AgentBrowserDriver implements BrowserDriver {
       await this.onClosed?.().catch(() => undefined);
       return;
     }
+    const wall = this.wallNow;
+    if (wall !== undefined) await wall.ending();
     try {
       await this.cli.run(['close']);
     } finally {
+      wall?.release(); // only now: a page writes until its browser has ended
       await this.onClosed?.().catch(() => undefined);
     }
   }
 
   /**
    * Emulate a device: any agent-browser device name (`set device "iPhone 15"`: viewport, scale, mobile flag and user
-   * agent), or a plain viewport (`set viewport w h scale`, also used for Desktop and custom sizes). Call it BEFORE
+   * agent, but not touch, which 0.27.0 has no way to give: it is that phone's size in Chrome), or a plain viewport (`set viewport w h scale`, also used for Desktop and custom sizes). Call it BEFORE
    * sign-in so the whole session has the device's user agent; it may also be called again mid-session. An unknown name
    * is refused by agent-browser, with the list of supported names in its message. A custom size's `mobile`, `touch`
-   * and `userAgent` cannot be set on 0.27.0 (only a named device carries them): `userAgent` is applied as a request
+   * and `userAgent` cannot be set on 0.27.0 (a named device carries the first and the last): `userAgent` is applied as a request
    * header, and whatever could not be applied is listed in `notes`. Returns the viewport the browser reports.
    */
   async setDevice(device: DeviceSpec): Promise<DeviceViewport> {
@@ -351,7 +533,7 @@ export class AgentBrowserDriver implements BrowserDriver {
       want = { width: Math.round(device.width), height: Math.round(device.height), scale, mobile: false };
       argv = ['set', 'viewport', String(want.width), String(want.height), String(want.scale)];
       if (device.mobile === true) notes.push("mobile emulation is not available for a custom size on agent-browser 0.27.0; use a named device such as 'iPhone 15'");
-      if (device.touch === true) notes.push("touch emulation is not available for a custom size on agent-browser 0.27.0; use a named device such as 'iPhone 15'");
+      if (device.touch === true) notes.push('touch emulation is not available on agent-browser 0.27.0, for a named device either: the page gets mouse events');
       userAgent = device.userAgent;
     }
     this.pageMayHaveChanged();
@@ -643,7 +825,7 @@ export class AgentBrowserDriver implements BrowserDriver {
    */
   private async sentByOtherTabs(list: ReadonlyArray<Record<string, unknown>>): Promise<Array<Record<string, unknown>>> {
     for (const r of list) {
-      if (!/^(GET|HEAD|OPTIONS)$/i.test(String(r['method']))) this.logged.push({ key: requestKey(r['method'], r['url']), at: Number(r['timestamp']) });
+      if (!isSafeMethod(String(r['method']))) this.logged.push({ key: requestKey(r['method'], r['url']), at: Number(r['timestamp']) });
     }
     this.logged = this.logged.slice(-2_000);
     const tabs = this.guardCli === undefined ? [] : await this.tabs().catch(() => []);
@@ -756,6 +938,7 @@ export class AgentBrowserDriver implements BrowserDriver {
       }
       try {
         await this.cli.run(['network', 'route', pattern, '--abort']);
+        this.routed.add(pattern);
       } catch {
         applied = false;
       }
@@ -774,7 +957,9 @@ export class AgentBrowserDriver implements BrowserDriver {
     if (this.guardCli === undefined) return { applied: false };
     try {
       const data = await this.guardCli.run<{ result?: unknown } | null>(['eval', requestGuardScript(spec)]);
-      return { applied: data?.result === 'updated' };
+      if (data?.result !== 'updated') return { applied: false };
+      this.heldTo = spec;
+      return { applied: this.connectWall === undefined || (await (await this.theWall())?.arm(spec)) === true };
     } catch {
       return { applied: false };
     }
@@ -943,6 +1128,7 @@ export class AgentBrowserDriver implements BrowserDriver {
     const seenBlocked = new Set<string>();
     const dialogs: NativeDialogRecord[] = [];
     const other: InitScriptEvent[] = [];
+    const knownReads: KnownReadLine[] = [];
     for (const e of events) {
       if (e.part === 'request-guard' && e.kind === 'blocked') {
         const b = e.data as BlockedWrite;
@@ -950,23 +1136,31 @@ export class AgentBrowserDriver implements BrowserDriver {
         if (seenBlocked.has(key)) continue; // a retrying page reports the same call more than once
         seenBlocked.add(key);
         blocked.push(b);
+      } else if (e.part === 'request-guard' && e.kind === 'known-read') {
+        knownReads.push(e.data as KnownReadLine);
       } else if (e.part === 'dialog-shim' && e.kind === 'dialog') {
         if (dialogs.length < 50) dialogs.push(e.data as NativeDialogRecord);
       } else if (!this.noteNewTabForm(e)) {
         other.push(e);
       }
     }
+    // What the wall stopped, whichever tab, frame or link sent it, and since the last step too: a write nobody was told of would pass for none.
+    await this.wallNow?.answers(); // what the console said is heard here too by then, and not told again of the next step
+    const wall = this.wallNow?.armed === true ? this.wallNow.take() : undefined;
+    for (const b of wall?.blocked ?? []) if (!blocked.some((x) => x.method === b.method && x.path === b.path && x.reason === b.reason)) blocked.push(b);
     this.dialogAt = dialogs.length > 0 ? this.changes : undefined;
     // "No dialog was raised" is only known when the browser has the shim: without it the list is absent, not empty.
     const hasShim = this.init?.parts.some((p) => p.name === 'dialog-shim') === true;
     const info = scrubConsoleInfo(rest);
     const client = harClient(har);
     return {
-      console: scrubConsole(rest, errors), network: scrubHar(har, startMs),
+      console: scrubConsole(rest, errors), network: withoutRefused(scrubHar(har, startMs), wall?.sent ?? []),
       ...(info.length > 0 ? { info } : {}),
       ...(client !== undefined ? { client } : {}),
       ...(obs ? { startedMs: startMs } : {}),
       ...(blocked.length > 0 ? { blockedWrites: blocked } : {}),
+      // The wall read those calls itself, so with it no line of a page's is needed.
+      ...((wall?.reads ?? knownReads).length > 0 ? { knownReads: wall?.reads ?? knownReads } : {}),
       ...(hasShim || dialogs.length > 0 ? { dialogs } : {}),
       ...(other.length > 0 ? { initEvents: other } : {}),
       ...(harRead ? {} : { networkUnavailable: true as const }),
@@ -981,6 +1175,12 @@ export class AgentBrowserDriver implements BrowserDriver {
     if (targets.length === 0) return [];
     const data = await (this.guardCli ?? this.rawCli).run<{ result?: unknown } | null>(['eval', layoutProbeScript(targets)]);
     return readLayoutFacts(data !== null && typeof data === 'object' && 'result' in data ? data.result : data, targets.length);
+  }
+
+  /** What the page's styles and images get wrong, in ONE `eval` (`look/probe.ts`). It reads the page and never changes it. */
+  async look(): Promise<LookReport> {
+    const data = await (this.guardCli ?? this.rawCli).run<{ result?: unknown } | null>(['eval', lookProbeScript()]);
+    return readLook(data?.result);
   }
 
   /**
@@ -1004,6 +1204,29 @@ export class AgentBrowserDriver implements BrowserDriver {
       await rm(dir, { recursive: true, force: true });
     }
   }
+}
+
+/** The record without the requests the wall refused, which are told apart as blocked writes. The browser lists them too, with no answer or with the wall's own. */
+function withoutRefused(network: ReplayRequest[], refused: ReadonlyArray<{ method: string; url: string }>): ReplayRequest[] {
+  const out = [...network];
+  for (const r of refused) {
+    const url = scrubUrl(r.url);
+    const same = (n: ReplayRequest): boolean => n.method === r.method && n.url === url;
+    const at = out.findIndex((n) => same(n) && (n.status === undefined || n.status === 204));
+    if (at >= 0) out.splice(at, 1);
+  }
+  return out;
+}
+
+/** The longest a page that scrolls smoothly is waited for before a click. */
+const SCROLL_MS = 3_000;
+
+/** Does the page show the element there, with the middle of its box in the window? `seen`: what `viewportScript` answered of that one box. */
+function isInSight({ x = 0, y = 0, width = 0, height = 0 }: Partial<Box>, seen: { result?: unknown } | null): boolean {
+  if (!Array.isArray(seen?.result)) return false;
+  const [w, h, shown] = seen.result as [number, number, unknown];
+  const [cx, cy] = [x + width / 2, y + height / 2];
+  return cx >= 0 && cy >= 0 && cx < w && cy < h && Array.isArray(shown) && shown[0] === true;
 }
 
 /** The console markers read when the driver was given no init script (a unit test's fake CLI): the built-in parts', for the guard's and the shim's lines. */
@@ -1146,6 +1369,9 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
     load: opts.load ?? loadNow, ...(opts.tellLoad !== undefined ? { tellLoad: opts.tellLoad } : {}), sawDialog: () => driver?.sawDialog() === true,
     onStuck: async ({ reason }) => { await driver?.forceClose?.(reason); },
   };
+  const guardCli = new AgentBrowserCli({ session, allowEval: true, ...binary, ...init, ...env, control, ...(watchdog ? { watchdog } : {}) });
+  const cdpUrl = async (): Promise<string> => (await guardCli.run<{ cdpUrl?: string } | null>(['get', 'cdp-url']))?.cdpUrl ?? '';
+  const guarded = assembled.parts.some((p) => p.name === 'request-guard');
   // allowEval: false, so no step can reach page script (the one fixed viewport probe is still allowed).
   // The typed path (steps) cannot reach page script; the escape hatch go through a second CLI with the raw policy (no watchdog: a script or a `wait` may
   // legitimately take long); the guard's own check, the dialog policy and the bot-check read go through a third, which may `eval` but only ever runs Hoʻike's
@@ -1153,7 +1379,17 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
   driver = new AgentBrowserDriver({
     cli: new AgentBrowserCli({ session, allowEval: false, ...binary, ...init, ...env, control, ...(watchdog ? { watchdog } : {}) }),
     rawCli: new AgentBrowserCli({ session, policy: 'raw', ...binary, ...init, ...env, control }),
-    guardCli: new AgentBrowserCli({ session, allowEval: true, ...binary, ...init, ...env, control, ...(watchdog ? { watchdog } : {}) }),
+    guardCli,
+    ...(guarded ? {
+      networkGuard: async () => startNetworkGuard({
+        cdpUrl: await cdpUrl(), initScript: assembled.source, idle: () => driver?.isIdle() === true,
+        onLost: (died) => { if (control.closed === undefined) driver?.wallLost(died); },
+      }),
+    } : {}),
+    textReader: async () => {
+      const page = (await guardCli.run<{ result?: unknown } | null>(['eval', WHICH_PAGE]))?.result;
+      return readShownText(await cdpUrl(), String(page));
+    },
     onClosed: async () => {
       releaseSessionControl(session, control);
       await rm(dir, { recursive: true, force: true });

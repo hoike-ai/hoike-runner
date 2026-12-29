@@ -44,7 +44,10 @@ writeFileSync(entry, `#!/usr/bin/env node\n${text.replace(/^#!.*\n/, '')}`, { mo
 
 // Every bundled package, by the package.json nearest its files, with its license text.
 const packages = new Map();
-for (const input of Object.keys(result.metafile.inputs)) {
+const inputs = Object.keys(result.metafile.inputs);
+// graphql's code is text inside a file of ours (made by scripts/graphql-page.mjs), so esbuild does not name it. A bundle that holds that file holds graphql, and ships its license.
+if (inputs.some((f) => f.endsWith('src/medium/browser/graphql-parse.generated.ts'))) inputs.push('node_modules/graphql/package.json');
+for (const input of inputs) {
   const m = /^(.*node_modules\/((?:@[^/]+\/)?[^/]+))\//.exec(input);
   if (m === null) continue;
   const dir = resolve(ROOT, m[1]);

@@ -6,6 +6,8 @@ import { GUARD_NAMES, NATIVE_DIALOG_TYPES, SELECTOR_KINDS, STEP_STAGES } from '.
 import type { CrawlVia } from '../crawl/crawler.js';
 import { MAX_SKIPPED, MAX_SKIPPED_TEXT, SKIP_REASONS, type Skipped } from '../crawl/skipped.js';
 import { MAX_ADDRESS, type BrowserClient, type StepObservation } from '../replay/scrub.js';
+import { LOOK_LIMITS } from '../look/probe.js';
+import { LOOK_CHECKS, LOOK_OUTCOMES, LOOK_REASONS, LOOK_STATUSES, type LookProblem, type LookReport, type LookResult } from '../look/report.js';
 import type { ReplayConsole, ReplayLogEntry, ReplayRequest } from '../replay/types.js';
 import type { ResolvedTarget } from '../screens/identity.js';
 import type { CheckOutcome, GuardSkip, MatchedBranch } from '../steps/types.js';
@@ -74,7 +76,7 @@ const request = objectOf<ReplayRequest>()({
   method: z.string(), url: z.string(), status: z.number().int().optional(), type: z.string().optional(), startMs: z.number(), durationMs: z.number().optional(), failed: z.boolean(),
 });
 /** What the step engine reads from the browser and does not report: refused writes are in `writes`, dialogs in `nativeDialogs`, and the rest is never kept. */
-export type ReportedObservation = Omit<StepObservation, 'blockedWrites' | 'dialogs' | 'initEvents' | 'networkUnavailable'>;
+export type ReportedObservation = Omit<StepObservation, 'blockedWrites' | 'knownReads' | 'dialogs' | 'initEvents' | 'networkUnavailable'>;
 const observation = objectOf<ReportedObservation>()({
   console: z.array(consoleLine), network: z.array(request), info: z.array(consoleLine).optional(), client: client.optional(), startedMs: z.number().optional(),
 });
@@ -131,6 +133,28 @@ const via = objectOf<CrawlVia>()({ role: z.string(), name: z.string().optional()
 /** Scrubbed by `scrubAddress`, which keeps a route after `#`. */
 const visitedAddress = z.string().min(1).max(MAX_ADDRESS);
 
+const lookSize = z.object({ width: z.number().positive(), height: z.number().positive() }).strict();
+const lookText = z.string().min(1).max(LOOK_LIMITS.text);
+const lookName = z.string().min(1).max(LOOK_LIMITS.name);
+/** What the look check found on a page (`look/report.ts`). */
+export const lookSchema = objectOf<LookReport>()({
+  status: z.enum(LOOK_STATUSES), reason: z.enum(LOOK_REASONS).optional(), viewport: lookSize.optional(),
+  checks: z.array(objectOf<LookResult>()({ check: z.enum(LOOK_CHECKS), outcome: z.enum(LOOK_OUTCOMES), reason: z.enum(LOOK_REASONS).optional() })).max(LOOK_CHECKS.length),
+  problems: z.array(objectOf<LookProblem>()({
+    check: z.enum(LOOK_CHECKS), outcome: z.enum(['failed', 'cantTell']), key: z.string().min(1).max(LOOK_LIMITS.text + LOOK_LIMITS.name),
+    element: objectOf<NonNullable<LookProblem['element']>>()({ selector: lookText, role: lookName.optional(), name: lookName.optional() }).optional(),
+    box: z.object({ x: z.number(), y: z.number(), w: z.number().positive(), h: z.number().positive() }).strict().optional(),
+    count: z.number().int().min(1),
+    style: objectOf<NonNullable<LookProblem['style']>>()({ variable: lookName, properties: z.array(lookName).min(1).max(LOOK_LIMITS.properties), rule: lookText.optional(), sheet: lookText.optional(), value: lookName.optional() }).optional(),
+    image: objectOf<NonNullable<LookProblem['image']>>()({ address: lookText.optional(), shown: lookSize.optional(), natural: lookSize.optional() }).optional(),
+    contrast: z.object({ text: lookName, background: lookName, ratio: z.number(), needs: z.number() }).strict().optional(),
+    sideways: z.object({ page: z.number(), window: z.number() }).strict().optional(),
+    text: lookName.optional(),
+  })).max(2 * LOOK_LIMITS.problems),
+  notReadable: z.array(lookText).max(LOOK_LIMITS.sheets),
+  ms: countSchema,
+});
+
 /**
  * One page the browser was on. It names no screen: Hoʻike places the address with the product's current map, which may be newer than the job's.
  */
@@ -145,6 +169,8 @@ const visitSchema = z.object({
   links: z.array(z.object({ to: visitedAddress, element: via }).strict()).max(5000),
   /** Absent: none of its own. In a step that visited one page, the step's picture is of it. */
   picture: picture.optional(),
+  /** Visual faults that the page itself proves. Absent: it wasn't checked. Only a page with a picture is. */
+  look: lookSchema.optional(),
 }).strict();
 export type Visit = z.infer<typeof visitSchema>;
 /** The pages of one step, in order. */

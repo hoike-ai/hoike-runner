@@ -366,7 +366,7 @@ describe('sensitive fields', () => {
   it('a literal that is one of this runner\'s saved secrets is refused, and never echoed', async () => {
     const d = spyDriver(login);
     const saved = `${'hunter'}2-${'saved'}`; // made up; built here so no secret-shaped text is in the file
-    const walled = withNamedSecrets(d.driver, { secrets: secretStoreOf({ lockout_password: saved }), allowedOrigins: () => ['http://fixture'], siteless: () => ['http://fixture'] });
+    const walled = withNamedSecrets(d.driver, { secrets: secretStoreOf({ lockout_password: { value: saved, origins: ['http://fixture'] } }), allowedOrigins: () => ['http://fixture'] });
     const outcome = await engine().execute({ event: { kind: 'fill', payload: saved }, targetName: 'Password' }, stepCtx(walled));
     expect(d.dispatched).toEqual([]);
     expect(outcome.status).toBe('fail');

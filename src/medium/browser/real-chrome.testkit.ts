@@ -19,8 +19,8 @@ export interface ProbeServer {
   close(): Promise<void>;
 }
 
-/** Serves `pages` (path -> html) and answers any /api/ request with `{"ok":true}`. */
-export async function probeServer(pages: Record<string, string>, opts: { port?: number } = {}): Promise<ProbeServer> {
+/** Serves `pages` (path -> html) and `files`, and answers any /api/ request with `{"ok":true}`. */
+export async function probeServer(pages: Record<string, string>, opts: { port?: number; files?: Record<string, { type: string; body: string }> } = {}): Promise<ProbeServer> {
   const hits: string[] = [];
   const server = http.createServer((req, res) => {
     const url = req.url ?? '/';
@@ -28,6 +28,11 @@ export async function probeServer(pages: Record<string, string>, opts: { port?: 
     const page = pages[url.split('?')[0]!];
     if (page !== undefined) {
       res.writeHead(200, { 'content-type': 'text/html' }).end(page);
+      return;
+    }
+    const file = opts.files?.[url.split('?')[0]!];
+    if (file !== undefined) {
+      res.writeHead(200, { 'content-type': file.type }).end(file.body);
       return;
     }
     res.writeHead(url.startsWith('/api/') ? 200 : 404, { 'content-type': 'application/json' }).end('{"ok":true}');

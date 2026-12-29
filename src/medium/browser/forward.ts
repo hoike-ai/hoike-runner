@@ -15,6 +15,7 @@ export function forwardOptional(inner: BrowserDriver): Partial<BrowserDriver> {
   if (inner.viewport) out.viewport = () => inner.viewport!();
   if (inner.takeCommandLog) out.takeCommandLog = () => inner.takeCommandLog!();
   if (inner.layoutFacts) out.layoutFacts = (t) => inner.layoutFacts!(t);
+  if (inner.look) out.look = () => inner.look!();
   if (inner.beginObservation) out.beginObservation = () => inner.beginObservation!();
   if (inner.endObservation) out.endObservation = () => inner.endObservation!();
   if (inner.setDevice) out.setDevice = (d) => inner.setDevice!(d);

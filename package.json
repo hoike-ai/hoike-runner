@@ -40,6 +40,7 @@
     "@types/node": "22.10.2",
     "@types/pngjs": "6.0.5",
     "esbuild": "0.23.1",
+    "graphql": "16.15.0",
     "tsx": "4.19.2",
     "typescript": "5.7.2",
     "urlpattern-polyfill": "10.1.0",
@@ -50,8 +51,8 @@
     "hoike-runner": "./bin/hoike-runner.mjs"
   },
   "hoikeRunner": {
-    "source": "cd27453d63da55c20f24a9c0db68658ba378ead4",
+    "source": "cf5a9ac4bd2a2bc3fcad94f780762f05ea25dbb3",
     "agentBrowser": "0.27.0",
-    "release": 20261229050620
+    "release": 20261229150351
   }
 }

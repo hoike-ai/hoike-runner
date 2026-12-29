@@ -12,7 +12,7 @@ import { createLocalServer } from '../local/server.js';
 import { createAgentBrowserDriver } from '../medium/browser/agent-browser-driver.js';
 import { AB_BIN, closeBrowser, privateAgentBrowserEnv } from '../medium/browser/real-chrome.testkit.js';
 import { savedSessionsIn } from '../secrets/saved-sessions.js';
-import { secretStoreOf } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { makeExecutor } from '../serve/execute.js';
 import type { SessionDriverFactory } from './browser.js';
 
@@ -63,7 +63,7 @@ const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => { const
 
 describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
   const priv = privateAgentBrowserEnv();
-  const env = { ...priv.env, HOIKE_SECRET_OWNER_EMAIL: EMAIL, HOIKE_SECRET_OWNER_PASSWORD: PASSWORD };
+  const env: NodeJS.ProcessEnv = { ...priv.env, HOIKE_SECRET_OWNER_EMAIL: EMAIL, HOIKE_SECRET_OWNER_PASSWORD: PASSWORD };
   const made: Array<{ session: string; driver: ReturnType<typeof createAgentBrowserDriver> }> = [];
   const said: string[] = [];
   const createDriver: SessionDriverFactory = (session, o) => {
@@ -82,7 +82,7 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
   const consoles = (['log', 'info', 'warn', 'error'] as const).map((k) => vi.spyOn(console, k));
   const logged = (): string => [...logs, ...consoles].flatMap((l) => l.mock.calls.map((c) => c.map(String).join(' '))).join('\n');
 
-  beforeAll(async () => { app = await signInApp(); dir = mkdtempSync(join(tmpdir(), 'hoike-signin-')); });
+  beforeAll(async () => { app = await signInApp(); env.HOIKE_SECRETS_SITES = app.origin; dir = mkdtempSync(join(tmpdir(), 'hoike-signin-')); });
   afterAll(async () => {
     await stop?.();
     for (const m of made) await closeBrowser(m.driver, { session: m.session, dir: priv.dir });
@@ -102,9 +102,9 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
         { id: 's2', event: { kind: 'click' }, targetName: 'Add a book' },
       ] },
     } as unknown as Job;
-    await makeExecutor({ keyType: 'customer', version: '1', env, createDriver, secrets: secretStoreOf({ owner_email: EMAIL, owner_password: PASSWORD }) })(job, { signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); } } as never);
+    await makeExecutor({ keyType: 'customer', version: '1', env, createDriver, secrets: storeFor([app.origin], { owner_email: EMAIL, owner_password: PASSWORD }) })(job, { signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); } } as never);
     const steps_ = events.filter((e) => e.type === 'step');
-    expect(events.map((e) => e.type), JSON.stringify(events.at(-1))).toEqual(['started', 'step', 'step', 'finished']);
+    expect(events.map((e) => e.type).filter((t) => t !== 'stage' && t !== 'picture'), JSON.stringify(events.at(-1))).toEqual(['started', 'step', 'step', 'finished']);
     expect(steps_[0]).toMatchObject({ status: 'pass' });
     expect(app.tried).toEqual([`${EMAIL}|${PASSWORD}`]);
     expect(posts()).toEqual(['POST /session']); // the sign-in went through; the write after it did not
@@ -122,7 +122,7 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
         { id: 's1', event: { kind: 'navigate', payload: '/?again=1' }, checks: [{ kind: 'text', contains: 'Your password is' }] },
       ] },
     } as unknown as Job);
-    const execute = makeExecutor({ keyType: 'customer', version: '1', env, createDriver, savedSessions: sessions, secrets: secretStoreOf({ owner_email: EMAIL, owner_password: PASSWORD }) });
+    const execute = makeExecutor({ keyType: 'customer', version: '1', env, createDriver, savedSessions: sessions, secrets: storeFor([app.origin], { owner_email: EMAIL, owner_password: PASSWORD }) });
     const before = app.tried.length;
     const events: JobEvent[] = [];
     for (const id of ['job_r1', 'job_r2']) await execute(job(id), { signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); } } as never);

@@ -10,7 +10,8 @@ import { readOnlyRules } from '../contract/safety.js';
 import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommandResult } from '../core/driver.js';
 import type { EngineEvent } from '../core/types.js';
 import { savedSessionsIn } from '../secrets/saved-sessions.js';
-import { secretStoreOf, type SecretStore } from '../secrets/store.js';
+import { type SecretStore } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { makeExecutor, type ExecutorDeps } from '../serve/execute.js';
 import { SECRET_FIELD_PROBE } from './script-fence.js';
 import { LoginServicesError, cannotUseLoginService, loadLoginServices, parseLoginServices, sessionFromLoginService, setCookiesOf, type LoginServices } from './login-service.js';
@@ -152,8 +153,8 @@ const idp = new LoginServer(app);
 beforeAll(async () => { await idp.start(); });
 afterAll(async () => { await new Promise((r) => idp.server.close(r)); });
 
-/** The secrets, each allowed to go to the fake login service (`secrets set --site`). */
-const secretsFor = (password = PASSWORD, sites: string[] = [idp.origin]): SecretStore => secretStoreOf({
+/** The secrets, each confirmed for the fake login service. */
+const secretsFor = (password = PASSWORD, sites: string[] = [idp.origin]): SecretStore => storeFor([SITE], {
   owner_email: { value: EMAIL, sites }, owner_password: { value: password, sites }, books_client_secret: { value: CLIENT_SECRET, sites },
   owner_token: 'token-from-elsewhere-1234',
 });
@@ -223,7 +224,7 @@ describe('a session from the login service (password grant)', () => {
   });
 
   it('a wrong client secret says so', async () => {
-    const r = runner({ services: servicesOf(grant({ from: { ...(grant() as { from: object }).from, clientSecret: '{{secret.owner_token}}' } })), secrets: secretStoreOf({ ...Object.fromEntries(Object.entries(secretsFor().values()).map(([k, v]) => [k, { value: v, sites: [idp.origin] }])) }) });
+    const r = runner({ services: servicesOf(grant({ from: { ...(grant() as { from: object }).from, clientSecret: '{{secret.owner_token}}' } })), secrets: storeFor([SITE], { ...Object.fromEntries(Object.entries(secretsFor().values()).map(([k, v]) => [k, { value: v, sites: [idp.origin] }])) }) });
     const { end } = await r.run();
     expect((end.summary as { reason: string }).reason).toMatch(/invalid_client.*check clientId and clientSecret/);
   });
@@ -233,7 +234,7 @@ describe('a session from the login service (password grant)', () => {
     const r = runner({ services: servicesOf(grant()), secrets: secretsFor(PASSWORD, []) });
     const { end, browser } = await r.run();
     expect(end).toMatchObject({ status: 'error', summary: { error: 'cannot_sign_in' } });
-    expect((end.summary as { reason: string }).reason).toContain(`hoike-runner secrets set owner_email --site ${idp.origin}`);
+    expect((end.summary as { reason: string }).reason).toMatch(new RegExp(`${idp.origin}.*hoike-runner secrets confirm owner_email`));
     expect(idp.requests.length).toBe(before);
     expect(browser).toBeUndefined();
   });
@@ -412,15 +413,16 @@ describe('what the session holds stays on this computer', () => {
 describe('where secrets go is this computer’s to say, never the job’s', () => {
   const sso = 'http://sso.corp.example';
   const entryAt = (tokenUrl: string) => servicesOf(grant({ from: { ...(grant() as { from: object }).from, tokenUrl } })).find(SITE, 'owner')!;
-  const plain = secretStoreOf({ owner_email: EMAIL, owner_password: PASSWORD, books_client_secret: CLIENT_SECRET });
+  const plain = storeFor([SITE], { owner_email: EMAIL, owner_password: PASSWORD, books_client_secret: CLIENT_SECRET });
 
   it('a job that lists the login service among its origins does not make it allowed, over http or https', () => {
     expect(cannotUseLoginService(entryAt(`${sso}/token`), plain)).toMatch(/without https/);
     expect(cannotUseLoginService(entryAt('https://sso.corp.example/token'), plain)).toMatch(/may not send .* to https:\/\/sso\.corp\.example/);
   });
 
-  it('the entry’s own site, or the secret’s own sites, are', () => {
+  it('a site confirmed for the secrets is, and the entry’s own site is not without that', () => {
     expect(cannotUseLoginService(entryAt(`${SITE}/token`), plain)).toBeUndefined();
+    expect(cannotUseLoginService(entryAt(`${SITE}/token`), storeFor(['https://elsewhere.test'], { owner_email: EMAIL, owner_password: PASSWORD, books_client_secret: CLIENT_SECRET }))).toMatch(/may not send/);
     expect(cannotUseLoginService(entryAt('https://sso.corp.example/token'), secretsFor(PASSWORD, ['https://sso.corp.example']))).toBeUndefined();
     expect(cannotUseLoginService(entryAt(`${sso}/token`), secretsFor(PASSWORD, [sso]))).toBeUndefined();
   });

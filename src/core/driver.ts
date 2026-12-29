@@ -1,6 +1,7 @@
 import type { EngineEvent } from './types.js';
 import type { BrowserAuthState } from './auth.js';
 import { scrubConsole, scrubConsoleInfo, scrubHar, type StepObservation } from '../replay/scrub.js';
+import type { LookReport } from '../look/report.js';
 import type { ReplayLogEntry } from '../replay/types.js';
 import type { DeviceSpec, DialogAnswer, NativeDialogRecord } from '../control/types.js';
 import type { BotCheckResult } from '../screens/bot-check.js';
@@ -144,15 +145,19 @@ export interface NetworkReadOptions {
 
 /**
  * What the in-page request guard enforces (`src/medium/browser/request-guard.ts`). It judges every call the page makes to the app's own
- * origins BEFORE it leaves the browser, so a read-only browser cannot write, and a call that emails people or pays for a model never goes out.
+ * origins BEFORE it leaves the browser, so a read-only browser blocks changes sent by unsafe methods, and a call that emails people or pays for a model never goes out.
  */
 export interface RequestGuardSpec {
   /** The app's own origins: only requests to these are judged. Everything else (the identity provider, analytics) is never touched. */
   origins: string[];
-  /** Refuse every POST, PUT, PATCH and DELETE to the app's /api/ (a read-only browser). */
+  /** Refuse every POST, PUT, PATCH and DELETE to the app's /api/ (a read-only browser), and the start of any service worker, whose calls the guard can't see. */
   blockUnsafe: boolean;
   /** With `blockUnsafe`: refuse them on every path of those origins, not only under /api/ (the generic web adapter, which cannot know which paths write). */
   blockEveryPath?: boolean;
+  /** With `blockUnsafe`: still send a GraphQL call with queries only (`medium/browser/known-reads.ts`). */
+  letReads?: boolean;
+  /** With `blockUnsafe`: still send these. A person said that they only read. `path`: a regex source over the call's path. */
+  readCalls?: Array<{ method: string; path: string }>;
   /** Regex sources over the path of a call that may write even then (none today). */
   allowUnsafePaths: string[];
   /** tRPC procedures that are never sent (a procedure anywhere in a batch counts), each with the reason, unless a step allows them. */
@@ -164,6 +169,13 @@ export interface RequestGuardSpec {
    * request to ANY origin and every form submit is refused, so a hosted sign-in page can be read and typed into but never sent. Absent = none.
    */
   identityOrigins?: string[];
+  /**
+   * The sites a sign-in recipe goes to besides the app's own: the identity provider's. What is sent to them is not judged. A page of theirs writes to the app only as the sign-in,
+   * counted by the runner (`release(key, n)`), and nowhere else. Absent = none.
+   */
+  signInOrigins?: string[];
+  /** The calls to the app that a person said are part of signing in (`contract/sign-in-calls.ts`). They pass during the sign-in only, uncounted. Absent = none. */
+  signInCalls?: Array<{ method: string; path: string }>;
 }
 
 /** A call the in-page guard stopped before it left the browser. */
@@ -284,6 +296,12 @@ export interface BrowserDriver {
    */
   typePrivately?(event: EngineEvent, guard?: { origins: readonly string[]; inFrame: boolean }): Promise<void>;
   /**
+   * Optional capability: makes the field an event is about to type in show dots, whatever type of field it is, from before the first key and for as long as the page keeps it. Only the
+   * named-secrets wall calls it, on the browser itself, so a wrapper does NOT forward it. A field it could not reach is left as it was: the wall looks again before a picture is kept.
+   * Answers whether the field says it is a secret one (a password, a one-time code). Undefined: it could not be told.
+   */
+  hideTyping?(event: EngineEvent): Promise<'secret' | 'plain' | undefined>;
+  /**
    * Optional capability: `open`, with headers that every later request to the address's own origin carries, and no request to another. Their values are kept out of the command log
    * and out of the process list. Only the opening of a protected preview calls it, on the browser itself, so a wrapper does NOT forward it: no step can reach it.
    */
@@ -326,6 +344,11 @@ export interface BrowserDriver {
    * `size` checks only. One fact per target, in order; a failed read throws. Every driver wrapper must forward it.
    */
   layoutFacts?(targets: readonly LayoutProbeTarget[]): Promise<LayoutFact[]>;
+  /**
+   * Optional capability: the visual faults that the page's styles and images prove (`look/report.ts`), in ONE page call. Evidence only; a failed read throws. Every driver wrapper
+   * must forward it.
+   */
+  look?(): Promise<LookReport>;
   /**
    * Optional capability: start watching console, page errors and network for ONE recorded step. Evidence only; a
    * failure is never a verdict. Every driver wrapper must forward it. It may also read the page in the same browser command,
@@ -426,13 +449,18 @@ export interface BrowserDriver {
    * Every driver wrapper must forward it.
    */
   reviewBatch?(commands: readonly ReviewCommand[], opts?: ReviewBatchOptions): Promise<ReviewCommandResult[]>;
+  /**
+   * Optional capability: every text a picture of the page shows, as the browser draws it, in the order of the document. It may hold a secret, so only the check that keeps such a
+   * picture (`secrets/pictures.ts`) reads it, on the browser itself: no driver wrapper forwards it. Rejects when it can't be read.
+   */
+  shownText?(): Promise<string[]>;
 }
 
 /**
  * Why a browser was closed from outside: `close_session` pre-empted a call, or the watchdog gave up on a page that did not answer. `native_dialog_unhandled` is said only of a page
- * the runner saw a dialog of.
+ * the runner saw a dialog of. `guard_lost`: the connection that watches what the browser sends ended (`medium/browser/network-guard.ts`), the browser's own end included.
  */
-export type ClosedReason = 'cancelled_by_close' | 'native_dialog_unhandled' | 'page_not_answering';
+export type ClosedReason = 'cancelled_by_close' | 'native_dialog_unhandled' | 'page_not_answering' | 'guard_lost';
 
 /** One command of a review batch. `eval` runs a page program and answers its JSON result (up to what the program itself bounds: the bundle's 256 KiB). */
 export type ReviewCommand =
@@ -501,6 +529,8 @@ export interface FixtureState {
   blockedWrites?: BlockedWrite[];
   /** Native dialogs the page raised on the way into this state and how the shim answered them, as the real driver reports them. */
   nativeDialogs?: NativeDialogRecord[];
+  /** What look() answers. Absent: it fails, as on a page that could not be checked. */
+  look?: LookReport;
 }
 
 export interface FixtureTransition {
@@ -613,6 +643,11 @@ export class FixtureDriver implements BrowserDriver {
       ...(state.dialogs !== undefined ? { dialogs: state.dialogs.map((l) => ({ ...l })) } : {}),
       ...(dateFields !== undefined ? { dateFields: structuredClone(dateFields) } : {}),
     };
+  }
+
+  async shownText(): Promise<string[]> {
+    const { elements, text = [] } = await this.snapshot();
+    return [...elements.flatMap((e) => [e.name ?? '', e.value ?? '']), ...text.map((t) => t.text)];
   }
 
   async setDevice(device: DeviceSpec): Promise<DeviceViewport> {
@@ -774,6 +809,12 @@ export class FixtureDriver implements BrowserDriver {
       const e = els.filter((x) => x.role === t.role && (x.name ?? '') === (t.name ?? ''))[t.ordinal];
       return e?.box ? { found: true, box: { ...e.box }, lines: e.lines ?? 1 } : { found: false };
     });
+  }
+
+  async look(): Promise<LookReport> {
+    const look = this.bySig.get(this.currentSig)?.look;
+    if (look === undefined) throw new Error('nothing is known of how this page looks');
+    return structuredClone(look);
   }
 
   async screenshot(): Promise<ScreenshotImage> {

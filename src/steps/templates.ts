@@ -8,7 +8,8 @@ export const DATA_NAME_PREFIX = 'Hoike QA';
 // Templates (live-authoring "Templates"): a closed vocabulary, resolved on the server before dispatch.
 //   {{gen.tag}}  {{gen.text:<prefix>}}  {{gen.date:+<n>d}}  {{gen.datetime:+<n>d@HH:MM}}
 // and the documented names: {{journey_run.tag}} and its old name {{run.tag}} (the tag), {{data.prefix}} (the data name prefix) and
-// {{today}} (as {{gen.date:+0d}}: the role's browser runs in the pod's zone, UTC).
+// {{today}} (as {{gen.date:+0d}}).
+// Dates are the runner's own local dates: its browser runs on the same computer in the same time zone, so `today` is the app's today. On Hoʻike's own runner that is UTC.
 // An unknown token never dispatches. Recording turns the tag back into its token, {{gen.tag}}.
 
 /** The values tokens stand for. `gen.prefix` is the data name prefix; absent, the one Hoʻike names its data with (`Hoike QA`). */
@@ -22,23 +23,27 @@ export class TemplateError extends Error {
 }
 
 const TOKEN_GLOBAL = new RegExp(TEMPLATE_TOKEN.source, 'g');
-const DAY_MS = 86_400_000;
 
-const isoDate = (d: Date): string => d.toISOString().slice(0, 10);
+/** The local date `days` after this moment, as YYYY-MM-DD. Counted in calendar days, so a day that is 23 or 25 hours long is one day. */
+function localDate(from: Date, days = 0): string {
+  const d = new Date(from.getFullYear(), from.getMonth(), from.getDate() + days, 12);
+  const two = (n: number): string => String(n).padStart(2, '0');
+  return `${String(d.getFullYear()).padStart(4, '0')}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
 
 /** The value one valid token stands for. */
 function valueOfToken(token: string, t: TemplateValues): string {
   const body = token.slice(2, -2);
   if (body === 'gen.tag' || body === 'journey_run.tag' || body === 'run.tag') return t.gen.tag;
   if (body === 'data.prefix') return t.gen.prefix ?? DATA_NAME_PREFIX;
-  if (body === 'today') return isoDate(t.gen.now());
+  if (body === 'today') return localDate(t.gen.now());
   if (body.startsWith('gen.text:')) return `${body.slice('gen.text:'.length)} ${t.gen.tag}`;
   if (body.startsWith('gen.datetime:')) {
     const m = /^gen\.datetime:\+(\d{1,3})d@(\d{2}:\d{2})$/.exec(body)!;
-    return `${isoDate(new Date(t.gen.now().getTime() + Number(m[1]) * DAY_MS))}T${m[2]!}`;
+    return `${localDate(t.gen.now(), Number(m[1]))}T${m[2]!}`;
   }
   const m = /^gen\.date:\+(\d{1,3})d$/.exec(body)!;
-  return isoDate(new Date(t.gen.now().getTime() + Number(m[1]) * DAY_MS));
+  return localDate(t.gen.now(), Number(m[1]));
 }
 
 /** Resolve every token in `text`. Throws TemplateError on an unknown or unclosed token. */

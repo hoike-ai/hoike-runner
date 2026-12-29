@@ -10,6 +10,7 @@ import { CONTRACT_VERSION } from '../contract/version.js';
 import type { Story } from '../control/types.js';
 import type { A11ySnapshot, BrowserDriver, EmulationSettings } from '../core/driver.js';
 import { takePicture } from '../job/picture.js';
+import { lookAt } from '../look/report.js';
 import { pageOf, reported, visitTo } from '../job/journey.js';
 import { wordsOf } from '../map/index.js';
 import { PageUnsettledError } from '../medium/browser/settle.js';
@@ -37,6 +38,8 @@ export interface SessionServiceDeps extends Partial<Omit<OpenBrowserDeps, 'setti
   /** From how this runner is configured, never from a job. */
   keyType: RunnerKeyType;
   settings?: RunnerSettings;
+  /** A product's id as a person's command line names it: its key, where this computer was set up for it. */
+  productNamed?: (id: string) => string;
   maxSessions?: number;
   /** An ordinary close that takes longer than this is made a forced one. Default 8 s. */
   closeMs?: number;
@@ -146,7 +149,7 @@ export class SessionService {
     // A job from Hoʻike has the values of its own product and environment. Used directly, the person's own are all for it.
     const forJob = this.deps.secrets === undefined || this.deps.keyType === 'hosted' ? undefined
       : secretsAt(this.deps.secrets, direct ? undefined : { product: job.target.product.id, environment: job.target.environment.id });
-    const unable = cannotSignIn(job, this.deps.keyType, forJob);
+    const unable = cannotSignIn(job, this.deps.keyType, forJob, direct ? {} : { product: this.deps.productNamed?.(job.target.product.id) ?? job.target.product.id });
     if (unable !== undefined) return no(unable);
     if (openWrites) {
       if (job.safety.writes !== 'none') return no('open writes are asked for beside the job, not in it');
@@ -305,7 +308,7 @@ export class SessionService {
     }
   }
 
-  /** No secret in an answer. One whose shape a secret's removal broke is not sent at all. The picture was looked at by nobody: a password field shows dots in it. */
+  /** No secret in an answer. One whose shape a secret's removal broke is not sent at all. The picture is as it was taken: the browser's wall has kept values out of it (`secrets/pictures.ts`). */
   private clean(h: Held, answer: SessionAnswer): SessionAnswer {
     const secrets = this.deps.secrets?.values() ?? {};
     if (Object.keys(secrets).length === 0) return answer;
@@ -506,7 +509,7 @@ const sent = (o: StepOutcome, visits: SessionStepOutcome['visits']): SessionStep
   return { ...rest, before: pageOf(before.snapshot), after: pageOf(after.snapshot), visits, ...(observation !== undefined ? { observation: reported(observation) } : {}) };
 };
 
-async function pictureOf(driver: BrowserDriver, snapshot: A11ySnapshot): Promise<Pick<Seen, 'picture' | 'pictureError'>> {
+async function pictureOf(driver: BrowserDriver, snapshot: A11ySnapshot): Promise<Pick<Seen, 'picture' | 'pictureError' | 'look'>> {
   const taken = await takePicture(driver, snapshot, { boxes: true });
   if ('error' in taken) return { pictureError: taken.error };
   const { bytes, contentType, width, height } = taken.image;
@@ -517,5 +520,6 @@ async function pictureOf(driver: BrowserDriver, snapshot: A11ySnapshot): Promise
       ...(width !== undefined && height !== undefined ? { image: { width, height } } : {}),
       ...(taken.boxes ? { boxes: taken.boxes.byIdentity, viewport: taken.boxes.viewport, hidden: taken.boxes.hidden } : {}),
     },
+    ...(await lookAt(driver)),
   };
 }

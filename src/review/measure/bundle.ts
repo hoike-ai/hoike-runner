@@ -38,6 +38,8 @@ export interface MeasureOptions {
   tokens?: { colors: string[]; fonts: string[] };
   /** The domain's primary-button selector for `hk:primary-actions`. */
   primarySelector?: string;
+  /** Only these: Hoʻike's checks by id, and axe-core's `axe:color-contrast` or `axe:target-size`. No layout is read. */
+  only?: readonly string[];
   /** Run axe-core (default true). The session extra `checks` may leave it out. */
   axe?: boolean;
   /** A page with more elements than this skips axe-core (default 4500: about 3 s on the pod's two CPUs). */

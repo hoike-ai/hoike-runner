@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { dropRetiredSessions, runSecretsCommand, type SecretsCommandDeps } from './command.js';
 import { savedSessionsIn, sessionsDirOf } from './saved-sessions.js';
 import { keychainPassword, onPath, secureStoreFor } from './secure-store.js';
+import { saysYes } from './test-kit.js';
 import { loadSecrets } from './store.js';
 
 // PW1: `hoike-runner secrets set` keeps a value in the computer's own secure store where there is one, and the secrets file says only where. On macOS that is the Keychain, through
@@ -69,7 +70,7 @@ process.exit(cmd(args));
 function deps(env: NodeJS.ProcessEnv, answers: string[] = [VALUE, VALUE]) {
   const said: string[] = [];
   const queue = [...answers];
-  const d: SecretsCommandDeps = { env, say: (l) => { said.push(l); }, interactive: true, ask: async () => queue.shift(), confirm: async () => 'y', platform: 'darwin' };
+  const d: SecretsCommandDeps = { env, say: (l) => { said.push(l); }, interactive: true, ask: async () => queue.shift(), confirm: saysYes(), platform: 'darwin' };
   return { d, out: () => said.join('\n') };
 }
 
@@ -86,13 +87,13 @@ describe('secrets in the macOS Keychain (PW1)', () => {
     const { d, out } = deps(env);
     expect(await runSecretsCommand(['set', 'owner_password'], d)).toBe(0);
     expect(fake.items()).toEqual({ 'hoike-runner/owner_password': Buffer.from(VALUE).toString('hex') });
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ owner_password: { store: 'keychain' } });
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ owner_password: { store: 'keychain', origins: ['https://books.test'] } });
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(readFileSync(file, 'utf8')).not.toContain(VALUE);
     for (const argv of fake.calls()) expect(argv.join(' ')).not.toContain(VALUE);
     expect(fake.calls().some((a) => a[0] === '-i')).toBe(true); // the value went in on standard input
     expect(out()).not.toContain(VALUE);
-    expect(out()).toMatch(/^Saved owner_password in the macOS Keychain \(its sites in .*secrets\.json\)\./);
+    expect(out()).toMatch(/^Saved owner_password in the macOS Keychain \(its sites in .*secrets\.json\)\./m);
     expect(loadSecrets(env).get('owner_password')?.value).toBe(VALUE);
   });
 
@@ -102,19 +103,20 @@ describe('secrets in the macOS Keychain (PW1)', () => {
     expect(loadSecrets(env).get('admin_password')?.value).toBe(ACCENTED);
   });
 
-  it('values already in the file keep working beside it; setting one again moves it into the Keychain and out of the file; --site keeps it there', async () => {
+  it('values already in the file keep working beside it; setting one again moves it into the Keychain and out of the file, with the sites just confirmed and no others; confirm keeps it there', async () => {
     const { fake, env, file } = setup();
     const { ownFolder, writePrivateFile } = await import('../setup/files.js');
     ownFolder(join(file, '..'));
     writePrivateFile(file, JSON.stringify({ owner_email: 'owner@books.test', owner_password: { value: 'an-old-value-1', sites: ['https://login.books-idp.test'] } }));
     expect(loadSecrets(env).get('owner_password')?.value).toBe('an-old-value-1');
     expect(await runSecretsCommand(['set', 'owner_password'], deps(env).d)).toBe(0);
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ owner_email: 'owner@books.test', owner_password: { store: 'keychain', sites: ['https://login.books-idp.test'] } });
-    expect(await runSecretsCommand(['set', 'owner_password', '--site', 'https://sso.books.test'], deps(env).d)).toBe(0);
-    expect(JSON.parse(readFileSync(file, 'utf8')).owner_password).toEqual({ store: 'keychain', sites: ['https://login.books-idp.test', 'https://sso.books.test'] });
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ owner_email: 'owner@books.test', owner_password: { store: 'keychain', origins: ['https://books.test'] } });
+    const added = ['https://sso.books.test', ''];
+    expect(await runSecretsCommand(['confirm', 'owner_password'], { ...deps(env).d, confirm: async (p) => (p.endsWith('[y/N] ') ? 'y' : p.startsWith('Your app') ? 'https://books.test' : added.shift()) })).toBe(0);
+    expect(JSON.parse(readFileSync(file, 'utf8')).owner_password).toEqual({ store: 'keychain', origins: ['https://books.test', 'https://sso.books.test'] });
     const store = loadSecrets(env);
     expect(store.get('owner_email')?.value).toBe('owner@books.test');
-    expect(store.get('owner_password')).toEqual({ value: VALUE, sites: ['https://login.books-idp.test', 'https://sso.books.test'] });
+    expect(store.get('owner_password')).toEqual({ value: VALUE, origins: ['https://books.test', 'https://sso.books.test'] });
     expect(Object.keys(fake.items())).toEqual(['hoike-runner/owner_password']);
   });
 
@@ -125,9 +127,9 @@ describe('secrets in the macOS Keychain (PW1)', () => {
     const l = deps({ ...env, HOIKE_SECRET_API_TOKEN: 'an-env-token' });
     expect(await runSecretsCommand(['list'], l.d)).toBe(0);
     expect(l.out()).toMatchInlineSnapshot(`
-      "api_token       (environment)  on your app’s own sites
-      owner_email     (file)         on your app’s own sites
-      owner_password  (Keychain)     on your app’s own sites"
+      "api_token       (environment)  nowhere yet: no site was confirmed for it
+      owner_email     (file)         only on https://books.test
+      owner_password  (Keychain)     only on https://books.test"
     `);
   });
 
@@ -150,8 +152,8 @@ describe('secrets in the macOS Keychain (PW1)', () => {
     const { env, file } = setup({ FAKE_KEYCHAIN_REFUSE: '1' });
     const { d, out } = deps(env);
     expect(await runSecretsCommand(['set', 'owner_password'], d)).toBe(0);
-    expect(out()).toMatch(/^the macOS Keychain could not keep owner_password\. Saved owner_password in .*secrets\.json\./);
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ owner_password: VALUE });
+    expect(out()).toMatch(/^the macOS Keychain could not keep owner_password\.\nSaved owner_password in .*secrets\.json\./m);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ owner_password: { value: VALUE, origins: ['https://books.test'] } });
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
@@ -172,7 +174,7 @@ describe('the file is the fallback (PW1)', () => {
       const { d, out } = deps(env);
       expect(await runSecretsCommand(['set', 'owner_password'], d)).toBe(0);
       const file = env['HOIKE_SECRETS_FILE'] ?? join(env['HOME']!, '.config', 'hoike-runner', 'secrets.json');
-      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ owner_password: VALUE });
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ owner_password: { value: VALUE, origins: ['https://books.test'] } });
       expect(statSync(file).mode & 0o777).toBe(0o600);
       expect(out()).not.toContain(VALUE);
       expect(loadSecrets(env).get('owner_password')?.value).toBe(VALUE);
@@ -222,7 +224,7 @@ describe('when a saved sign-in is deleted (PW1)', () => {
     const books = { id: 'books', key: 'books' };
     dropRetiredSessions(sessions, books, undefined, (l) => said.push(l));
     expect([has('owner'), has('admin'), has('editor')]).toEqual([true, true, true]);
-    dropRetiredSessions(sessions, books, [{ product: 'books', role: 'owner', roleName: 'Owner', names: ['owner_password'] }, { product: 'books', role: 'admin', roleName: 'Admin', names: ['admin_password'] }], (l) => said.push(l));
+    dropRetiredSessions(sessions, books, [{ product: 'books', role: 'owner', roleName: 'Owner', names: ['owner_password'], addresses: [], sites: [] }, { product: 'books', role: 'admin', roleName: 'Admin', names: ['admin_password'], addresses: [], sites: [] }], (l) => said.push(l));
     expect([has('owner'), has('admin'), has('editor')]).toEqual([true, true, false]);
     expect(said).toEqual(['Deleted 1 saved sign-in of roles that no longer sign in here.']);
   });
@@ -240,13 +242,13 @@ describe('when a saved sign-in is deleted (PW1)', () => {
     sessions.write(bEditor, { recipe: 'r', names: ['b_password'] }, state);
     const said: string[] = [];
     // A's Hoʻike lists A's owner only, and says nothing of B's roles.
-    dropRetiredSessions(sessions, { id: 'prd_a', key: 'shop' }, [{ product: 'shop', role: 'owner', roleName: 'Owner', names: ['a_password'] }], (l) => said.push(l));
+    dropRetiredSessions(sessions, { id: 'prd_a', key: 'shop' }, [{ product: 'shop', role: 'owner', roleName: 'Owner', names: ['a_password'], addresses: [], sites: [] }], (l) => said.push(l));
     expect(sessions.read(a, 'r', ['https://books.test'])).toBeDefined();
     expect(sessions.read(b, 'r', ['https://books.test'])).toBeDefined();
     expect(sessions.read(bEditor, 'r', ['https://books.test'])).toBeDefined();
     expect(said).toEqual([]);
     // B's Hoʻike lists B's owner only: B's editor goes, and nothing of A's.
-    dropRetiredSessions(sessions, { id: 'prd_b', key: 'blog' }, [{ product: 'blog', role: 'owner', roleName: 'Owner', names: ['b_password'] }, { product: 'shop', role: 'editor', roleName: 'Editor', names: [] }], (l) => said.push(l));
+    dropRetiredSessions(sessions, { id: 'prd_b', key: 'blog' }, [{ product: 'blog', role: 'owner', roleName: 'Owner', names: ['b_password'], addresses: [], sites: [] }, { product: 'shop', role: 'editor', roleName: 'Editor', names: [], addresses: [], sites: [] }], (l) => said.push(l));
     expect(sessions.read(bEditor, 'r', ['https://books.test'])).toBeUndefined();
     expect(sessions.read(b, 'r', ['https://books.test'])).toBeDefined();
     expect(sessions.read(a, 'r', ['https://books.test'])).toBeDefined();

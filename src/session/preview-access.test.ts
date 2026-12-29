@@ -5,7 +5,8 @@ import { CONTRACT_VERSION, readOnlyRules, secretForms, type Job, type JobEvent, 
 import { FixtureDriver, type FixtureSpec, type ScreenshotImage } from '../core/driver.js';
 import { AgentBrowserTimeoutError } from '../medium/browser/cli.js';
 import { DidNotOpenError, HeadersUnsupportedError } from '../medium/browser/direct.js';
-import { secretStoreOf, type SecretStore } from '../secrets/store.js';
+import { type SecretStore } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { makeExecutor } from '../serve/execute.js';
 
 // A journey on a protected preview: the runner looks up the secret the job names and gives it to the browser as a header for the preview's origin, once, before anything else is
@@ -65,7 +66,7 @@ describe('a journey on a protected preview', () => {
     const pictures: number[] = [];
     const execute = makeExecutor({
       load: () => ({ load: 1, processors: 10 }),
-      keyType: 'customer', version: '1.0.0', env: {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }], secrets: o.secrets ?? secretStoreOf({ preview_bypass: VALUE }),
+      keyType: 'customer', version: '1.0.0', env: {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }], secrets: o.secrets ?? storeFor([SITE], { preview_bypass: VALUE }),
       createDriver: () => { started++; return browser; },
     });
     await execute(o.job ?? jobOf(), {
@@ -97,20 +98,20 @@ describe('a journey on a protected preview', () => {
   });
 
   it('opens no browser without the secret, and gives the line that adds it', async () => {
-    const { started, finished } = await run({ secrets: secretStoreOf({ something_else: 'abcdefgh' }) });
+    const { started, finished } = await run({ secrets: storeFor([SITE], { something_else: 'abcdefgh' }) });
     expect(started).toBe(0);
     expect(finished).toMatchObject({ status: 'error', summary: { error: 'preview_protected', reason: expect.stringContaining('hoike-runner secrets set preview_bypass') } });
   });
 
-  it('sends a secret kept to other sites nowhere else, and gives the exact line that allows this preview', async () => {
-    const { started, finished } = await run({ secrets: secretStoreOf({ preview_bypass: { value: VALUE, origins: ['https://staging.acme.test'] } }) });
+  it('sends a secret kept to other sites nowhere else, and names this preview and the command that confirms it', async () => {
+    const { started, finished } = await run({ secrets: storeFor([SITE], { preview_bypass: { value: VALUE, origins: ['https://staging.acme.test'] } }) });
     expect(started).toBe(0);
-    expect(finished).toMatchObject({ status: 'error', summary: { error: 'preview_protected', reason: expect.stringContaining(`hoike-runner secrets set preview_bypass --site ${SITE}`) } });
-    expect((await run({ secrets: secretStoreOf({ preview_bypass: { value: VALUE, origins: [SITE] } }) })).finished.status).toBe('passed');
+    expect(finished).toMatchObject({ status: 'error', summary: { error: 'preview_protected', reason: expect.stringMatching(new RegExp(`${SITE}.*hoike-runner secrets confirm preview_bypass`)) } });
+    expect((await run({ secrets: storeFor([SITE], { preview_bypass: { value: VALUE, origins: [SITE] } }) })).finished.status).toBe('passed');
   });
 
   it('refuses a value a header can\'t carry', async () => {
-    const { started, finished } = await run({ secrets: secretStoreOf({ preview_bypass: 'two words' }) });
+    const { started, finished } = await run({ secrets: storeFor([SITE], { preview_bypass: 'two words' }) });
     expect(started).toBe(0);
     expect(finished).toMatchObject({ summary: { error: 'preview_protected' } });
   });

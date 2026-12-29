@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { CONTRACT_VERSION, claimResponseSchema, secretsTypedBy, type Job, type JobEvent } from '../contract/index.js';
 import { readOnlyRules } from '../contract/safety.js';
 import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommandResult } from '../core/driver.js';
-import { secretStoreOf, type SecretStore } from '../secrets/store.js';
+import { type SecretStore } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { makeExecutor } from '../serve/execute.js';
 import { acceptJob } from '../contract/accept.js';
 import { withNamedSecrets } from '../secrets/named-secrets.js';
@@ -12,7 +13,7 @@ import { withNamedSecrets } from '../secrets/named-secrets.js';
 const SITE = 'https://books.test';
 const PASSWORD = 'correct-horse/9 &c';
 const EMAIL = 'tester@books.test';
-const GIVEN = secretStoreOf({ username: EMAIL, password: PASSWORD });
+const GIVEN = storeFor([SITE], { username: EMAIL, password: PASSWORD });
 
 const spec: FixtureSpec = {
   start: 'home',
@@ -85,7 +86,7 @@ describe('the hosted runner signs in', () => {
   it('not without them, and says which is missing without telling a person to change the runner', async () => {
     const none = await run(jobWith(PLAIN), undefined);
     expect(none.end).toMatchObject({ status: 'error', summary: { error: 'cannot_sign_in' } });
-    const some = await run(jobWith(PLAIN), secretStoreOf({ username: EMAIL }));
+    const some = await run(jobWith(PLAIN), storeFor([SITE], { username: EMAIL }));
     expect(some.end.summary.reason).toMatch(/password/);
     expect(some.end.summary.reason).not.toMatch(/HOIKE_SECRET/);
     expect([...none.browsers, ...some.browsers]).toEqual([]);
@@ -138,10 +139,10 @@ describe('it writes nothing but the sign-in\'s own request', () => {
     expect(r.did).toEqual(['fill-', 'click+', 'fill-', 'click-']);
   });
 
-  it('at most two secrets earn a write, a third does not', async () => {
-    const three = secretStoreOf({ username: EMAIL, password: PASSWORD, code: '123456' });
+  it('each secret typed earns one write', async () => {
+    const three = storeFor([SITE], { username: EMAIL, password: PASSWORD, code: '123456' });
     const r = await run(jobWith([open, fill('username', 'Email'), click('Accept cookies'), fill('password', 'Password'), click('Accept cookies'), fill('code', 'Password'), click('Sign in')]), three);
-    expect(r.browsers[0]!.did).toEqual(['fill-', 'click+', 'fill-', 'click+', 'fill-', 'click-']);
+    expect(r.browsers[0]!.did).toEqual(['fill-', 'click+', 'fill-', 'click+', 'fill-', 'click+']);
   });
 
   it('a hold that failed ends the sign-in', async () => {
@@ -185,8 +186,8 @@ describe('it writes nothing but the sign-in\'s own request', () => {
     expect(await endOf(() => new Mute(spec))).toMatchObject({ type: 'finished', status: 'error' });
   });
 
-  it('a customer\'s own runner signs in as before', async () => {
-    expect((await signInPart(PLAIN, 'customer')).did).toEqual(['fill+', 'fill+', 'click+']);
+  it('a customer\'s own runner is held to the same limit', async () => {
+    expect((await signInPart([...PLAIN, click('Delete everything')], 'customer')).did).toEqual(['fill-', 'fill-', 'click+', 'click-']);
   });
 });
 
@@ -206,7 +207,7 @@ describe('a hosted job\'s own steps never name a secret', () => {
     const { end, browsers } = await run(jobWith(PLAIN), GIVEN);
     expect(end.status).toBe('passed');
     const typed: string[] = [];
-    const wall = withNamedSecrets(browsers[0]!, { secrets: GIVEN, allowedOrigins: () => [SITE], siteless: () => [SITE], typing: () => false });
+    const wall = withNamedSecrets(browsers[0]!, { secrets: GIVEN, allowedOrigins: () => [SITE], typing: () => false });
     await expect(wall.dispatch({ kind: 'fill', payload: '{{secret.password}}', targetName: 'Search' } as never)).rejects.toThrow(/sign-in is over/);
     expect(typed).toEqual([]);
   });
@@ -216,8 +217,10 @@ describe('the claim answer', () => {
   const answer = (secrets?: unknown) => ({ status: 'job', job: jobWith(PLAIN), heartbeatSeconds: 15, leaseExpiresAt: 1, ...(secrets !== undefined ? { secrets } : {}) });
   it('may carry values beside the job, and the job itself has no field for one', () => {
     expect(claimResponseSchema.safeParse(answer()).success).toBe(true);
-    expect(claimResponseSchema.safeParse(answer({ password: PASSWORD })).success).toBe(true);
-    expect(claimResponseSchema.safeParse(answer({ 'Not a name': PASSWORD })).success).toBe(false);
+    expect(claimResponseSchema.safeParse(answer({ password: { value: PASSWORD, origins: [SITE] } })).success).toBe(true);
+    // A value without the sites it is confirmed for is no answer at all.
+    for (const bare of [PASSWORD, { value: PASSWORD }, { value: PASSWORD, origins: [] }]) expect(claimResponseSchema.safeParse(answer({ password: bare })).success).toBe(false);
+    expect(claimResponseSchema.safeParse(answer({ 'Not a name': { value: PASSWORD, origins: [SITE] } })).success).toBe(false);
     expect(claimResponseSchema.safeParse({ ...answer(), job: { ...jobWith(PLAIN), secrets: { password: PASSWORD } } }).success).toBe(false);
   });
 });

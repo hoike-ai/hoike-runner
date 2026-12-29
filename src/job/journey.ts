@@ -1,7 +1,7 @@
 import { abstractRoute } from '../abstraction/route-pattern.js';
 import type { JourneyWork } from '../contract/job.js';
 import { MAX_REFUSED_LISTED, MAX_WRITES_LISTED, type FinishedEvent, type JobEvent, type StartedEvent, type StepEvent, type Written } from '../contract/result.js';
-import { writePolicyOf, type ContractWriteMode, type RequestRules } from '../contract/safety.js';
+import { isSafeMethod, writePolicyOf, type ContractWriteMode, type RequestRules } from '../contract/safety.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import type { CaptureLevel, JourneyStep, StepStage, WriteMode } from '../control/types.js';
 import type { A11ySnapshot, BrowserDriver, ScreenshotImage } from '../core/driver.js';
@@ -28,6 +28,7 @@ import { resolveConditionTemplates } from '../steps/templates.js';
 import type { CheckOutcome, StepContext, StepEngine, StepOutcome } from '../steps/types.js';
 import type { RefusedAddress } from '../contract/shared.js';
 import { keepPicture, pendingOf, takeCounted, type PictureSink, type TakenPicture } from './picture.js';
+import { lookAt } from '../look/report.js';
 import { measureStep, type Measuring } from './measure.js';
 
 // The runner's half of a journey run: it drives a job's steps in a browser that is already open and signed in, and says what it saw as the
@@ -96,7 +97,7 @@ export interface JourneyJobDeps {
   signal?: AbortSignal;
   /** Told each error of the browser's whose words the events leave out, for this computer's log. It must not throw. */
   heard?: (err: unknown) => void;
-  /** In-process only, until the measurements are put in the contract: called for every recorded step of a `review` job, skipped ones too. It must not throw. */
+  /** In-process only: called for every recorded step of a `review` job, skipped ones too. It must not throw. */
   review?: (step: ReviewedStep) => Promise<void>;
   /**
    * For a job whose capture is `review` or `compare`: each recorded step that lands on a screen is measured, and the step's event carries what was seen (`measurement`) with its screenshots kept
@@ -162,6 +163,8 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
 
   const failedSteps: number[] = [];
   const skippedSteps: number[] = [];
+  /** The screens that the look check has seen: some of its checks are done once for each. */
+  const lookedAt = new Set<string>();
   /** Steps with a screen check that could not be done, and the first reason. */
   const ranSteps = new Set<string>();
   let ended: string | undefined;
@@ -183,7 +186,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     const left = sent.map((w) => `${w.method} ${w.path}`);
     const seen = await driver.readNetwork?.({ clear: true, limit: 500, everyTab: true }).catch((): undefined => undefined);
     for (const r of seen?.requests ?? []) {
-      if (/^(GET|HEAD|OPTIONS)$/i.test(r.method) || !/^https?:/i.test(r.url)) continue;
+      if (isSafeMethod(r.method) || !/^https?:/i.test(r.url)) continue;
       const own = allowedOrigins === undefined || isAllowedUrl(r.url, allowedOrigins);
       if (!own && deps.refused?.(r.url) === true) continue;
       const w = { method: r.method.toUpperCase(), path: scrubUrl(pathOfUrl(r.url)) };
@@ -282,7 +285,6 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     const { address, screenId, wrong } = screens.landing(i, outcome);
     // On the screen it expects; one that expects none has only its own checks to say that it is where it should be.
     if (settled && (screens.expectsAddress(i) ? wrong === undefined : outcome.status === 'pass')) onStage('screen_confirmed');
-    const visits: StepEvent['visits'] = [{ at: judgedAt, address, sig: post.sig, elements: after.elements, links: [] }];
 
     const captureAt = Date.now();
     let picture: StepEvent['picture'];
@@ -296,6 +298,11 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
       if (!('kept' in got)) taken = got;
       picture = 'kept' in got ? got : pendingOf(got);
     }
+    // Of the page that the picture shows, before anything scrolls it.
+    const screen = screenId ?? address;
+    const looked = taken !== undefined && judged ? await lookAt(driver, { newScreen: !lookedAt.has(screen) }) : {};
+    if (looked.look !== undefined) lookedAt.add(screen);
+    const visits: StepEvent['visits'] = [{ at: judgedAt, address, sig: post.sig, elements: after.elements, links: [], ...looked }];
     if (job.capture === 'review') await deps.review?.({ index: i, step, outcome, page: after, screenId, storyDone: progressOf(outcome)?.done ?? false });
     // The measurement scrolls the page, so it comes after the picture and before the screen's checks.
     // Where a compare capture's path broke there is no page to lay beside the other build's.

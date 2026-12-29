@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { RequestGuardSpec } from '../../core/driver.js';
 import { AgentBrowserDriver } from './agent-browser-driver.js';
 import { AgentBrowserCli, AgentBrowserRefusedError, assertAllowedArgs, rawRefusal, type CliRunner } from './cli.js';
-import { BLOCKED_MARKER, allowDeniedScript, parseNewTabForm, parseNewTabFormCanceled, parseSentWrites, requestGuardScript, sentWritesScript, signInScript, splitBlockedMessages } from './request-guard.js';
+import { BLOCKED_MARKER, allowDeniedScript, parseNewTabForm, parseNewTabFormCanceled, parseSentWrites, releaseScript, requestGuardScript, sentWritesScript, SIGN_IN_COOKIE, signInMarker, signInScript, splitBlockedMessages, refusedScript, signInCallsMarker } from './request-guard.js';
 
 // The in-page request guard. The script is run here against a small fake page (a `vm` context with a fake window, fetch, XMLHttpRequest,
 // sendBeacon and document), and in a real Chrome by the opt-in integration test. What matters: a call the guard refuses never reaches the real
@@ -75,7 +75,7 @@ function fakePage(origin: string = ORIGIN): FakePage {
     setTimeout,
   };
   win['window'] = win;
-  const ctx = { window: win, ...win, URL, console: { error: (...a: unknown[]) => errors.push(a.join(' ')) }, ProgressEvent: class { constructor(readonly type: string) {} }, Request: class {}, encodeURIComponent, decodeURIComponent, JSON, Object, Promise, TypeError, String, RegExp, Error };
+  const ctx = { window: win, ...win, URL, console: { error: (...a: unknown[]) => errors.push(a.join(' ')) }, ProgressEvent: class { constructor(readonly type: string) {} }, DOMException, Request: class {}, encodeURIComponent, decodeURIComponent, JSON, Object, Promise, TypeError, String, RegExp, Error };
   const page: FakePage = {
     sent, errors, window: win, formSubmits,
     fire(type) { for (const l of byType.get(type) ?? []) l({ type }); },
@@ -112,6 +112,40 @@ describe('the in-page request guard script', () => {
     expect(page.run(requestGuardScript({ ...SPEC, blockUnsafe: false }))).toBe('differs'); // other settings: the installed ones stay
     const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
     return expect(fetch('/api/groups', { method: 'POST' })).rejects.toThrow(/read-only/); // still read-only
+  });
+
+  it('sends the calls a person said only read, by method and whole path, and nothing named as one', async () => {
+    const page = fakePage();
+    page.run(requestGuardScript({ ...SPEC, blockEveryPath: true, letReads: true, readCalls: [{ method: 'POST', path: '^/api/search$' }, { method: 'POST', path: '^/api/pray/why$' }] }));
+    const fetch = page.window['fetch'] as (u: string, i?: { method?: string }) => Promise<unknown>;
+    await fetch('/api/search?q=a', { method: 'post' });
+    page.xhr('POST', '/api/search');
+    for (const [method, path] of [['DELETE', '/api/search'], ['POST', '/api/search/clear'], ['POST', '/api/books.list'], ['POST', '/login'], ['POST', '/api/pray/why']] as const) await expect(fetch(path, { method }), path).rejects.toThrow();
+    expect(page.calls()).toEqual(['post /api/search?q=a', 'POST /api/search']);
+  });
+
+  it('QUERY is a safe method, and a GraphQL call with a stored query’s hash goes only when it is listed', async () => {
+    const stored = { method: 'POST', body: JSON.stringify({ query: '{ a }', extensions: { persistedQuery: { sha256Hash: 'ab' } } }) };
+    const at = (spec: Partial<RequestGuardSpec>) => { const page = fakePage(); page.run(requestGuardScript({ ...SPEC, blockEveryPath: true, letReads: true, ...spec })); return { page, fetch: page.window['fetch'] as (u: string, i?: object) => Promise<unknown> }; };
+    const a = at({});
+    await a.fetch('/api/books', { method: 'QUERY', body: 'dune' });
+    await a.fetch('/graphql', { method: 'POST', body: '{"query":"{ a }"}' });
+    await expect(a.fetch('/graphql', stored)).rejects.toThrow(/read-only/);
+    expect(a.page.calls()).toEqual(['QUERY /api/books', 'POST /graphql']);
+    const b = at({ readCalls: [{ method: 'POST', path: '^/graphql$' }] });
+    await b.fetch('/graphql', stored);
+    expect(b.page.calls()).toEqual(['POST /graphql']);
+  });
+
+  it('a read-only browser starts no service worker; one that may write does', async () => {
+    const started = async (blockUnsafe: boolean): Promise<unknown> => {
+      const page = fakePage();
+      class ServiceWorkerContainer { register(url: string): Promise<string> { return Promise.resolve(`started ${url}`); } }
+      page.window['ServiceWorkerContainer'] = ServiceWorkerContainer;
+      page.run(requestGuardScript({ ...SPEC, blockUnsafe }));
+      return new ServiceWorkerContainer().register('/sw.js').catch((e: Error) => e.message);
+    };
+    expect([await started(true), await started(false)]).toEqual(['Hoike blocked this service worker: this browser is read-only', 'started /sw.js']);
   });
 
   it('reports a form that posts into a new tab, and no other form it lets through', async () => {
@@ -179,6 +213,120 @@ describe('the in-page request guard script', () => {
     await fetch('/checkout');
     await fetch('https://elsewhere.example/collect', { method: 'POST' });
     expect(page.calls()).toEqual(['GET /checkout', 'POST https://elsewhere.example/collect']);
+  });
+
+  describe('a browser that signs in by a recipe', () => {
+    const IDP = 'https://login.idp.test';
+    const spec = { ...SPEC, blockEveryPath: true, deniedProcedures: [], deniedPaths: [], signInOrigins: [IDP] };
+    type Send = (u: string, i?: { method?: string }) => Promise<unknown>;
+    const opened = (origin: string, over: Partial<RequestGuardSpec> = {}, cookie = '') => {
+      const page = fakePage(origin);
+      (page.window['document'] as { cookie?: string }).cookie = cookie;
+      page.run(requestGuardScript({ ...spec, ...over }, 'k'));
+      return { page, post: (u: string) => (page.window['fetch'] as Send)(u, { method: 'POST' }) };
+    };
+    const during = `a=1; ${SIGN_IN_COOKIE}=${signInMarker('k')}`;
+    const soon = () => new Promise((r) => setTimeout(r, 5));
+
+    it('a page of the sign-in site sends that site anything, before the sign-in and after, and the app may too; nothing goes elsewhere', async () => {
+      for (const over of [{}, { blockUnsafe: false }]) {
+        const { page, post } = opened(IDP, over);
+        await post('/state');
+        expect(page.submit({ method: 'post', action: '/session' }).prevented).toBe(false);
+        await expect(post('https://elsewhere.example/x')).rejects.toThrow(/sends only the sign-in/);
+        expect(page.run(signInScript(''))).toBe(false);
+        await post('/again');
+        const app = opened(ORIGIN, over);
+        await app.post(`${IDP}/oauth/token`);
+        expect([page.calls(), app.page.calls()]).toEqual([['POST /state', 'POST /again'], [`POST ${IDP}/oauth/token`]]);
+      }
+    });
+
+    it('a page of the app sends nothing before it is let, then one write, and any more only when released', async () => {
+      const { page, post } = opened(ORIGIN);
+      await expect(post('/early')).rejects.toThrow(/read-only/);
+      expect(page.submit({ method: 'post', action: '/early' }).prevented).toBe(true);
+      expect(page.run(signInScript('k'))).toBe(true);
+      await post('/session');
+      const rest = [post('/second'), post('/third').catch((e: Error) => e.message)];
+      await soon();
+      expect(page.calls()).toEqual(['POST /session']);
+      expect(page.run(releaseScript('a guess', 5))).toBe(0);
+      expect(page.run(releaseScript('k', 1))).toBe(1);
+      await rest[0];
+      expect(page.run(signInScript(''))).toBe(false);
+      expect(await rest[1]).toMatch(/read-only/);
+      await expect(post('/later')).rejects.toThrow(/read-only/);
+      expect(page.calls()).toEqual(['POST /session', 'POST /second']);
+    });
+
+    it('a form is one write, and one that the page cancels and sends itself is one too', async () => {
+      const { page, post } = opened(ORIGIN);
+      page.run(signInScript('k'));
+      expect(page.submit({ method: 'post', action: '/session' }).prevented).toBe(false);
+      expect(page.submit({ method: 'post', action: '/twice' }).prevented).toBe(true);
+      const own = opened(ORIGIN);
+      own.page.run(signInScript('k'));
+      own.page.submit({ method: 'post', action: '/session' }, true);
+      await own.post('/session');
+      void own.post('/more').catch(() => undefined);
+      void post('/more').catch(() => undefined);
+      await soon();
+      expect([page.calls(), own.page.calls()]).toEqual([[], ['POST /session']]);
+    });
+
+    it('a page that opens during the sign-in holds its writes to the app until released, by any way of sending; so does one of the sign-in site', async () => {
+      for (const [origin, cookie] of [[ORIGIN, during], [IDP, '']] as const) {
+        const { page, post } = opened(origin, {}, cookie);
+        const sent = post(`${ORIGIN}/callback`);
+        const xhr = page.xhr('POST', `${ORIGIN}/x`);
+        (page.window['navigator'] as { sendBeacon(u: string): boolean }).sendBeacon(`${ORIGIN}/b`);
+        page.scriptSubmit({ method: 'post', action: `${ORIGIN}/form` });
+        await soon();
+        expect([page.calls(), page.formSubmits, page.errors]).toEqual([[], [], []]);
+        expect(page.run(releaseScript('k', 4))).toBe(4);
+        await sent;
+        expect(page.calls()).toEqual([`POST ${ORIGIN}/callback`, `POST ${ORIGIN}/x`, `POST ${ORIGIN}/b`]);
+        expect(page.formSubmits).toHaveLength(1);
+        expect(xhr.onerrorCalled).toBe(false);
+      }
+    });
+
+    it('a call a person listed waits for the runner, then passes uncounted until the sign-in ends; the page can’t let it go itself', async () => {
+      const listed = { signInCalls: [{ method: 'POST', path: '^/in/[^/]+$' }] };
+      for (const cookie of [`${SIGN_IN_COOKIE}=${signInCallsMarker('k')}`, during]) {
+        const { page, post } = opened(ORIGIN, listed, cookie);
+        const early = post('/in/okta');
+        page.scriptSubmit({ method: 'post', action: '/in/form' });
+        await soon();
+        expect(page.run(releaseScript('a guess', 0))).toBe(0);
+        expect([page.calls(), page.formSubmits]).toEqual([[], []]);
+        expect(page.run(releaseScript('k', 0))).toBe(0);
+        await early;
+        await post('/in/again');
+        expect(page.calls()).toEqual(['POST /in/okta', 'POST /in/again']);
+        expect(page.formSubmits).toHaveLength(1);
+        if (cookie !== during) await expect(post('/other')).rejects.toThrow(/read-only/);
+        // It takes nothing from the one write a click may send.
+        page.run(signInScript('k'));
+        await post('/in/more');
+        await post('/session');
+        page.run(signInScript(''));
+        await expect(post('/in/late')).rejects.toThrow(/read-only/);
+        expect(JSON.parse(String(page.run(refusedScript())))).toContain('POST /in/late');
+      }
+      await expect(opened(ORIGIN, listed).post('/in/okta')).rejects.toThrow(/read-only/);
+    });
+
+    it('a listed call the job’s rules never allow is still refused', async () => {
+      const { page, post } = opened(ORIGIN, { signInCalls: [{ method: 'POST', path: '^/in$' }], deniedPaths: [{ pattern: '^/in$', why: 'never' }] });
+      page.run(releaseScript('k', 0));
+      await expect(post('/in')).rejects.toThrow(/never/);
+    });
+
+    it('another browser’s cookie, or none, holds nothing: the write is refused at once', async () => {
+      for (const cookie of ['', `${SIGN_IN_COOKIE}=${signInMarker('other')}`, `${SIGN_IN_COOKIE}=done`]) await expect(opened(ORIGIN, {}, cookie).post('/x')).rejects.toThrow(/read-only/);
+    });
   });
 
   it('cannot be switched off from the page: its settings are frozen, and the property it lives in cannot be replaced or removed', async () => {

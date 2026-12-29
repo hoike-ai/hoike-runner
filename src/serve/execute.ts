@@ -8,6 +8,7 @@ import { runJob } from '../job/run.js';
 import { PageUnsettledError } from '../medium/browser/settle.js';
 import type { HostAccess } from '../net/host-forwarder.js';
 import { withSecretPathSegments } from '../replay/scrub.js';
+import { measurementInitParts } from '../review/measure/init-parts.js';
 import type { SavedSessions } from '../secrets/saved-sessions.js';
 import { jobSecretsOf, secretsAt, type SecretStore } from '../secrets/store.js';
 import { allProducts, configDirOf } from '../setup/files.js';
@@ -113,12 +114,15 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
   const settings = deps.settings ?? DEFAULT_RUNNER_SETTINGS;
   const ownSecrets = deps.keyType === 'customer' ? deps.secrets : undefined;
   const ends = sessionEnds();
+  const productNames = (id: string): string[] => productNamesOf(id, deps.products ?? (() => setUpProducts(env)));
+  /** A product as a person's command line names it: its key when this computer was set up for it, else its id. */
+  const productNamed = (id: string): string => productNames(id).at(-1)!;
   const here = (): Here => ({ load: (deps.load ?? loadNow)(), logFile: log !== undefined ? deps.logFile : undefined });
   const log = deps.keyType === 'customer' ? deps.log : undefined;
   const tidy = deps.keyType === 'customer' ? keepTidy() : () => undefined;
   const turn = siteTurns();
   const sessions = deps.sessions?.(ends.onEnd) ?? new SessionService({
-    keyType: deps.keyType, env, settings, secrets: ownSecrets, onEnd: ends.onEnd,
+    keyType: deps.keyType, env, settings, secrets: ownSecrets, productNamed, onEnd: ends.onEnd,
     ...(deps.keyType === 'customer' ? {
       stopped: (jobId: string, err: unknown, values: Readonly<Record<string, string>>, message: string): string => {
         log?.(`job ${jobId}: its session's browser failed: ${errorInFull(err, values)}`);
@@ -158,7 +162,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     let loginService: LoginService | undefined;
     if (deps.keyType === 'customer' && job.signIn.how === 'recipe') {
       try {
-        loginService = loginServiceFor(job, deps.loginServices !== undefined ? deps.loginServices() : loadLoginServices(env), productNamesOf(job.target.product.id, deps.products ?? (() => setUpProducts(env))));
+        loginService = loginServiceFor(job, deps.loginServices !== undefined ? deps.loginServices() : loadLoginServices(env), productNames(job.target.product.id));
       } catch (err) {
         await emit(failed(job, 'cannot_sign_in', err instanceof LoginServicesError ? err.message : 'This computer’s sign-in file could not be read.'));
         return;
@@ -171,14 +175,14 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       return;
     }
     // The login service's secrets are named by this computer's own sign-in file, not by the job. A recipe sees only the secrets the job lists; every value still redacts what is sent (`emit`).
-    const unable = loginService !== undefined ? cannotUseLoginService(loginService, secrets) : cannotSignIn(job, deps.keyType, secrets !== undefined ? secretsForJob(secrets, jobSecrets(job)) : undefined);
+    const unable = loginService !== undefined ? cannotUseLoginService(loginService, secrets) : cannotSignIn(job, deps.keyType, secrets !== undefined ? secretsForJob(secrets, jobSecrets(job)) : undefined, { product: productNamed(job.target.product.id) });
     if (unable !== undefined) {
       await emit(failed(job, 'cannot_sign_in', `${unable.charAt(0).toUpperCase()}${unable.slice(1)}.`));
       return;
     }
     // A journey's own steps may type named secrets: each one is checked here, by name, before a browser opens. Hoʻike's own runner types none yet.
     const stepSecrets = job.kind === 'journey' || job.kind === 'sweep' ? secretNamesOf(job.work.steps) : [];
-    const lacking = cannotTypeStepSecrets(stepSecrets, deps.keyType, secrets, jobSecrets(job));
+    const lacking = cannotTypeStepSecrets(stepSecrets, deps.keyType, secrets, jobSecrets(job), job.target.allowedOrigins);
     if (lacking !== undefined) {
       await emit(failed(job, 'missing_secrets', `${lacking.charAt(0).toUpperCase()}${lacking.slice(1)}.`));
       return;
@@ -217,11 +221,13 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     };
     try {
       browser = await openSessionBrowser(job, {
-        settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, keyType: deps.keyType, load: deps.load, signInWritesOnce: deps.keyType === 'hosted', secretsFromHoike: deps.keyType === 'hosted',
+        settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, keyType: deps.keyType, load: deps.load, secretsFromHoike: deps.keyType === 'hosted',
         ...(deps.keyType === 'customer' && deps.savedSessions !== undefined ? { savedSessions: deps.savedSessions, reuseCheckMs: deps.reuseCheckMs } : {}),
         ...(loginService !== undefined ? { loginService, redactToo: (values: readonly string[]) => held?.redactToo(values) } : {}),
         ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
         ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}),
+        // The page's vitals and how long it loaded can be seen only by what was there before it.
+        ...(job.capture === 'review' ? { initParts: measurementInitParts() } : {}),
       }, () => undefined);
       const { driver, writePolicy, fence } = browser;
       // A reach job opens the address itself: whether it opens is its result.

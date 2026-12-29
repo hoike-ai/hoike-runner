@@ -123,4 +123,6 @@ export interface JourneyRunEnvironment {
   timezone?: string;
   account: string;
   image?: string;
+  /** Of a run that changes data: that nothing showed its environment is Production, and what Hoʻike could not check, in words. */
+  productionSign?: string;
 }

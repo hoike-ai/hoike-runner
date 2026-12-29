@@ -28,6 +28,7 @@ describe.skipIf(!BIN)('the in-page request guard in a real browser', () => {
     server = http.createServer((req, res) => {
       hits.push(`${req.method ?? ''} ${req.url ?? ''}`);
       const url = req.url ?? '/';
+      if (url === '/sw.js') { res.writeHead(200, { 'content-type': 'text/javascript' }).end('// a worker that does nothing'); return; }
       if (url === '/' || url.startsWith('/second')) {
         res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>p</title><main><h1>probe</h1><form id="f" method="post" action="/api/groups"><button id="go" type="submit">Go</button></form></main>');
         return;
@@ -55,7 +56,7 @@ describe.skipIf(!BIN)('the in-page request guard in a real browser', () => {
   const call = (path: string, method: string): Promise<string> =>
     evalJs<string>(`fetch(${JSON.stringify(path)}, { method: ${JSON.stringify(method)} }).then((r) => 'ok ' + r.status).catch((e) => 'blocked: ' + e.message)`);
 
-  it('a read-only page cannot write: a POST never reaches the server, a GET does, before and after a navigation (opt-in)', async () => {
+  it('a read-only page blocks changes sent by unsafe methods: a POST never reaches the server, a GET does, before and after a navigation (opt-in)', async () => {
     await driver.open(`${base}/`);
     expect(await driver.guardRequests!(spec())).toEqual({ applied: true });
     expect(await call('/api/groups', 'POST')).toMatch(/^blocked: Hoike blocked this request: this browser is read-only/);
@@ -67,6 +68,22 @@ describe.skipIf(!BIN)('the in-page request guard in a real browser', () => {
     expect(await call('/api/groups', 'GET')).toBe('ok 200');
     expect(hits.filter((h) => h.startsWith('POST') || h.startsWith('DELETE'))).toEqual([]); // nothing was ever written
   }, 120_000);
+
+  it('a QUERY is sent, and no service worker starts; a browser that may write starts one (opt-in)', async () => {
+    const start = `navigator.serviceWorker.register('/sw.js').then(() => 'started', (e) => e.name + ': ' + e.message)`;
+    await driver.open(`${base}/`);
+    expect(await call('/api/groups', 'QUERY')).toBe('ok 200');
+    expect(hits).toContain('QUERY /api/groups');
+    expect(await evalJs<string>(start)).toBe('SecurityError: Hoike blocked this service worker: this browser is read-only');
+    expect(hits).not.toContain('GET /sw.js');
+    const open = createAgentBrowserDriver(`${session}-sw`, { ...bin, requestGuard: spec({ blockUnsafe: false }) });
+    try {
+      await open.open(`${base}/`);
+      expect((await new AgentBrowserCli({ session: `${session}-sw`, ...bin }).run<{ result: string }>(['eval', start])).result).toBe('started');
+    } finally {
+      await closeBrowser(open, { session: `${session}-sw` });
+    }
+  }, 90_000);
 
   it('a form that posts to the app is stopped before it submits (opt-in)', async () => {
     await driver.open(`${base}/`);

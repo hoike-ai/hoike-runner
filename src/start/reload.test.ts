@@ -322,7 +322,7 @@ describe('saved sign-ins at start', () => {
     // Each Hoʻike lists its own product's roles only. blog's is slow to answer: shop's start comes first.
     w.deps.client = (options) => ({
       ...client(options),
-      signInNames: async () => (options.app.port === '3000' ? [{ product: 'shop', role: 'owner', roleName: 'Owner', names: [] }] : (await new Promise((r) => setTimeout(r, 20)), [{ product: 'blog', role: 'owner', roleName: 'Owner', names: [] }])),
+      signInNames: async () => (options.app.port === '3000' ? [{ product: 'shop', role: 'owner', roleName: 'Owner', names: [], addresses: [], sites: [] }] : (await new Promise((r) => setTimeout(r, 20)), [{ product: 'blog', role: 'owner', roleName: 'Owner', names: [], addresses: [], sites: [] }])),
     });
     w.deps.savedSessions = sessions;
     const done = startRunner(w.deps);

@@ -187,6 +187,8 @@ export interface ScreenView extends ScreenExtras {
   text: string[];
   alerts: string[];
   screenshotId?: string;
+  /** What the look check found on the page of that screenshot, in lines. Hoʻike writes them. */
+  look?: string[];
   /** How many elements and text lines the page has, before the bounds above (so `detail: "summary"` can omit the lists). */
   counts?: { elements: number; textLines: number };
 }

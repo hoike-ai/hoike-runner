@@ -11,7 +11,7 @@ import { CONTRACT_VERSION, readOnlyRules, secretForms, type Job, type JobEvent, 
 import { createAgentBrowserDriver } from '../medium/browser/agent-browser-driver.js';
 import { AB_BIN, closeBrowser, privateAgentBrowserEnv } from '../medium/browser/real-chrome.testkit.js';
 import { savedSessionsIn } from '../secrets/saved-sessions.js';
-import { secretStoreOf } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { makeExecutor } from '../serve/execute.js';
 import type { SessionDriverFactory } from './browser.js';
 
@@ -106,7 +106,7 @@ describe.skipIf(!AB_BIN)('a protected preview, in a real browser', () => {
   async function run(job: Job, value = VALUE) {
     const events: JobEvent[] = [];
     const pictures: string[] = [];
-    const execute = makeExecutor({ keyType: 'customer', version: '1', env: priv.env, createDriver, secrets: secretStoreOf({ preview_bypass: value, owner_password: PASSWORD }), savedSessions: savedSessionsIn(join(dir, 'sessions')) });
+    const execute = makeExecutor({ keyType: 'customer', version: '1', env: priv.env, createDriver, secrets: storeFor([preview.origin], { preview_bypass: value, owner_password: PASSWORD }), savedSessions: savedSessionsIn(join(dir, 'sessions')) });
     await watchingProcesses(execute(job, {
       signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); }, keepPicture: async () => { pictures.push('kept'); return { pictureId: `pic_${String(pictures.length)}`, sent: true }; },
     } as never));

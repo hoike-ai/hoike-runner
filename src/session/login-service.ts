@@ -169,8 +169,8 @@ const isLoopback = (origin: string): boolean => {
 
 /**
  * Why this runner can't get a session from `s`, said before anything is sent, or undefined. Only this computer says where a value may go, never the job: a value goes to the
- * endpoint only when it is the secret's own `origins`, or else the entry's `site` or one allowed with `secrets set --site`. Plain http only to this computer, or where every
- * secret sent was allowed by name with `--site`.
+ * endpoint only when a person confirmed that site for it (`secrets set`, `secrets confirm`). Plain http only to this computer, or where every secret sent was confirmed for that
+ * very address.
  */
 export function cannotUseLoginService(s: LoginService, secrets: SecretStore | undefined): string | undefined {
   const names = secretsOfLoginService(s);
@@ -178,13 +178,13 @@ export function cannotUseLoginService(s: LoginService, secrets: SecretStore | un
   if (missing.length > 0) return `this runner cannot get a session for the role ${s.role}: it has no secret named ${missing.join(', ')}. Set ${missing.length === 1 ? 'it' : 'them'} with ${missing.map((n) => `hoike-runner secrets set ${n}`).join(' and ')}`;
   const endpoint = endpointOf(s);
   if (endpoint === undefined) return undefined;
-  const named = (n: string): readonly string[] => { const v = secrets!.get(n)!; return v.origins ?? v.sites ?? []; };
+  const named = (n: string): readonly string[] => secrets!.get(n)!.origins ?? [];
   if (endpoint.startsWith('http:') && !isLoopback(endpoint) && !(names.length > 0 && names.every((n) => named(n).includes(endpoint)))) {
     return `the sign-in file sends the role ${s.role}'s secrets to ${endpoint} without https. Use its https address`;
   }
-  const not = names.filter((n) => { const v = secrets!.get(n)!; return !(v.origins ?? [s.site, ...(v.sites ?? [])]).includes(endpoint); });
+  const not = names.filter((n) => !named(n).includes(endpoint));
   if (not.length === 0) return undefined;
-  return `this runner may not send ${not.join(' or ')} to ${endpoint}, where the sign-in file gets a session for the role ${s.role}. If that is your login service, allow it: ${not.map((n) => `hoike-runner secrets set ${n} --site ${endpoint}`).join(' and ')}`;
+  return `this runner may not send ${not.join(' or ')} to ${endpoint}, where the sign-in file gets a session for the role ${s.role}. Nobody confirmed that site on this runner’s computer. If it is your login service, run there: hoike-runner secrets confirm ${not.join(' ')}`;
 }
 
 export interface GetSessionDeps {

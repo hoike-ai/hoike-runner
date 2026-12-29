@@ -42,9 +42,9 @@ import { runUninstall } from '../setup/uninstall.js';
 // hoike-runner start   with no arguments and no key: the one runner, serving every product in its config (what setup's service runs)
 // hoike-runner uninstall [--everything] [--keep-secrets] [--yes]   takes off this computer what setup put on it
 // hoike-runner start   on your own computer, next to your app: checks Chrome, agent-browser and the app, then serves
-// hoike-runner secrets set <name> [--site <origin>]... [--environment <name>] | unset <name> | list | clear-sessions   a test password typed at a prompt that doesn't show it, kept in the computer's secure
-//                                          store (Keychain, Credential Manager, Secret Service) or else <config>/hoike-runner/secrets.json (mode 600); --site lets it be typed on a
-//                                          site besides the app's own (an identity provider), after a y at the terminal; list says names, holders and sites only; clear-sessions deletes saved sign-ins
+// hoike-runner secrets set --role <role> --product <key> | set <name> | confirm --role <role> --product <key> | unset <name> | list | clear-sessions   a test password typed at a prompt that
+//                                          doesn't show it, after a y to the sites it may be typed on, kept in the computer's secure store (Keychain, Credential Manager, Secret Service) or
+//                                          else <config>/hoike-runner/secrets.json (mode 600); confirm shows a role's new sites and asks; list says names, holders and sites only
 // hoike-runner serve   long-polls Hoʻike for jobs and runs them (the hosted runner's container and a customer's)
 // hoike-runner run --product <key> --environment <name> [--wait]   in a pipeline: asks Hoʻike for a run and exits with its verdict
 // hoike-runner mcp     Claude's tools on this machine, over stdio, with files in .hoike/ and no Hoʻike account
@@ -87,7 +87,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log, BUILD);
   // Asked for, the usage is the answer; otherwise it says what was wrong.
   const asked = command === undefined || command === '--help' || command === '-h';
-  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set <name> [--site <origin>] | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>] | run --product <key> --environment <name> [--wait] [--help]\n'
+  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set --role <role> --product <key> | secrets confirm --role <role> --product <key> | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>] | run --product <key> --environment <name> [--wait] [--help]\n'
     + '\n  setup                    adds the product to this computer’s one runner, which serves every product set up here, and starts it.\n'
     + '  setup --no-auto-update   the runner doesn’t install Hoʻike’s new releases by itself; it says when one is available. --auto-update turns it on again.\n'
     + '  stop --product <key>     the runner stops serving that product and goes on for the others. Without --product it stops.\n'
@@ -264,18 +264,17 @@ async function runSecrets(argv: string[]): Promise<number> {
   const env = process.env;
   const say = (line: string): void => { process.stderr.write(`${line}\n`); };
   // What the roles need is asked of each Hoʻike that setup signed this computer in to, with the key it keeps.
-  const needs = async (): Promise<SignInNeed[]> => {
-    const all = await Promise.all(allProducts(configDirOf(env, homedir())).map(async ({ place, record }) => {
-      const key = readKeyFile(place.keyFile);
-      return key.ok ? new RunnerClient({ baseUrl: record.hoike, key: key.key }).signInNames().catch((): SignInNeed[] => []) : [];
-    }));
-    return all.flat();
+  const set = allProducts(configDirOf(env, homedir()));
+  const askedOf = async ({ place, record }: (typeof set)[number]): Promise<SignInNeed[]> => {
+    const key = readKeyFile(place.keyFile);
+    if (!key.ok) throw new Error('this computer has no key for the product');
+    return new RunnerClient({ baseUrl: record.hoike, key: key.key }).signInNames();
   };
-  // The app's own address, for each product this computer runs a runner for.
-  const apps = (): string[] => allProducts(configDirOf(env, homedir())).flatMap(({ record }) => record.app ?? []);
-  // The products it was set up for: a secret set now is for those.
-  const products = (): Array<{ key: string; id?: string }> => allProducts(configDirOf(env, homedir())).map(({ record }) => ({ key: record.product, ...(record.productId !== undefined ? { id: record.productId } : {}) }));
-  return runSecretsCommand(argv, { env: { HOME: homedir(), ...env }, say, interactive: process.stdin.isTTY === true, ask: (prompt) => askHidden(prompt), confirm: (prompt) => askShown(prompt), needs, apps, products });
+  const needs = async (product?: string): Promise<SignInNeed[]> =>
+    (await Promise.all(set.filter((p) => product === undefined || p.record.product === product).map((p) => (product === undefined ? askedOf(p).catch((): SignInNeed[] => []) : askedOf(p))))).flat();
+  // The products it was set up for, each with its app's address: a secret set now is for those.
+  const products = (): Array<{ key: string; id?: string; app?: string }> => set.map(({ record }) => ({ key: record.product, ...(record.productId !== undefined ? { id: record.productId } : {}), ...(record.app !== undefined ? { app: record.app } : {}) }));
+  return runSecretsCommand(argv, { env: { HOME: homedir(), ...env }, say, interactive: process.stdin.isTTY === true, ask: (prompt) => askHidden(prompt), confirm: (prompt) => askShown(prompt), needs, products });
 }
 
 /** A release that has run this long without stopping works, whether or not its app has let it ask for work yet. */

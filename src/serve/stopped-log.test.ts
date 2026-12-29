@@ -3,9 +3,9 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONTRACT_VERSION, acceptEvent, readOnlyRules, type FinishedEvent, type Job, type JobEvent, type RunnerKeyType } from '../contract/index.js';
-import { FixtureDriver, type FixtureSpec } from '../core/driver.js';
+import { FixtureDriver, type ReviewCommand, type ReviewCommandResult, type FixtureSpec } from '../core/driver.js';
 import { AgentBrowserError } from '../medium/browser/cli.js';
-import { secretStoreOf } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { makeExecutor } from './execute.js';
 import { KEEP_LAST, KEEP_MS, errorInFull, keepFolder, logBehind, saidHere, tidyKept } from './stopped-log.js';
 
@@ -30,14 +30,24 @@ let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'stopped-log-')); vi.stubEnv('TMPDIR', root); });
 afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
 
+/** A browser whose guard answers: a sign-in holds each page to reading, on every runner. */
+class Guarded extends FixtureDriver {
+  /** The in-page guard: whether the document may write now. */
+  private writing = false;
+  async reviewBatch(commands: readonly ReviewCommand[]): Promise<ReviewCommandResult[]> {
+    for (const c of commands) if (c.kind === 'eval' && c.script.includes('signIn')) this.writing = !c.script.includes('signIn("")');
+    return commands.map(() => ({ ok: true, value: this.writing }));
+  }
+}
+
 async function run(change: (d: FixtureDriver) => void, o: { job?: object; keyType?: RunnerKeyType; logFile?: string | undefined; load?: number; abort?: AbortController } = {}): Promise<{ last: FinishedEvent; sent: string; lines: string[]; left: string[] }> {
   const events: JobEvent[] = [];
   const lines: string[] = [];
-  const driver = new FixtureDriver(spec);
+  const driver = new Guarded(spec);
   change(driver);
   const keyType = o.keyType ?? 'customer';
   const execute = makeExecutor({
-    keyType, version: '1.0.0', env: keyType === 'hosted' ? { HOIKE_EGRESS_PROXY: 'http://egress:3128' } : {}, secrets: secretStoreOf({ owner_password: 'hunter2-secret' }), log: (l) => lines.push(l),
+    keyType, version: '1.0.0', env: keyType === 'hosted' ? { HOIKE_EGRESS_PROXY: 'http://egress:3128' } : {}, secrets: storeFor([SITE], { owner_password: 'hunter2-secret' }), log: (l) => lines.push(l),
     logFile: 'logFile' in o ? o.logFile : LOG, lookup: async () => [{ address: '93.184.216.34', family: 4 }], createDriver: () => driver, load: () => ({ load: o.load ?? 1, processors: 10 }),
   });
   await execute(jobOf(o.job), { emit: async (e) => { events.push(e); }, signal: (o.abort ?? new AbortController()).signal, lost: false, exchange: async () => ({ state: 'lost', commands: [] }) });
@@ -65,12 +75,12 @@ describe('a job that stopped', () => {
   });
 
   it('says the same of a sign-in, a page that can’t be read, a crawl and a reach check', async () => {
-    const signIn = { how: 'recipe', role: 'owner', origins: [], doneWhen: [{ kind: 'text', contains: 'Never there' }], steps: [{ event: { kind: 'navigate', payload: '/' } }, { event: { kind: 'click' }, targetName: 'More' }] };
+    const signIn = { how: 'recipe', role: 'owner', origins: [], doneWhen: [{ kind: 'text', contains: 'Never there' }], steps: [{ event: { kind: 'navigate', payload: '/' } }, { event: { kind: 'click' }, targetName: 'More' }, { event: { kind: 'fill', payload: '{{secret.owner_password}}' }, targetName: 'Password' }] };
     const reads = (d: FixtureDriver): void => { let lost = false; const read = d.snapshot.bind(d); d.snapshot = async () => { if (lost) throw leaky(); return read(); }; d.dispatch = async (e) => { lost ||= e.kind === 'click'; }; };
     let n = 0;
     const later = (d: FixtureDriver): void => { const open = d.open.bind(d); d.open = async (url) => { if (url !== 'about:blank' && ++n > 1) throw leaky(); await open(url); }; };
     const got = [
-      await run(clicks, { load: 63, job: { signIn, secrets: [], work: { ...jobOf().work, role: 'owner' } } }), await run(reads, { load: 63 }),
+      await run(clicks, { load: 63, job: { signIn, secrets: ['owner_password'], work: { ...jobOf().work, role: 'owner' } } }), await run(reads, { load: 63 }),
       await run(later, { load: 63, job: { kind: 'crawl', work: { role: 'anonymous', startUrls: [`${SITE}/`], maxStates: 5, stopWhenFull: true, checks: [] } } }),
       await run(opens, { load: 63, job: { kind: 'reach', work: { role: 'anonymous' } } }),
     ];

@@ -5,13 +5,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { redactSecrets } from '../session/redact.js';
 import { runSecretsCommand, type SecretsCommandDeps } from './command.js';
 import { liveSecrets } from './live.js';
+import { saysYes } from './test-kit.js';
 
 let home: string;
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'hoike-live-')); });
 afterEach(() => { rmSync(home, { recursive: true, force: true }); });
 
 const command = (argv: string[], value = ''): Promise<number> => {
-  const deps: SecretsCommandDeps = { env: { HOME: home }, say: () => undefined, interactive: true, ask: async () => value, confirm: async () => 'y' };
+  const deps: SecretsCommandDeps = { env: { HOME: home }, say: () => undefined, interactive: true, ask: async () => value, confirm: saysYes() };
   return runSecretsCommand(argv, deps);
 };
 

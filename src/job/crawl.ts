@@ -12,6 +12,7 @@ import { OutsideEnvironmentError } from '../screens/origin-guard.js';
 import { browserStopped } from '../session/stopped.js';
 import { pageOf } from './journey.js';
 import { keepPicture, takeCounted, type PictureSink } from './picture.js';
+import { lookAt, type LookReport } from '../look/report.js';
 import { measureStep, type Measuring } from './measure.js';
 
 // The runner's half of a crawl: it follows links in a browser that is already open and signed in, and says what it found as the contract's events: a `step` for each page it
@@ -69,7 +70,7 @@ export interface CrawlJobDeps {
 }
 
 /** What was taken of a page while the browser was on it. */
-interface Seen { started: number; judged: number; picture?: StepEvent['picture']; measurement?: StepEvent['measurement'] }
+interface Seen { started: number; judged: number; picture?: StepEvent['picture']; measurement?: StepEvent['measurement']; look?: LookReport }
 
 /** Runs the job and emits `started`, a `step` for each page found, and `finished`, which it also returns. */
 export async function runCrawlJob(job: CrawlJob, deps: CrawlJobDeps): Promise<FinishedEvent> {
@@ -120,12 +121,13 @@ export async function runCrawlJob(job: CrawlJob, deps: CrawlJobDeps): Promise<Fi
       const taken = await takeCounted(driver, snapshot, true, usage);
       picture = 'kept' in taken ? taken : await keepPicture(deps.pictures, step, taken, usage);
     }
+    const looked = picture?.kept === 'stored' ? await lookAt(driver) : {};
     let measurement: StepEvent['measurement'];
     if (measure !== undefined && !measured.has(page.budget)) {
       measured.add(page.budget);
       measurement = await measureStep(measure, { driver, snapshot, step, pictures: deps.pictures! });
     }
-    seen.set(step, { started, judged: now(), ...(picture !== undefined ? { picture } : {}), ...(measurement !== undefined ? { measurement } : {}) });
+    seen.set(step, { started, judged: now(), ...looked, ...(picture !== undefined ? { picture } : {}), ...(measurement !== undefined ? { measurement } : {}) });
   };
 
   const report = async (page: CrawledPage): Promise<void> => {
@@ -133,12 +135,12 @@ export async function runCrawlJob(job: CrawlJob, deps: CrawlJobDeps): Promise<Fi
     const what = seen.get(step);
     if (what === undefined || failure !== undefined) return;
     seen.delete(step);
-    const { started, judged, picture, measurement } = what;
+    const { started, judged, picture, measurement, look: looked } = what;
     const after = pageOf(snapshot);
     const address = shown(snapshot.url);
     const answer = await send({
       ...keyed, type: 'step', step, status: 'pass', action: `Found ${address}`, after,
-      visits: [{ at: started, address, sig: snapshot.sig, elements: after.elements, links: links.slice(0, MAX_LINKS).map(({ to, element }) => ({ to: shown(to), element })) }],
+      visits: [{ at: started, address, sig: snapshot.sig, elements: after.elements, links: links.slice(0, MAX_LINKS).map(({ to, element }) => ({ to: shown(to), element })), ...(looked !== undefined ? { look: looked } : {}) }],
       diffs: [], checks: [], screenChecks: [], writes: [], times: { started, judged, ended: judged },
       ...(picture !== undefined ? { picture } : {}),
       ...(measurement !== undefined ? { measurement } : {}),

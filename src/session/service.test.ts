@@ -3,7 +3,7 @@ import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommand
 import { createStepEngine } from '../steps/engine.js';
 import type { SessionDriverFactory } from './browser.js';
 import { rawNature, SECRET_FIELD_PROBE } from './script-fence.js';
-import { secretStoreOf } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { SessionService, type SessionEnd, type SessionServiceDeps } from './service.js';
 import { done, raw, refusal, script, send, sessionJob } from './session.testkit.js';
 
@@ -62,7 +62,7 @@ describe('taking on a session', () => {
   it('refuses another kind of job, a second of the same, one past its room, and one it cannot sign in to', async () => {
     const { service } = setup({ maxSessions: 1 });
     const recipe = { how: 'recipe', role: 'anonymous', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }], steps: [{ event: { kind: 'navigate', payload: '/sign-in' } }] };
-    expect(await service.hold(sessionJob(SITE, (j) => { j.signIn = recipe; }))).toMatchObject({ ok: false, message: expect.stringContaining('cannot sign in') });
+    expect(await service.hold(sessionJob(SITE, (j) => { j.signIn = recipe; }))).toMatchObject({ ok: false, message: expect.stringContaining('types no named secret') });
     expect(await service.hold(sessionJob(SITE, (j) => { j.target.refusedHosts = [new URL(SITE).hostname]; }))).toMatchObject({ ok: false, code: 'env_refused' });
     expect((await service.hold(sessionJob(SITE))).ok).toBe(true);
     expect(await service.hold(sessionJob(SITE))).toMatchObject({ ok: false, message: expect.stringContaining('already here') });
@@ -72,7 +72,7 @@ describe('taking on a session', () => {
   it('from Hoʻike signs in with the values of its product and environment only; one asked for on this computer has those for any environment', async () => {
     const recipe = { how: 'recipe', role: 'owner', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }], steps: [{ event: { kind: 'fill', payload: '{{secret.owner_password}}' }, targetName: 'Password' }] };
     const job = () => sessionJob(SITE, (j) => { j.signIn = recipe; j.secrets = ['owner_password']; j.work.role = 'owner'; });
-    const holding = (entry: string, products?: string[]) => setup({ secrets: secretStoreOf({ [entry]: { value: 'correct-horse', ...(products ? { products } : {}) } }) }).service;
+    const holding = (entry: string, products?: string[]) => setup({ secrets: storeFor([SITE], { [entry]: { value: 'correct-horse', ...(products ? { products } : {}) } }) }).service;
     for (const [entry, products, taken] of [
       ['owner_password', undefined, true], ['owner_password', ['books'], true], ['owner_password', ['ledger'], false],
       ['owner_password@books-staging', undefined, true], ['owner_password@books-local', undefined, false],
@@ -251,7 +251,7 @@ describe('scripts, raw commands and secrets', () => {
   });
 
   it('takes a known secret out of every answer, as written and URL-encoded', async () => {
-    const t = await opened({ secrets: secretStoreOf({ owner_password: 'p@ss word/1' }) });
+    const t = await opened({ secrets: storeFor([SITE], { owner_password: 'p@ss word/1' }) });
     t.driver.scripted.set('leak', { a: 'x p@ss word/1 y', b: ['p%40ss%20word%2F1'] });
     const a = await done(t.service, 'execute', script('leak'));
     expect(a.outcomes[0]!.result).toEqual({ a: 'x [redacted] y', b: ['[redacted]'] });

@@ -132,7 +132,7 @@ describe('parseSnapshot live-authoring extension (real plain snapshot)', () => {
     expect(lines).toContain('Mixed bold and plain text.'); // inline <strong> joins its sentence
     expect(lines).toContain('First item');
     expect(lines).toContain('Second item'); // the link is its own element, not text
-    expect(lines).not.toContain('Size'); // legend text repeats the group's name
+    expect(lines.filter((l) => l === 'Size')).toHaveLength(1); // a fieldset's legend: the group it names is no element, so the text is said here
     expect(lines).not.toContain('Password'); // label text repeats the field's name
     expect(lines.join('\n')).not.toMatch(/line one|•/); // a textarea's value echo and the list bullet
     expect(lines.some((l) => l === '/' || l === ':')).toBe(false); // date field separators

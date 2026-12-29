@@ -54,11 +54,11 @@ describe('versions', () => {
     expect(checkRunnerVersion({ contract: 4, version: '2.0.0' }, policy)).toMatchObject({ ok: false, code: 'runner_too_new' });
   });
 
-  it('a runner that says a picture is the same as one that only looks alike (contract 13, and any before it) is told to update', () => {
-    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([14, 14]);
-    for (const contract of [7, 8, 9, 10, 11, 12, 13]) expect(checkRunnerVersion({ contract, version: '1.0.0' }), String(contract)).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
-    expect(checkRunnerVersion({ contract: 14, version: '1.0.0' })).toEqual({ ok: true });
-    expect(checkRunnerVersion({ contract: 15, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
+  it('a runner that types a value on whatever address a job names, and knows nothing of page looks or the calls that only read (contract 14, and any before it) is told to update', () => {
+    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([15, 15]);
+    for (const contract of [7, 8, 9, 10, 11, 12, 13, 14]) expect(checkRunnerVersion({ contract, version: '1.0.0' }), String(contract)).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
+    expect(checkRunnerVersion({ contract: 15, version: '1.0.0' })).toEqual({ ok: true });
+    expect(checkRunnerVersion({ contract: 16, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
   });
 
   it('a job has none of the fields that only older runners needed', async () => {
@@ -113,7 +113,15 @@ describe('what a job may ask for', () => {
     expect(await answer(scoped)).toBe('writes_not_allowed');
     expect(await answer(scoped, { keyType: 'customer' })).toBe('ok');
     expect(await answer(scoped, { keyType: 'customer', settings: { ...DEFAULT_RUNNER_SETTINGS, sites: [{ origin: SITE, marking: 'live' }] } })).toBe('writes_not_allowed');
-    for (const hole of [{ everyPath: false }, { ignoredPaths: ['.*'] }, { readPaths: ['^/basket'] }]) expect(await answer(job((j) => { Object.assign(j.safety.rules, hole); }))).toBe('writes_not_allowed');
+    for (const hole of [{ everyPath: false }, { ignoredPaths: ['.*'] }, { readCalls: [{ method: 'POST', path: '^/basket$' }] }]) expect(await answer(job((j) => { Object.assign(j.safety.rules, hole); }))).toBe('writes_not_allowed');
+  });
+
+  it('takes the calls a customer said only read on its own runner, and on Hoʻike’s only where every address is verified', async () => {
+    const told = (hosts?: string[], method = 'POST') => job((j) => { j.safety.rules.readCalls = [{ method, path: '^/api/search$' }]; if (hosts !== undefined) j.safety.verifiedHosts = hosts; });
+    const host = new URL(SITE).hostname;
+    expect(await answer(told(), { keyType: 'customer' })).toBe('ok');
+    expect([await answer(told([host])), await answer(told([])), await answer(told([`www.${host}`]))]).toEqual(['ok', 'writes_not_allowed', 'writes_not_allowed']);
+    expect(await answer(told([host], 'DELETE'))).toBe('invalid');
   });
 
   it('refuses a job whose parts do not agree', async () => {
@@ -308,23 +316,24 @@ describe('the sign-in recipe', () => {
 
 describe('the rules as data', () => {
   const rules: RequestRules = {
-    ...readOnlyRules([SITE]), everyPath: false, ignoredPaths: ['^/api/ingest/'], readPaths: ['^/api/search$'], allowed: [{ method: 'POST', path: '^/api/groups$' }], whyNot: 'not on the list',
+    ...readOnlyRules([SITE]), everyPath: false, ignoredPaths: ['^/api/ingest/'], readCalls: [{ method: 'POST', path: '^/api/search$' }], allowed: [{ method: 'POST', path: '^/api/groups$' }], whyNot: 'not on the list',
     denied: { procedures: [{ name: 'mail.send', why: 'emails people' }], paths: [{ path: '^/api/pay', why: 'costs money' }] }, blockedRoutes: ['/api/billing*'], identityOrigins: ['https://id.test'],
     refusedAddresses: [{ contains: 'Acct-1', why: 'nobody may touch it' }],
   };
 
   it('classifies, allows and guards from one set of rules', () => {
     const kind = (m: string, path: string): string => classifyRequest(rules, m, `${SITE}${path}`);
-    expect([kind('post', '/api/groups'), kind('GET', '/api/groups'), kind('POST', '/api/search'), kind('POST', '/api/ingest/x'), kind('POST', '/page'), kind('DELETE', '/api')]).toEqual(['write', 'read', 'read', 'ignore', 'ignore', 'write']);
+    expect([kind('post', '/api/groups'), kind('GET', '/api/groups'), kind('POST', '/api/search'), kind('DELETE', '/api/search'), kind('POST', '/api/search/x'), kind('POST', '/api/ingest/x'), kind('POST', '/page'), kind('DELETE', '/api')]).toEqual(['write', 'read', 'read', 'write', 'write', 'ignore', 'ignore', 'write']);
     expect(classifyRequest(rules, 'POST', 'https://other.test/api/x')).toBe('ignore');
     const scoped = writePolicyOf(rules, 'scoped');
     expect(scoped.allowed({ method: 'POST', path: '/api/groups?x=1' })).toEqual({ ok: true });
     expect(scoped.allowed({ method: 'DELETE', path: '/api/groups' })).toEqual({ ok: false, why: 'not on the list' });
     expect(scoped.refusedAddress!(`${SITE}/a/acct%2D1`)).toBe('nobody may touch it');
     expect(guardSpecOf(rules, 'scoped')).toEqual({
-      origins: [SITE], blockUnsafe: false, allowUnsafePaths: ['^/api/ingest/', '^/api/search$'], deniedProcedures: [{ proc: 'mail.send', why: 'emails people' }],
+      origins: [SITE], blockUnsafe: false, allowUnsafePaths: ['^/api/ingest/'], deniedProcedures: [{ proc: 'mail.send', why: 'emails people' }],
       deniedPaths: [{ pattern: '^/api/pay', why: 'costs money' }], identityOrigins: ['https://id.test'],
     });
+    expect(guardSpecOf(rules, 'none').readCalls).toEqual([{ method: 'POST', path: '^/api/search$' }]);
     expect([guardSpecOf(rules, 'none').blockUnsafe, guardSpecOf(rules, 'open').blockUnsafe]).toEqual([true, false]);
     expect(guardSpecOf(rules, 'open').deniedPaths).toHaveLength(1); // open writes still never email people or pay
   });

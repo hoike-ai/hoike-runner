@@ -197,7 +197,8 @@ function repeatsAName(nodes: TreeNode[], textNode: TreeNode): boolean {
   if (!parent) return false;
   if (says(parent.name)) return true;
   const role = parent.role.toLowerCase();
-  if (role === 'legend') return says(nodes[parent.parent]?.name);
+  // A fieldset's name IS its legend, and a group is no element: its text is said here or nowhere. Only a named element that says it (one with a ref) makes it a repeat.
+  if (role === 'legend') return nodes[parent.parent]?.ref !== undefined && says(nodes[parent.parent]?.name);
   if (role === 'labeltext') {
     for (let j = parent.index + 1; j < subtreeEnd(nodes, parent.index); j++) {
       const n = nodes[j]!;

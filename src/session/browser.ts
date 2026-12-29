@@ -31,7 +31,8 @@ import { DidNotOpenError } from '../medium/browser/direct.js';
 import { withScriptFence } from './script-fence.js';
 import { withoutSecretEntries } from './redact.js';
 import { PreviewProtected, cannotOpenPreview, openProtectedPreview, sentence, withoutPicturesOf } from './preview-access.js';
-import { SignInFailed, SignInStepStopped, newSignInKey, signInSites, signInWithRecipe, signedInAlready } from './sign-in.js';
+import { callsOf } from '../contract/calls.js';
+import { SignInFailed, SignInStepStopped, newSignInKey, signInSites, signInWithRecipe, signedInAlready, splitSignInSites } from './sign-in.js';
 import { putSession, secretsOfLoginService, sessionFromLoginService, type LoginService } from './login-service.js';
 
 /** How long a session from the login service has to show it is signed in. */
@@ -49,11 +50,9 @@ export interface OpenBrowserDeps {
   createDriver?: SessionDriverFactory | undefined;
   /** The secrets steps and sign-in recipes may name. Absent: none, and a job that signs in with a recipe is not opened. */
   secrets?: SecretStore | undefined;
-  /** Only the request that sends what the recipe typed may write (`SignInDeps.writesOnce`). Hoʻike's own runner. */
-  signInWritesOnce?: boolean | undefined;
   /**
-   * The secrets came with the job from Hoʻike (its own runner), whose recipe's sites an Admin approved in person: a value may be typed on them. Absent: a value with no sites
-   * of its own is typed only on the target's allowed origins, whatever the recipe says.
+   * The secrets came with the job from Hoʻike (its own runner), each with the sites an Admin confirmed for it. Absent: they are this computer's own. Either way a value is typed
+   * only on its own sites.
    */
   secretsFromHoike?: boolean | undefined;
   /**
@@ -214,17 +213,25 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
   let address = target.baseUrl;
   const now = (p: Phase): void => { phase = p; since = Date.now(); };
   try {
-    const requestGuard = guardSpecOf(rules, mode);
+    // The recipe's sign-in sites may be sent anything. One on the app's own host, at another port, is the app and is held to its rules.
+    const { provider, app } = splitSignInSites(signIn.how === 'recipe' ? signIn.origins.filter((o) => !allowedOrigins.includes(o)) : [], target.allowedOrigins);
+    const spec = guardSpecOf(rules, mode);
+    const signInCalls = signIn.how === 'recipe' ? callsOf('sign_in', signIn.calls ?? []) : [];
+    const requestGuard: RequestGuardSpec = {
+      ...spec, origins: [...new Set([...spec.origins, ...app])], ...(provider.length > 0 ? { signInOrigins: provider } : {}), ...(signInCalls.length > 0 ? { signInCalls } : {}),
+    };
     const signInKey = signIn.how === 'recipe' ? newSignInKey() : undefined;
     const initScript = assembleInitScript(builtinInitParts({ requestGuard, signInKey, extra: deps.initParts }), initContext(job, mode));
     const env = { ...withoutSecrets(deps.env), HOIKE_EGRESS_PROXY: fence.url, ...(browser.userAgent !== undefined ? { AGENT_BROWSER_USER_AGENT: browser.userAgent } : {}) };
     const make: SessionDriverFactory = deps.createDriver ?? ((name, o) => createAgentBrowserDriver(name, { env: o.env, initScript: o.initScript, requestGuard: o.requestGuard, load: deps.load, tellLoad: deps.keyType !== 'hosted' }));
     raw = make(`hks-${randomBytes(8).toString('hex')}`, { env, initScript, requestGuard });
-    // On Hoʻike's own runner the values are for the sign-in alone: after it they only redact (a picture must never show one).
+    // On Hoʻike's own runner, and in a live session on any, the values are for the sign-in alone: after it they only redact. Whoever sends a session's commands chooses the field,
+    // sees the page, and can send it on, so to type a password for them is to tell it to them. A journey's own steps still type theirs on a customer's runner.
     let typingOpen = true;
+    let signingIn = signIn.how === 'recipe';
     let here = [...allowedOrigins, ...(signIn.how === 'recipe' ? signIn.origins : [])];
     // A session from the login service needs the wall too, secrets or none: what it holds is taken out of everything the page says.
-    const wall = deps.secrets !== undefined && (deps.secrets.names().length > 0 || deps.loginService !== undefined) ? withNamedSecrets(raw, { secrets: secretsForJob(deps.secrets, jobSecrets(job)), allowedOrigins: () => here, siteless: () => (deps.secretsFromHoike === true ? here : target.allowedOrigins), typing: () => typingOpen }) : raw;
+    const wall = deps.secrets !== undefined && (deps.secrets.names().length > 0 || deps.loginService !== undefined) ? withNamedSecrets(raw, { secrets: secretsForJob(deps.secrets, jobSecrets(job)), allowedOrigins: () => here, hosted: deps.secretsFromHoike === true, typing: () => typingOpen, signingIn: () => signingIn }) : raw;
     // With `access` the runner has a secret, so `wall` is the named-secrets one: a plain object, which can be spread.
     const d: BrowserDriver = access !== undefined ? { ...wall, ...withoutPicturesOf(raw, wall, deps.secrets!.get(access.secret)!.value) } : wall;
     started({ kill });
@@ -249,7 +256,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     }
     if (signInKey !== undefined) {
       now('sign_in');
-      const own = deps.signInWritesOnce !== true && deps.secretsFromHoike !== true;
+      const own = deps.secretsFromHoike !== true;
       const service = own ? deps.loginService : undefined;
       const reuse = own ? sessionReuse(job, raw, deps.savedSessions, deps.secrets!, service, deps.redactToo) : undefined;
       // A saved session is trusted only once the recipe's own check says it is signed in. Otherwise it is dropped, and the sign-in runs once, as with none.
@@ -266,9 +273,10 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
           throw new SignInFailed(`The login service gave the role ${signIn.role} a session, but the app does not show it signed in: what the sign-in's doneWhen looks for did not appear at ${target.baseUrl}. Check "put" in this computer's sign-in file: the cookie or storage key must be the one the app reads.`);
         }
         await reuse?.keep();
-      } else if (!reused) await signInWithRecipe(job, { driver: d, key: signInKey, refusedHosts, engine: deps.engine, signal: deps.signal, writesOnce: deps.signInWritesOnce, signedIn: reuse?.keep });
+      } else if (!reused) await signInWithRecipe(job, { driver: d, key: signInKey, refusedHosts, engine: deps.engine, signal: deps.signal, signedIn: reuse?.keep, device: browser.device });
       here = allowedOrigins;
-      if (deps.signInWritesOnce === true) typingOpen = false;
+      signingIn = false;
+      if (deps.secretsFromHoike === true || job.kind === 'session') typingOpen = false;
     }
     now('setup');
     if (access === undefined) await blockRoutes();

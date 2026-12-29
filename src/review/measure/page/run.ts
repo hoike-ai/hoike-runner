@@ -36,7 +36,7 @@ async function runAxe(opts, deadline, result) {
   result.axe = { version: A.version, status: 'ok', violations: [], incomplete: [], passedRules: 0, stages: [], nodes: nodes };
   if (A._running || (W.__hoikeAxe && W.__hoikeAxe.pending)) { result.axe.status = 'busy'; result.axe.reason = 'axe-core from an earlier capture of this page is still running in it, so it was not started again.'; return; }
   if (nodes > maxNodes) { result.axe.status = 'skipped'; result.axe.reason = 'The page has ' + nodes + ' elements; axe-core was skipped to stay inside its time box (limit ' + maxNodes + ').'; return; }
-  var light = A.getRules(AXE_TAGS).map(function (r) { return r.ruleId; }).filter(function (id) { return id !== 'color-contrast' && id !== 'target-size'; });
+  var light = opts.only ? [] : A.getRules(AXE_TAGS).map(function (r) { return r.ruleId; }).filter(function (id) { return id !== 'color-contrast' && id !== 'target-size'; });
   var groupCount = nodes < 1200 ? 1 : nodes < 3000 ? 3 : 6;
   var size = Math.ceil(light.length / groupCount);
   var stages = [];
@@ -51,6 +51,7 @@ async function runAxe(opts, deadline, result) {
   }
   stages.push({ name: 'color-contrast', weight: AXE_WEIGHT['color-contrast'], options: { runOnly: { type: 'rule', values: ['color-contrast'] } } });
   stages.push({ name: 'target-size', weight: AXE_WEIGHT['target-size'], options: { runOnly: { type: 'rule', values: ['target-size'] }, rules: { 'target-size': { enabled: true } } } });
+  if (opts.only) stages = stages.filter(function (s) { return opts.only.indexOf('axe:' + s.name) >= 0; });
   var kind = { nodeCap: opts.axeNodeCap || 8 };
   var spentMs = 0;
   var spentWeight = 0;
@@ -131,6 +132,7 @@ async function run(opts) {
   var tc = nowMs();
   CHECKS.forEach(function (c) {
     var id = c[0];
+    if (opts.only && opts.only.indexOf(id) < 0) return;
     var t = nowMs();
     if (expired()) { result.timedOut.push({ check: id, reason: 'not started: the checks had used their ' + checksBudget + ' ms' }); return; }
     PARTIAL = false;
@@ -149,7 +151,8 @@ async function run(opts) {
   var ta = nowMs();
   setDeadline(Math.min(t0 + budget, ta + 700));
   PARTIAL = false;
-  try { result.layout = atomsFor(opts); if (PARTIAL) result.timedOut.push({ check: 'layout', reason: 'partial: the boxes of the first screen were cut off after ' + Math.round(nowMs() - ta) + ' ms' }); } catch (e) { result.layout = { atoms: [], controls: [], dividers: [], truncated: false }; result.errors.push({ check: 'layout', error: clip(e && e.message || e, 200) }); }
+  if (opts.only) result.layout = { atoms: [], controls: [], dividers: [], truncated: false };
+  else try { result.layout = atomsFor(opts); if (PARTIAL) result.timedOut.push({ check: 'layout', reason: 'partial: the boxes of the first screen were cut off after ' + Math.round(nowMs() - ta) + ' ms' }); } catch (e) { result.layout = { atoms: [], controls: [], dividers: [], truncated: false }; result.errors.push({ check: 'layout', error: clip(e && e.message || e, 200) }); }
   setDeadline(Infinity);
   result.timings.atomsMs = Math.round(nowMs() - ta);
   var tx = nowMs();

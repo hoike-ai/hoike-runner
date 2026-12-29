@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { CONTRACT_VERSION, readOnlyRules, type Job, type JobEvent, type StepEvent } from '../contract/index.js';
 import { FixtureDriver } from '../core/driver.js';
 import type { EngineEvent } from '../core/types.js';
-import { secretStoreOf } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { makeExecutor } from './execute.js';
 
 // An app at one address whose sign-in page is at another. When the job lists the sign-in page's origin where the browser may go and under its write rules, a step there is
-// performed as on the app, and a secret the owner allowed on that site (`hoike-runner secrets set <name> --site <origin>`) is typed there. A job without it goes nowhere near.
+// performed as on the app, and a secret confirmed for that site is typed there. A job without it goes nowhere near.
 
 const APP = 'http://app.localhost:8090';
 const AUTH = 'http://auth.localhost:8090';
@@ -28,7 +28,7 @@ async function run(origins: string[], steps = STEPS) {
   const sent: EngineEvent[] = [];
   const execute = makeExecutor({
     keyType: 'customer', version: '1.0.0', env: {}, lookup: async () => [{ address: '127.0.0.1', family: 4 }],
-    secrets: secretStoreOf({ app_password: { value: PASSWORD, sites: [AUTH] } }),
+    secrets: storeFor([APP], { app_password: { value: PASSWORD, sites: [AUTH] } }),
     createDriver: () => {
       const d = new FixtureDriver({
         start: 'home',

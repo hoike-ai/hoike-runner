@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { SECRET_REF } from '../control/step-schema.js';
 import { JOB_KINDS, jobSchema } from './job.js';
-import { idSchema, sha256Schema, timeSchema } from './parts.js';
+import { idSchema, originSchema, sha256Schema, timeSchema } from './parts.js';
 import { jobEventSchema } from './result.js';
 import { MIN_SECRET_LENGTH } from './safety.js';
 import { sessionAnswerSchema, sessionCommandSchema } from './session.js';
@@ -75,7 +75,12 @@ export type ClaimRequest = z.infer<typeof claimRequestSchema>;
 
 /** The longest value of a hosted test sign-in. */
 export const MAX_SECRET_LENGTH = 1000;
-const leasedSecretsSchema = z.record(z.string().refine((n) => SECRET_REF.test(secretRef(n)), { message: 'not a secret name' }), z.string().min(MIN_SECRET_LENGTH).max(MAX_SECRET_LENGTH));
+/** The most sites one test account's values can be confirmed for. An environment has 100 apps and 20 other addresses at most, and a recipe 20 sites and 50 steps: never more than this. */
+export const MAX_SIGN_IN_SITES = 200;
+/** One value, and the only sites it may be typed on: the ones an Admin confirmed for it. */
+const leasedSecretSchema = z.object({ value: z.string().min(MIN_SECRET_LENGTH).max(MAX_SECRET_LENGTH), origins: z.array(originSchema).min(1).max(MAX_SIGN_IN_SITES) }).strict();
+export type LeasedSecret = z.infer<typeof leasedSecretSchema>;
+const leasedSecretsSchema = z.record(z.string().refine((n) => SECRET_REF.test(secretRef(n)), { message: 'not a secret name' }), leasedSecretSchema);
 
 /** Every answer may carry `update`, and only to a runner that sent its `source`: one without is no release, so there is none to tell it of. */
 const update = runnerUpdateSchema.optional();
@@ -89,7 +94,7 @@ export const claimResponseSchema = z.discriminatedUnion('status', [
     leaseExpiresAt: timeSchema,
     /**
      * The values the job's sign-in names, for Hoʻike's own runner only, and only in the answer that gives it the lease. They are beside the job and never in it, because a
-     * job is checked, logged by id and kept; nothing keeps these.
+     * job is checked, logged by id and kept; nothing keeps these. Each comes with the sites it is confirmed for, and the runner types it nowhere else.
      */
     secrets: leasedSecretsSchema.optional(),
     update,
@@ -146,6 +151,12 @@ export const signInNeedSchema = z.object({
   names: z.array(z.string().refine((n) => SECRET_REF.test(secretRef(n)), 'a secret name')).max(50),
   /** The environment the values are for: its test account may have others than the next one's. Absent: any environment. */
   environment: z.object({ id: idSchema, name: z.string().min(1).max(200) }).strict().optional(),
+  /**
+   * What a person is shown, and confirms, before a value is typed there. The environment's addresses: `main`, where one of its apps is, or another one it lists, with who added that
+   * and when, where Hoʻike knows. And the sites the role's saved sign-in steps go to besides its apps', which may be some of the same.
+   */
+  addresses: z.array(z.object({ site: originSchema, main: z.boolean(), added: z.object({ by: z.enum(['agent', 'person']), at: timeSchema }).strict().optional() }).strict()).max(MAX_SIGN_IN_SITES),
+  sites: z.array(originSchema).max(MAX_SIGN_IN_SITES),
 }).strict();
 export const signInNamesResponseSchema = z.object({ roles: z.array(signInNeedSchema).max(500) }).strict();
 export type SignInNeed = z.infer<typeof signInNeedSchema>;

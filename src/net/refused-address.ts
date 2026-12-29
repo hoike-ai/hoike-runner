@@ -56,7 +56,8 @@ export function plainAddresses(reason: string): string {
   const refused = REFUSED.exec(reason)?.[1];
   if (refused !== undefined) return sentElsewhere(refused);
   return reason.replace(ADDRESS, (address) => {
-    const tail = /[.,;:!?…]+$/.exec(address)?.[0] ?? '';
+    // A `…` right after `=` stands for a value that was hidden: it goes with the query.
+    const tail = /(?<!=)[.,;:!?…]+$/.exec(address)?.[0] ?? '';
     return withoutQuery(address.slice(0, address.length - tail.length)) + tail;
   });
 }

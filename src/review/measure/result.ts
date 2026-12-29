@@ -209,7 +209,7 @@ function axeIssue(v: unknown): RawAxeIssue | undefined {
       .map((t) => t.slice(0, 40)),
     help: str(v['help'], 200),
     nodeCount: num(v['nodeCount']),
-    nodes: arr(v['nodes'], 12).flatMap((n): RawAxeNode[] => {
+    nodes: arr(v['nodes'], 40).flatMap((n): RawAxeNode[] => {
       if (!isObj(n)) return [];
       const b = box(n['box']);
       const data = boundedJson(n['data']);

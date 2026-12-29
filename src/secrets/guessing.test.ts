@@ -29,7 +29,7 @@ function walled(notes = '') {
   const sent: EngineEvent[] = [];
   const real = inner.dispatch.bind(inner);
   inner.dispatch = async (e) => { sent.push(e); await real(e); };
-  const driver = withNamedSecrets(inner, { secrets: secrets(), allowedOrigins: () => [APP], siteless: () => [APP] });
+  const driver = withNamedSecrets(inner, { secrets: secrets(), allowedOrigins: () => [APP] });
   return { inner, driver, sent };
 }
 
@@ -101,7 +101,7 @@ describe('naming a secret the job does not list', () => {
     const snap = inner.snapshot.bind(inner);
     inner.dispatch = async (e) => { sent.push(e); await real(e); };
     inner.snapshot = async () => { reads++; return snap(); };
-    const driver = withNamedSecrets(inner, { secrets: secretsForJob(secrets(), listed), allowedOrigins: () => [APP], siteless: () => [APP] });
+    const driver = withNamedSecrets(inner, { secrets: secretsForJob(secrets(), listed), allowedOrigins: () => [APP] });
     return { driver, sent, reads: () => reads };
   }
   const step = (name: string) => ({ event: { kind: 'fill' as const, payload: `{{secret.${name}}}` }, targetName: 'Password' });
@@ -140,7 +140,7 @@ describe('naming a secret the job does not list', () => {
     const sent: EngineEvent[] = [];
     const real = inner.dispatch.bind(inner);
     inner.dispatch = async (e) => { sent.push(e); await real(e); };
-    const driver = withNamedSecrets(inner, { secrets: secretsForJob(secrets(), ['shop_password']), allowedOrigins: () => [SHOP], siteless: () => [SHOP] });
+    const driver = withNamedSecrets(inner, { secrets: secretsForJob(secrets(), ['shop_password']), allowedOrigins: () => [SHOP] });
     await driver.dispatch({ kind: 'fill', target: { ref: '@e1' }, payload: '{{secret.shop_password}}' });
     expect(sent.map((e) => e.payload)).toEqual(['Summer2026!']);
     expect(JSON.stringify(await driver.snapshot())).not.toContain('Tr0ub4dor');
@@ -160,7 +160,7 @@ describe('where a secret is typed', () => {
       snapshot: async (opts) => (opts?.maxAgeMs !== undefined ? old : now),
       typePrivately: async (event, guard) => { typed.push({ event, guard }); },
     };
-    const driver = withNamedSecrets(inner, { secrets: secretStoreOf({ app_password: { value: 'Summer2026!', origins: [APP] } }), allowedOrigins: () => [APP], siteless: () => [APP] });
+    const driver = withNamedSecrets(inner, { secrets: secretStoreOf({ app_password: { value: 'Summer2026!', origins: [APP] } }), allowedOrigins: () => [APP] });
     return { driver, typed, go: (url: string) => { now = { ...old, url }; } };
   }
   const fill: EngineEvent = { kind: 'fill', target: { ref: '@e1' }, payload: '{{secret.app_password}}' };
@@ -183,7 +183,7 @@ describe('where a secret is typed', () => {
 
   it('a field inside a frame is refused by a browser that cannot check the frame', async () => {
     const inner = new FixtureDriver({ ...page(), states: [{ sig: 'p', url: `${APP}/x`, text: [], elements: [{ ref: '@e1', role: 'textbox', name: 'Password', value: '', region: [{ role: 'iframe' }] }] }] });
-    const driver = withNamedSecrets(inner, { secrets: secretStoreOf({ app_password: { value: 'Summer2026!', origins: [APP] } }), allowedOrigins: () => [APP], siteless: () => [APP] });
+    const driver = withNamedSecrets(inner, { secrets: secretStoreOf({ app_password: { value: 'Summer2026!', origins: [APP] } }), allowedOrigins: () => [APP] });
     await expect(driver.dispatch(fill)).rejects.toThrow(/frame/);
   });
 });

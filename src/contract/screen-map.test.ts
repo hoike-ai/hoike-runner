@@ -147,7 +147,7 @@ describe('what a job saw', () => {
 });
 
 it('the sign-in names a runner is told may be of one environment', () => {
-  const need = { product: 'Books', role: 'owner', roleName: 'Owner', names: ['owner_password'] };
+  const need = { product: 'Books', role: 'owner', roleName: 'Owner', names: ['owner_password'], addresses: [{ site: 'https://books.test', main: true }], sites: ['https://login.books-idp.test'] };
   const roles = [need, { ...need, environment: { id: 'env', name: 'staging' } }];
   expect(signInNamesResponseSchema.parse({ roles })).toEqual({ roles });
 });

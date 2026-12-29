@@ -9,7 +9,7 @@ import type { DeviceName } from './devices.js';
 /**
  * Any agent-browser device name (src/control/devices.ts lists the verified ones as suggestions), or an
  * explicit viewport. `scale` defaults to 1. `mobile`, `touch` and `userAgent` are best effort: agent-browser 0.27.0 sets
- * them only through a named device, so the driver reports the rest in `DeviceViewport.notes`.
+ * `mobile` and `userAgent` only through a named device, and touch not at all, so the driver reports the rest in `DeviceViewport.notes`.
  */
 export type DeviceSpec = DeviceName | (string & {}) | CustomDevice;
 
@@ -233,8 +233,8 @@ export interface LegUse {
 /** What a journey in the library is made of: its own steps, and legs. A runner only ever gets plain steps. */
 export type LibraryStep = JourneyStep | LegUse;
 
-/** A journey is active from the moment it is saved. A retired one is kept in the library and left out of runs. */
-export const JOURNEY_LIFECYCLES = ['active', 'retired'] as const;
+/** A journey is drafting until a full pass of its steps makes it ready. Runs take the ready ones. A retired one is kept in the library and left out of runs. */
+export const JOURNEY_LIFECYCLES = ['drafting', 'ready', 'retired'] as const;
 export type JourneyLifecycle = (typeof JOURNEY_LIFECYCLES)[number];
 
 export interface Journey {
@@ -399,6 +399,9 @@ export interface JourneyRunRecord {
   attempt?: number;
   cancelReason?: CancelReason;
   journeyId?: string;
+  /** The release of the runner that did it, by number, and the source commit that release was made from, as the runner said when it was handed it. */
+  runnerRelease?: number;
+  runnerSource?: string;
 }
 
 /** Where a queued run stands: `position` is 1 for the next run to start, and `ahead` is the queued runs before it. */

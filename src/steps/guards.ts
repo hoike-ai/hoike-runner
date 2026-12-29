@@ -10,6 +10,9 @@ import type { StepFlags } from './write-guard.js';
 export type GuardSource = 'step' | 'context' | 'flag' | 'default';
 export interface GuardResolution { mode: GuardMode; source: GuardSource }
 
+/** As long as the message that a stored result keeps (`src/replay/results.ts`). */
+const REASON_MAX = 500;
+
 /** Built-in defaults. A scoped write outside the allowlist warns; the console guard is off until asked for. */
 const DEFAULTS: Record<GuardName, GuardMode> = {
   'no-change': 'on', value: 'on', option: 'on', 'failed-request': 'on', 'unscoped-write': 'on', 'write-not-allowed': 'warn', 'denied-write': 'on', 'console-error': 'off', layout: 'on',
@@ -69,7 +72,7 @@ export class GuardLedger {
     if (v === undefined) return false;
     const element = v.element !== undefined ? { element: v.element } : {};
     if (how.mode === 'on' && v.warnOnly !== true) {
-      this.checks.push({ id, kind: 'guard', label: v.label, status: 'fail', expected: plain(v.expected), actual: plain(v.actual, 400), ...element });
+      this.checks.push({ id, kind: 'guard', label: v.label, status: 'fail', expected: plain(v.expected), actual: plain(v.actual, REASON_MAX), ...element });
       return true;
     }
     const text = plain(v.warning ?? v.actual, 400);

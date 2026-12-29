@@ -160,7 +160,10 @@ const common = {
   secrets: z.array(z.string().regex(SECRET_NAME_IN_JOB)).max(MAX_JOB_SECRETS).optional(),
   safety: z.object({
     writes: jobWriteModeSchema, rules: requestRulesSchema,
-    /** The hosts whose control the customer proved to Hoʻike. Sent only to Hoʻike's own runner, with a journey that changes data: it changes nothing on any other host. */
+    /**
+     * The hosts whose control the customer proved to Hoʻike. Sent only to Hoʻike's own runner, with a journey that changes data or with
+     * `rules.readCalls`: it changes nothing, and lets no such call through, on any other host.
+     */
     verifiedHosts: z.array(hostSchema).max(100).optional(),
   }).strict(),
   browser: z.object({ device: deviceSchema as unknown as SchemaOf<DeviceSpec>, userAgent: z.string().min(1).max(500).optional() }).strict(),

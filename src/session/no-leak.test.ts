@@ -6,10 +6,10 @@ import { PNG } from 'pngjs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CONTRACT_VERSION, type Job, type JobEvent } from '../contract/index.js';
 import { readOnlyRules, secretForms } from '../contract/safety.js';
-import { FixtureDriver, type FixtureSpec, type ScreenshotImage } from '../core/driver.js';
+import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommandResult, type ScreenshotImage } from '../core/driver.js';
 import type { EngineEvent } from '../core/types.js';
 import { savedSessionsIn } from '../secrets/saved-sessions.js';
-import { secretStoreOf } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { makeExecutor } from '../serve/execute.js';
 import { createStepEngine } from '../steps/engine.js';
 import { SessionService } from './service.js';
@@ -28,7 +28,7 @@ import { done, sessionJob } from './session.testkit.js';
 const PASSWORD = `${randomBytes(6).toString('base64url')} "&</${randomBytes(6).toString('hex')}`;
 const EMAIL = `owner-${randomBytes(4).toString('hex')}@books.test`;
 const SITE = 'https://books.test';
-const secrets = secretStoreOf({ owner_email: EMAIL, owner_password: PASSWORD });
+const secrets = storeFor([SITE], { owner_email: EMAIL, owner_password: PASSWORD });
 const leaked = (text: string): string[] => [PASSWORD, EMAIL].flatMap(secretForms).filter((f) => text.includes(f));
 
 const spec: FixtureSpec = {
@@ -48,6 +48,8 @@ const spec: FixtureSpec = {
 class Leaky extends FixtureDriver {
   readonly typed: EngineEvent[] = [];
   private jar = false;
+  /** The page's guard: held to reading. */
+  async reviewBatch(commands: readonly ReviewCommand[]): Promise<ReviewCommandResult[]> { return commands.map(() => ({ ok: true, value: false })); }
   override async dispatch(e: EngineEvent): Promise<void> { this.typed.push(e); await super.dispatch(e); if ((await this.snapshot()).sig === 'home') this.jar = true; }
   override async open(url: string): Promise<void> { await super.open(url.startsWith(SITE) && !this.jar ? `${SITE}/sign-in` : url); }
   async screenshot(): Promise<ScreenshotImage> {
@@ -149,7 +151,7 @@ describe('a password never leaks (PW1)', () => {
   // The wrong one may show anywhere (it is in the journey); the saved one nowhere.
   it('in a journey that types a secret and a literal wrong password, and in a live session that does the same', async () => {
     const WRONG = `wrong-${randomBytes(4).toString('hex')}`;
-    const mine = secretStoreOf({ lockout_password: PASSWORD });
+    const mine = storeFor([SITE], { lockout_password: PASSWORD });
     // The page greets an e-mail address that is no secret here: only the password is looked for.
     const leaked = (text: string): string[] => secretForms(PASSWORD).filter((f) => text.includes(f));
     const steps = [

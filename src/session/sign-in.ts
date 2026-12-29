@@ -2,12 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { originOf } from '../contract/parts.js';
 import type { Job } from '../contract/job.js';
 import { addressVerdict, type RunnerKeyType } from '../contract/safety.js';
-import { secretsNamed, type SignIn } from '../contract/sign-in.js';
+import { secretsNamed, sitesTypedOn, type SignIn } from '../contract/sign-in.js';
+import { blockedCallsWords } from '../contract/sign-in-calls.js';
 import { secretNameIn } from '../control/step-schema.js';
-import type { JourneyStep } from '../control/types.js';
+import type { DeviceSpec, JourneyStep } from '../control/types.js';
 import type { BrowserDriver } from '../core/driver.js';
 import { forwardOptional } from '../medium/browser/forward.js';
-import { signInScript } from '../medium/browser/request-guard.js';
+import { PROVIDER, READ_ONLY, SIGN_IN_COOKIE, refusedScript, releaseScript, signInCallsMarker, signInMarker, signInScript, signInWhereScript } from '../medium/browser/request-guard.js';
 import { withSemanticSig } from '../medium/browser/semantic-sig.js';
 import { withSettleOnNavigate } from '../medium/browser/settle.js';
 import { plainAddresses } from '../net/refused-address.js';
@@ -17,13 +18,15 @@ import { createStepEngine, evaluateStory } from '../steps/engine.js';
 import { stepBudgetMs } from '../steps/execute-step.js';
 import type { SecretStore } from '../secrets/store.js';
 import { ranKeysOf } from '../steps/ran.js';
-import type { StepContext, StepEngine, StepOutcome } from '../steps/types.js';
+import { summarizeChanges } from '../steps/changes.js';
+import type { PageState, StepContext, StepEngine, StepOutcome } from '../steps/types.js';
 import { abortableSleep } from '../steps/wait.js';
 
 // Signs in with a job's recipe: the same step engine as everything else, in a browser that only Hoʻike has touched. The steps name secrets, and the
-// browser's wall (`secrets/named-secrets.ts`) types them. A sign-in is usually a POST to the app itself, which a read-only browser refuses, so each document the recipe acts in is let
-// through with the browser's own key, and left for good before the work starts (`request-guard.ts`).
-// On Hoʻike's own runner less is let through (`writesOnce`): a recipe is a customer's, and that runner writes nothing but the sign-in's own request.
+// browser's wall (`secrets/named-secrets.ts`) types them. A sign-in is usually a POST to the app itself, which a read-only browser refuses, so the runner lets the sign-in's own writes
+// through, counted, with the browser's own key (`request-guard.ts`): none before a secret is typed, then one for each secret typed and one for the page the
+// sign-in comes back to. Nothing else a recipe does may write on the app, on any runner: an agent can save a recipe, and its other steps would change data where nothing may. The calls a
+// person said are part of signing in (`calls`) pass all through it and aren't counted. What goes to the recipe's sign-in site itself (the identity provider) is not limited.
 
 /** The sign-in did not work. The message is for a person, and holds no secret. `cause`: the browser's own error, for this computer's log alone. */
 export class SignInFailed extends Error {
@@ -35,43 +38,59 @@ export class SignInStepStopped extends Error {
   constructor(readonly step: number, override readonly cause: unknown) { super(`the sign-in stopped at step ${String(step)}`); this.name = 'SignInStepStopped'; }
 }
 
+const NAMES_NO_SECRET = 'this sign-in recipe types no named secret, so it is not a sign-in. Save one that types the test user name and password by name, such as {{secret.owner_password}}';
+
+/** Who the refusal below tells what to run: the product a job from Hoʻike is for. Absent: Claude used this runner directly, and no role of Hoʻike's is there to name. */
+export interface SignInFor { product?: string | undefined }
+
 /**
  * Why this runner cannot sign in as the job asks, said before any browser opens, or undefined. A customer's runner holds its own secrets; Hoʻike's own is given them with the job.
- * On a customer's runner a recipe that visits a site besides the target's needs each secret it names to be allowed there on this computer: the recipe is Hoʻike's, and where a value
- * is typed is the customer's to say. The answer names the site by its host only, and the line that allows it has a placeholder:
- * anyone who can save a recipe chooses the site, so nothing here is ready to paste. Hoʻike's own runner types only what an Admin approved in person.
+ * On both, each secret the recipe names must be confirmed for the address the job opens and for every other site of the recipe: the address and the recipe are Hoʻike's to
+ * send and anyone may have changed them since, and where a value is typed is for the person who confirmed it. The answer names each new site, and the one command that shows it and asks.
  */
-export function cannotSignIn(job: { signIn: SignIn; target: Pick<Job['target'], 'allowedOrigins'> }, keyType: RunnerKeyType, secrets: SecretStore | undefined): string | undefined {
+export function cannotSignIn(job: { signIn: SignIn; target: Pick<Job['target'], 'baseUrl'> }, keyType: RunnerKeyType, secrets: SecretStore | undefined, by: SignInFor = {}): string | undefined {
   const { signIn } = job;
   if (signIn.how !== 'recipe') return undefined;
+  const names = secretsNamed(signIn);
+  if (names.length === 0) return NAMES_NO_SECRET;
   if (keyType === 'hosted' && secrets === undefined) return 'Hoʻike\'s own runner cannot sign in here: it was given no test sign-in for this job. Run this on your own runner, which keeps the secrets';
   if (secrets === undefined) return 'this runner cannot sign in with a recipe: it has no named secrets';
-  const missing = secretsNamed(signIn).filter((n) => secrets.get(n) === undefined);
+  const missing = names.filter((n) => secrets.get(n) === undefined);
   if (missing.length > 0 && keyType === 'hosted') return `Hoʻike's own runner cannot sign in: it was not given ${missing.join(', ')}`;
   if (missing.length > 0) return `this runner cannot sign in: it has no secret named ${missing.join(', ')}. Add ${missing.length === 1 ? 'it' : 'them'} to the runner's secrets file (HOIKE_SECRETS_FILE), or set ${missing.map((n) => `HOIKE_SECRET_${n.toUpperCase()}`).join(', ')}`;
-  if (keyType === 'hosted') return undefined;
-  const own = job.target.allowedOrigins;
-  const mayType = (name: string, origin: string): boolean => {
-    const s = secrets.get(name)!;
-    return (s.origins ?? [...own, ...(s.sites ?? [])]).includes(origin);
-  };
-  for (const origin of signIn.origins) {
-    if (own.includes(origin)) continue;
-    const not = secretsNamed(signIn).filter((n) => !mayType(n, origin));
-    if (not.length === 0) continue;
-    return `this runner may not type ${not.join(' or ')} on ${new URL(origin).host}, a site the sign-in recipe from Hoʻike visits. Check that site with whoever set up sign-in. `
-      + `Only if it is where you sign in, allow it on this computer: ${not.map((n) => `hoike-runner secrets set ${n} --site <the sign-in site>`).join(' and ')}`;
-  }
-  return undefined;
+  const unconfirmed = (site: string): string[] => names.filter((n) => secrets.get(n)!.origins?.includes(site) !== true);
+  const sites = sitesTypedOn(signIn, job.target.baseUrl).filter((s) => unconfirmed(s).length > 0);
+  if (sites.length === 0) return undefined;
+  const not = [...new Set(sites.flatMap(unconfirmed))];
+  const said = `may not type ${not.join(' or ')} on ${sites.join(' or ')}: nobody confirmed ${sites.length === 1 ? 'that site' : 'those sites'} for ${not.length === 1 ? 'it' : 'them'}`;
+  if (keyType === 'hosted') return `Hoʻike's own runner ${said}. An Admin confirms ${sites.length === 1 ? 'it' : 'them'} in Settings, Roles and test accounts`;
+  return `this runner ${said} on its computer. Check with whoever set up sign-in that ${sites.length === 1 ? 'it is' : 'they are'} yours. Then run there: `
+    + (by.product !== undefined ? confirmLine(signIn.role, by.product) : `hoike-runner secrets confirm ${not.join(' ')}`);
 }
+
+/** A word that is safe on a command line as it is. Anything else is never put in a line a person copies. */
+const PLAIN = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
+/** The one command that shows a role's new sites and asks the person about them. */
+export const confirmLine = (role: string, product: string): string => `hoike-runner secrets confirm --role ${PLAIN.test(role) ? role : '<role>'} --product ${PLAIN.test(product) ? product : '<key>'}`;
 
 export const newSignInKey = (): string => randomBytes(24).toString('base64url');
 
 /** What shows that it worked has this long to appear after the last step. */
 const DONE_MS = 20_000;
 const POLL_MS = 400;
-/** On Hoʻike's own runner, the most writes a sign-in may make: a user name and a password on two pages. */
-const MAX_WRITES = 2;
+/** The most of a failed step's reason that is told: a sign-in check keeps the start of the whole, and what comes after it says what to do. */
+const MAX_REASON = 160;
+
+const LOOPBACK = /^(localhost|.*\.localhost|127(\.\d+){3}|\[::1\])$/;
+/**
+ * A recipe's other sites: `provider`, which a sign-in may send anything, and `app`, which are on one of the app's own hosts at another port or scheme and so are held to the app's
+ * rules. On this computer each port is a site of its own.
+ */
+export function splitSignInSites(sites: readonly string[], appOrigins: readonly string[]): { provider: string[]; app: string[] } {
+  const hostOf = (o: string): string => new URL(o).hostname.replace(/\.+$/, '').replace(/^www\./, '');
+  const own = new Set(appOrigins.map(hostOf).filter((h) => !LOOPBACK.test(h)));
+  return { provider: sites.filter((o) => !own.has(hostOf(o))), app: sites.filter((o) => own.has(hostOf(o))) };
+}
 
 export interface SignInDeps {
   /** The browser, with the named-secrets wall around it and no other. */
@@ -80,11 +99,8 @@ export interface SignInDeps {
   refusedHosts: readonly string[];
   engine?: StepEngine | undefined;
   signal?: AbortSignal | undefined;
-  /**
-   * Only a click or a key press that follows a typed secret may write, in that one document, and only until the next step or until `doneWhen` holds: that is the sign-in's own request. One write for each different secret name, two at most. Absent: every document the recipe acts in may,
-   * as on a customer's runner.
-   */
-  writesOnce?: boolean | undefined;
+  /** What the browser is set to, for the reason a sign-in failed. */
+  device?: DeviceSpec | undefined;
   /** A seam for tests. */
   doneMs?: number | undefined;
   /** Called once the sign-in shows that it worked, while the browser is still on the page it landed on: where a customer's runner saves the session (PW1). */
@@ -93,17 +109,13 @@ export interface SignInDeps {
 
 /**
  * The sites a customer's runner signs in on for this job, and the only ones whose cookies and storage it keeps and loads again (PW1): the app's own, and each site of the recipe
- * where every secret it names may be typed (`secrets set --site`).
+ * that is confirmed for every secret it names.
  */
 export function signInSites(job: { signIn: SignIn; target: Pick<Job['target'], 'allowedOrigins'> }, secrets: SecretStore): string[] {
   const own = job.target.allowedOrigins;
   if (job.signIn.how !== 'recipe') return [...own];
   const names = secretsNamed(job.signIn);
-  const mayType = (origin: string): boolean => names.every((n) => {
-    const s = secrets.get(n);
-    return s !== undefined && (s.origins ?? [...own, ...(s.sites ?? [])]).includes(origin);
-  });
-  return [...new Set([...own, ...job.signIn.origins.filter(mayType)])];
+  return [...new Set([...own, ...job.signIn.origins.filter((o) => names.every((n) => secrets.get(n)?.origins?.includes(o) === true))])];
 }
 
 /** How long a reused session has to show that it is signed in. */
@@ -149,6 +161,33 @@ export async function signedInAlready(job: Pick<Job, 'target' | 'signIn' | 'safe
   return ok;
 }
 
+/** How the page was shown: a phone's size in Chrome is not that phone's own browser, and the reason must not read as if it were. */
+const sizeInChrome = (device: DeviceSpec | undefined): string =>
+  (device === undefined || device === 'Desktop' ? '' : ` (${typeof device === 'string' ? device : `${String(device.width)} by ${String(device.height)}`} size in Chrome)`);
+
+/**
+ * A click after which the page is still as it was, and why that may be: where its element is now. Empty when the page did change, or when there is no telling.
+ * `now` must be the last page read: the boxes are of its refs. A disabled one is never clicked, and its step says so itself.
+ */
+async function unansweredClick(clicked: StepOutcome | undefined, now: PageState, driver: BrowserDriver, device: DeviceSpec | undefined): Promise<string> {
+  const { target, before } = clicked ?? {};
+  if (target === undefined || before === undefined || !summarizeChanges(before, now, []).none) return '';
+  const el = now.snapshot.elements.find((e) => e.ref === target.ref && e.role === target.role && e.name === target.name);
+  const boxes = await driver.elementBoxes?.().catch(() => undefined);
+  const said = `The click on "${target.name ?? target.role}" changed nothing on the page${sizeInChrome(device)}`;
+  if (el === undefined || boxes === undefined) return ` ${said}.`;
+  const at = boxes.byRef[el.ref];
+  if (at === undefined) return ` ${said}.`;
+  const [x, y] = [at.box.x + at.box.width / 2, at.box.y + at.box.height / 2];
+  if (x < 0 || y < 0 || x >= boxes.viewport.width || y >= boxes.viewport.height) return ` ${said}: it is off the screen.`;
+  if (at.hidden === true) return ` ${said}: something on the page covers it.`;
+  return ` ${said}: it is on the screen, enabled, and nothing covers it.`;
+}
+
+/**
+ * What may write on the app: the recipe's `calls`, and a click or a key press that follows a typed secret, once for each different secret name, and what the pages it leads to send by
+ * themselves while the sign-in still needs it (a callback page's POST). One more than the secrets typed, in all. Any later action on the app's own pages ends it, and so does `doneWhen`.
+ */
 export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'safety'>, deps: SignInDeps): Promise<void> {
   if (job.signIn.how !== 'recipe') return;
   const recipe: Extract<SignIn, { how: 'recipe' }> = job.signIn;
@@ -157,39 +196,83 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   const engine = deps.engine ?? createStepEngine();
   const raw = deps.driver;
 
-  const once = deps.writesOnce === true;
-  const setWriting = async (key: string): Promise<void> => { await raw.reviewBatch?.([{ kind: 'eval', script: signInScript(key) }]).catch(() => undefined); };
-  const letThrough = (): Promise<void> => setWriting(deps.key);
-  /** Any other key than the browser's own ends it. On Hoʻike's own runner a hold that did not happen ends the sign-in: the page could still write. */
-  const holdToReads = async (): Promise<void> => {
-    if (!once) return setWriting('');
+  /** What the app was let be sent so far, and whether the sign-in was sent at all: only then does anything that waits go. */
+  let spent = 0;
+  let under = false;
+  /** The calls a person said are part of signing in pass all through it. */
+  const hasCalls = (recipe.calls?.length ?? 0) > 0;
+  const marks = { under: signInMarker(deps.key), calls: signInCallsMarker(deps.key), off: 'done' };
+  let marked: keyof typeof marks = 'off';
+  const appHosts = [...new Map(target.allowedOrigins.map((o) => { const u = new URL(o); return [u.hostname, u] as const; })).values()];
+  /** Tells the app's pages to come, as they start, that a sign-in is under way. Without it their writes are refused, never let through, so a failure costs the sign-in at most. */
+  const mark = async (on: boolean, over = false): Promise<void> => {
+    under = on;
+    const next = on ? 'under' : hasCalls && !over ? 'calls' : 'off';
+    if (marked === next) return;
+    marked = next;
+    await raw.applyAuth({
+      role: recipe.role, cookies: appHosts.map((u) => ({ name: SIGN_IN_COOKIE, value: marks[next], url: `${u.origin}/`, ...(next === 'off' ? { expires: 1 } : {}) })),
+    }).catch(() => undefined);
+  };
+  /** What the page answered, or undefined when it did not. */
+  const ask = async (script: string): Promise<unknown> => {
+    const [answer] = await raw.reviewBatch?.([{ kind: 'eval', script }]).catch(() => []) ?? [];
+    return answer?.ok === true ? answer.value : undefined;
+  };
+  const letThrough = async (): Promise<void> => {
+    await mark(true);
+    if (await ask(signInScript(deps.key)) !== PROVIDER) spent++;
+  };
+  /** Any other key than the browser's own ends it. A hold that did not happen ends the sign-in: the page could still write. Answers whether this is a page of the sign-in site. */
+  const holdToReads = async (): Promise<boolean> => {
     const stopped = new SignInFailed('The sign-in was stopped: the page could not be held to reading.');
     if (raw.reviewBatch === undefined) throw stopped;
     // The batch answers `{ ok: false }` when the page's script fails, and throws only when the whole command does. The guard answers `false` when it holds.
-    let answer: Awaited<ReturnType<NonNullable<BrowserDriver['reviewBatch']>>>[number] | undefined;
-    try { [answer] = await raw.reviewBatch([{ kind: 'eval', script: signInScript('') }]); } catch { throw stopped; }
-    if (answer?.ok !== true || answer.value !== false) throw stopped;
+    let answers: Awaited<ReturnType<NonNullable<BrowserDriver['reviewBatch']>>>;
+    try { answers = await raw.reviewBatch([{ kind: 'eval', script: signInScript('') }, { kind: 'eval', script: signInWhereScript() }]); } catch { throw stopped; }
+    const [held, where] = answers;
+    if (held?.ok !== true || held.value !== false) throw stopped;
+    return where?.ok === true && where.value === PROVIDER;
   };
-  // Hoʻike's own runner: one write for each different secret typed, and no more than two writes in all, so a recipe cannot click "Delete" and type again to earn a second.
+  // One write for each different secret typed, so a recipe cannot click "Delete" and type again to earn a second. And one for the page the sign-in comes back to.
   const typedNames = new Set<string>();
   const earned = new Set<string>();
+  const limit = (): number => earned.size + 1;
+  /** Lets go what the page is waiting to send to the app: the sign-in's calls, and the rest as far as the count allows. */
+  const release = async (): Promise<void> => {
+    const left = under ? Math.max(0, limit() - spent) : 0;
+    if (left === 0 && !hasCalls) return;
+    const went = await ask(releaseScript(deps.key, left));
+    if (typeof went === 'number') spent += went;
+  };
   const beforeAction = async (event: Parameters<BrowserDriver['dispatch']>[0]): Promise<void> => {
-    if (!once) return letThrough();
     const name = secretNameIn(event);
     if (name !== undefined) typedNames.add(name);
     const fresh = [...typedNames].filter((n) => !earned.has(n));
-    const sends = (event.kind === 'click' || event.kind === 'press') && fresh.length > 0 && earned.size + fresh.length <= MAX_WRITES;
-    if (sends) { for (const n of fresh) earned.add(n); typedNames.clear(); }
-    await (sends ? letThrough() : holdToReads());
+    if ((event.kind === 'click' || event.kind === 'press') && fresh.length > 0) {
+      for (const n of fresh) earned.add(n);
+      typedNames.clear();
+      await letThrough();
+      return;
+    }
+    // On the sign-in site a further click ("Stay signed in?") is still the sign-in. On the app it is something else, and so is going to an address.
+    if (hasCalls) await ask(releaseScript(deps.key, 0)); // what waits is part of the sign-in, and is not refused with the rest
+    if (!await holdToReads() || event.kind === 'navigate') await mark(false);
+    if (hasCalls) await ask(releaseScript(deps.key, 0));
   };
   /** An action the browser never answered. The step engine makes a failed step of it, in the error's own words. */
   let stalled: { err: unknown } | undefined;
   /** The last error of an action at this step, of any type. */
   let actionError: unknown;
+  /** How often this step has read the page. Undefined once it has acted. */
+  let reads: number | undefined = 0;
   // Just before each action: the document that is there then is the one that will send it.
   const acting: BrowserDriver = {
-    open: (url) => raw.open(url), applyAuth: (s) => raw.applyAuth(s), snapshot: (o) => raw.snapshot(o), close: () => raw.close(), ...forwardOptional(raw),
+    open: async (url) => { await mark(false); await raw.open(url); }, applyAuth: (s) => raw.applyAuth(s), close: () => raw.close(), ...forwardOptional(raw),
+    // A step that waits for the page may be waiting for what the page may not send yet.
+    snapshot: async (o) => { if (reads !== undefined && reads++ > 0) await release(); return raw.snapshot(o); },
     dispatch: async (event) => {
+      reads = undefined;
       await beforeAction(event);
       try { await raw.dispatch(event); } catch (err) { actionError = err; stalled ??= ranOutOfTime(err) ? { err } : undefined; throw err; }
     },
@@ -201,6 +284,8 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   const driver = withOriginGuard(withSemanticSig(withSettleOnNavigate(acting)), origins, target.baseUrl, refuse, {});
 
   const ran = new Set<string>();
+  /** The app's own writes a read-only browser stopped: a person may say one is part of signing in. The rest is what the job's rules never allow. */
+  const stoppedCalls = new Set<string>();
   const refusedWrites = new Set<string>();
   const context = (budgetMs: number): StepContext => ({
     driver, baseUrl: target.baseUrl, allowedOrigins: origins, templates: { gen: { tag: 'signin', now: () => new Date() } }, writes: 'scoped', capture: 'light',
@@ -208,13 +293,22 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
     // It is not the app that is on trial here, only whether it lets this person in: `doneWhen` says so.
     guards: { 'no-change': 'off', 'console-error': 'off', 'failed-request': 'off' },
   });
-  const told = (): string => (refusedWrites.size > 0 ? ` The page also tried something this job does not allow: ${[...refusedWrites].slice(0, 3).join(', ')}.` : '');
+  /** What was stopped on the way, in words. What the page is still waiting to send is stopped now, and named too. */
+  const told = async (): Promise<string> => {
+    await ask(signInScript(''));
+    try { for (const c of JSON.parse(String(await ask(refusedScript()) ?? '[]')) as unknown[]) if (typeof c === 'string') stoppedCalls.add(c); } catch { /* the page named none */ }
+    return blockedCallsWords([...stoppedCalls]) + other();
+  };
+  const other = (): string => (refusedWrites.size > 0 ? ` The page also tried something this job does not allow: ${[...refusedWrites].slice(0, 3).join(', ')}.` : '');
 
+  await mark(false);
   let last: StepOutcome | undefined;
+  let clicked: StepOutcome | undefined;
   if (recipe.steps[0]!.event.kind !== 'navigate') await driver.open(target.baseUrl);
   for (const [i, s] of recipe.steps.entries()) {
     if (deps.signal?.aborted === true) throw new SignInFailed('The sign-in was stopped.');
     const step = s as JourneyStep;
+    reads = 0;
     let o: StepOutcome;
     stalled = undefined as typeof stalled;
     actionError = undefined;
@@ -225,27 +319,36 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
       throw new SignInStepStopped(i + 1, err);
     }
     if (o.status === 'fail' && stalled !== undefined) throw new SignInStepStopped(i + 1, stalled.err);
-    for (const b of o.observation?.blockedWrites ?? []) refusedWrites.add(`${b.method} ${b.path}`);
-    if (o.status === 'fail') throw new SignInFailed(`The sign-in did not work at step ${String(i + 1)} of ${String(recipe.steps.length)} (${o.action}): ${o.reason ?? 'no reason given'}.${told()}`, actionError);
+    for (const b of o.observation?.blockedWrites ?? []) (b.why === READ_ONLY ? stoppedCalls : refusedWrites).add(`${b.method} ${b.path}`);
+    if (o.event?.kind === 'click' && o.status !== 'skipped') clicked = o;
+    if (o.status === 'fail') {
+      const unanswered = await unansweredClick(clicked === o && actionError === undefined ? o : undefined, o.after, raw, deps.device);
+      throw new SignInFailed(`The sign-in did not work at step ${String(i + 1)} of ${String(recipe.steps.length)} (${o.action}): ${(o.reason ?? 'no reason given').slice(0, MAX_REASON)}.${await told()}${unanswered}`, actionError);
+    }
     if (o.status !== 'skipped') for (const k of ranKeysOf(step.id, o)) ran.add(k);
     last = o;
   }
 
+  reads = undefined;
   const end = Date.now() + (deps.doneMs ?? DONE_MS);
   let missing = '';
   for (;;) {
-    // With `once`, the document that sends the sign-in keeps its permission until it is done (it may send a little after the click), and no later document is given one.
-    if (!once) await letThrough(); // a page that finishes the sign-in by itself (a code for a session) may have just opened
+    // The document that sends the sign-in keeps its permission until it is done (it may send a little after the click). A later page's write goes only while this isn't done.
     const { state } = await engine.observe(context(DONE_MS));
     const { done, unmet } = evaluateStory({ narrative: 'Signed in', doneWhen: recipe.doneWhen }, state, { ranSteps: ran, ...(last?.observation !== undefined ? { observation: last.observation } : {}) });
     const home = target.allowedOrigins.includes(originOf(state.url) ?? '');
     if (done && home) {
-      if (once) await holdToReads();
+      await holdToReads();
+      await mark(false, true);
       await deps.signedIn?.().catch(() => undefined);
       break;
     }
     missing = done ? `the browser is still on ${originOf(state.url) ?? 'another site'}` : unmet.join('; ');
-    if (Date.now() >= end || deps.signal?.aborted === true) throw new SignInFailed(`The sign-in steps ran, but nothing shows that they worked: ${missing}.${told()}`);
+    if (Date.now() >= end || deps.signal?.aborted === true) {
+      const unanswered = await unansweredClick(clicked, state, raw, deps.device);
+      throw new SignInFailed(`The sign-in steps ran, but nothing shows that they worked: ${missing.slice(0, MAX_REASON)}.${await told()}${unanswered}`);
+    }
+    await release();
     await abortableSleep(POLL_MS, deps.signal);
   }
 

@@ -5,7 +5,7 @@ import { CONTRACT_VERSION, type Job } from '../contract/index.js';
 import { readOnlyRules } from '../contract/safety.js';
 import { createAgentBrowserDriver } from '../medium/browser/agent-browser-driver.js';
 import { AB_BIN, closeBrowser, privateAgentBrowserEnv } from '../medium/browser/real-chrome.testkit.js';
-import { secretStoreOf } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { DEFAULT_RUNNER_SETTINGS } from '../contract/safety.js';
 import { openSessionBrowser, type SessionDriverFactory } from './browser.js';
 
@@ -45,7 +45,8 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
     priv.cleanup();
   }, 60_000);
 
-  it('only the sign-in\'s own request leaves, even when it is sent after the click', async () => {
+  it.each([['Hoʻike’s own runner', true], ['a customer’s runner', false]] as const)('only the sign-in\'s own request leaves, even when it is sent after the click: %s', async (_name, secretsFromHoike) => {
+    posts.length = 0;
     const createDriver: SessionDriverFactory = (session, o) => {
       const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript });
       made.push({ session, driver });
@@ -62,7 +63,7 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
       work: { journeyId: 'j', name: 'Look', role: 'member', window: {}, templates: { tag: 'hk000001' }, checks: [], steps: [] },
     } as unknown as Job;
     const browser = await openSessionBrowser(job, {
-      settings: DEFAULT_RUNNER_SETTINGS, env: priv.env, createDriver, secrets: secretStoreOf({ password: PASSWORD }), signInWritesOnce: true, secretsFromHoike: true,
+      settings: DEFAULT_RUNNER_SETTINGS, env: priv.env, createDriver, secrets: storeFor([origin], { password: PASSWORD }), secretsFromHoike,
     }, () => undefined);
     await browser.driver.open(`${origin}/`); // signed in, and reading only
     await new Promise((r) => setTimeout(r, 1_000));

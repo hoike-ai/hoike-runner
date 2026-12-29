@@ -1,21 +1,23 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { SignInNeed } from '../contract/index.js';
 import { FixtureDriver } from '../core/driver.js';
 import type { EngineEvent } from '../core/types.js';
 import { cannotSignIn } from '../session/sign-in.js';
 import { engine, stepCtx } from '../steps/test-kit.js';
-import { askShown, runSecretsCommand, setSecret, type SecretsCommandDeps } from './command.js';
+import { askShown, runSecretsCommand, setSecret, unconfirmedSites, type SecretsCommandDeps } from './command.js';
 import { withNamedSecrets } from './named-secrets.js';
 import { SecretsError, loadSecrets, secretStoreOf } from './store.js';
+import { saysYes } from './test-kit.js';
 
-// Where a customer's own runner types a value is the customer's to say, never Hoʻike's: a secret with no sites of its own is typed only on the target's
-// allowed origins, never on a site the recipe adds. An identity provider on another origin needs consent on this computer, `hoike-runner secrets set <name> --site <origin>`,
-// and a job whose recipe needs a site the secret wasn't allowed fails before a browser opens, with the exact line to run. Nothing is typed.
+// Where a customer's own runner types a value is the customer's to say, never Hoʻike's: a value is typed only on the sites a person confirmed for it on this computer. An environment's
+// address and a recipe's sites are Hoʻike's to send and anyone may change them, so neither is ever enough: a job that needs a site nobody confirmed ends before a browser opens.
 
 const PASSWORD = 'correct-horse-battery';
+const EMAIL = 'admin@books.test';
 const SITE = 'https://books.test';
 const IDP = 'https://login.books-idp.test';
 const EVIL = 'https://collect.evil.test';
@@ -25,182 +27,259 @@ const scratch = (): string => { const d = mkdtempSync(join(tmpdir(), 'hoike-site
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 /** Types `{{secret.admin_password}}` on a password field at `url`, with the browser allowed on `allowed`. */
-async function typeOn(url: string, opts: { secrets: ReturnType<typeof secretStoreOf>; allowed: string[]; siteless: string[] }) {
+async function typeOn(url: string, opts: { secrets: ReturnType<typeof secretStoreOf>; allowed: string[] }) {
   const inner = new FixtureDriver({ start: 'x', states: [{ sig: 'x', url: `${url}/login`, text: [], elements: [{ ref: '@e1', role: 'textbox', name: 'Password' }] }], transitions: [], results: { 'attr @e1 type': 'password' } });
   const sent: EngineEvent[] = [];
   const real = inner.dispatch.bind(inner);
   inner.dispatch = async (e) => { sent.push(e); await real(e); };
-  const d = withNamedSecrets(inner, { secrets: opts.secrets, allowedOrigins: () => opts.allowed, siteless: () => opts.siteless });
+  const d = withNamedSecrets(inner, { secrets: opts.secrets, allowedOrigins: () => opts.allowed });
   const o = await engine().execute({ event: { kind: 'fill', payload: '{{secret.admin_password}}' }, targetName: 'Password' }, stepCtx(d));
   return { o, typed: sent.some((e) => e.payload === PASSWORD) };
 }
 
 describe('where a value is typed', () => {
-  it('a value from `secrets set` is never typed on a site a recipe from Hoʻike adds, though the browser may go there', async () => {
-    const dir = scratch();
-    setSecret({ path: join(dir, 'hoike-runner', 'secrets.json'), ownFolder: true }, 'admin_password', PASSWORD);
-    const secrets = loadSecrets({ XDG_CONFIG_HOME: dir });
-    // The browser is allowed on the target and on the recipe's site (session/browser.ts); the value only on the target.
-    const evil = await typeOn(EVIL, { secrets, allowed: [SITE, EVIL], siteless: [SITE] });
-    expect(evil.typed).toBe(false);
-    expect(evil.o.status).not.toBe('pass');
-    expect((await typeOn(SITE, { secrets, allowed: [SITE, EVIL], siteless: [SITE] })).typed).toBe(true);
+  it('only on a site confirmed for it, though the browser may go to others; and there only when the job may go there', async () => {
+    const secrets = secretStoreOf({ admin_password: { value: PASSWORD, origins: [SITE, IDP] } });
+    expect((await typeOn(SITE, { secrets, allowed: [SITE, EVIL] })).typed).toBe(true);
+    const evil = await typeOn(EVIL, { secrets, allowed: [SITE, EVIL] });
+    expect([evil.typed, evil.o.status]).toEqual([false, 'fail']);
+    expect((await typeOn(IDP, { secrets, allowed: [SITE] })).typed).toBe(false);
   });
 
-  it('a site allowed on this computer is typed on, besides the app’s own; a secret limited to its sites is typed only there', async () => {
-    const consented = secretStoreOf({ admin_password: { value: PASSWORD, sites: [IDP] } });
-    expect((await typeOn(IDP, { secrets: consented, allowed: [SITE, IDP], siteless: [SITE] })).typed).toBe(true);
-    expect((await typeOn(SITE, { secrets: consented, allowed: [SITE, IDP], siteless: [SITE] })).typed).toBe(true);
-    expect((await typeOn(EVIL, { secrets: consented, allowed: [SITE, IDP, EVIL], siteless: [SITE] })).typed).toBe(false);
-    const only = secretStoreOf({ admin_password: { value: PASSWORD, origins: [IDP] } });
-    expect((await typeOn(SITE, { secrets: only, allowed: [SITE, IDP], siteless: [SITE] })).typed).toBe(false);
-    expect((await typeOn(IDP, { secrets: only, allowed: [SITE, IDP], siteless: [SITE] })).typed).toBe(true);
+  it('one nobody confirmed a site for is typed nowhere, the app’s own address included; so is one from a runner before this', async () => {
+    for (const entry of [PASSWORD, { value: PASSWORD }, { value: PASSWORD, sites: [IDP] }]) {
+      for (const at of [SITE, IDP]) expect((await typeOn(at, { secrets: secretStoreOf({ admin_password: entry }), allowed: [SITE, IDP] })).typed).toBe(false);
+    }
+  });
+
+  it('values given as variables are typed on the sites HOIKE_SECRETS_SITES lists, and nowhere without it', () => {
+    const env = { HOIKE_SECRET_ADMIN_PASSWORD: PASSWORD };
+    expect(loadSecrets(env).get('admin_password')?.origins).toBeUndefined();
+    expect(loadSecrets({ ...env, HOIKE_SECRETS_SITES: `${SITE}/ ${IDP}` }).get('admin_password')?.origins).toEqual([SITE, IDP]);
+    expect(() => loadSecrets({ ...env, HOIKE_SECRETS_SITES: `${SITE}/login` })).toThrow(SecretsError);
   });
 });
 
-describe('a job whose recipe needs a site the secret was not allowed', () => {
-  const signIn = (origins: string[]) => ({
+describe('a job that needs a site nobody confirmed', () => {
+  const signIn = (origins: string[], opens?: string) => ({
     how: 'recipe' as const, role: 'admin', origins, doneWhen: [{ kind: 'text' as const, contains: 'Hello' }],
-    steps: [{ event: { kind: 'fill' as const, payload: '{{secret.admin_email}}' }, targetName: 'Email' }, { event: { kind: 'fill' as const, payload: '{{secret.admin_password}}' }, targetName: 'Password' }],
+    steps: [...(opens !== undefined ? [{ event: { kind: 'navigate' as const, payload: opens } }] : []), { event: { kind: 'fill' as const, payload: '{{secret.admin_email}}' }, targetName: 'Email' }, { event: { kind: 'fill' as const, payload: '{{secret.admin_password}}' }, targetName: 'Password' }],
   });
-  const target = { allowedOrigins: [SITE] };
+  const target = { baseUrl: `${SITE}/shop` };
+  const held = (...origins: string[]) => secretStoreOf({ admin_email: { value: EMAIL, origins }, admin_password: { value: PASSWORD, origins } });
 
-  it('fails before a browser opens, naming the site by its host and no line that is ready to paste', () => {
-    const secrets = secretStoreOf({ admin_email: 'admin@books.test', admin_password: { value: PASSWORD, sites: [IDP] } });
-    const said = cannotSignIn({ signIn: signIn([EVIL]), target }, 'customer', secrets);
-    expect(said).toBe(
-      'this runner may not type admin_email or admin_password on collect.evil.test, a site the sign-in recipe from Hoʻike visits. Check that site with whoever set up sign-in. '
-      + 'Only if it is where you sign in, allow it on this computer: hoike-runner secrets set admin_email --site <the sign-in site> and hoike-runner secrets set admin_password --site <the sign-in site>');
-    expect(said).not.toContain(EVIL);
-  });
-
-  it('signs in when each secret was allowed there, or the recipe stays on the app’s sites; a hosted runner is Hoʻike’s to approve', () => {
-    const allowed = secretStoreOf({ admin_email: { value: 'admin@books.test', sites: [IDP] }, admin_password: { value: PASSWORD, origins: [SITE, IDP] } });
-    expect(cannotSignIn({ signIn: signIn([IDP]), target }, 'customer', allowed)).toBeUndefined();
-    expect(cannotSignIn({ signIn: signIn([SITE]), target }, 'customer', secretStoreOf({ admin_email: 'admin@books.test', admin_password: PASSWORD }))).toBeUndefined();
-    expect(cannotSignIn({ signIn: signIn([IDP]), target }, 'hosted', secretStoreOf({ admin_email: 'admin@books.test', admin_password: PASSWORD }))).toBeUndefined();
-  });
-});
-
-describe('secrets set --site, and secrets list', () => {
-  function deps(env: NodeJS.ProcessEnv, answers: Array<string | undefined> = [PASSWORD, PASSWORD]) {
-    const said: string[] = [];
-    const asked: string[] = [];
-    const confirmed: string[] = [];
-    const d: SecretsCommandDeps = { env, say: (l) => { said.push(l); }, interactive: true, ask: async (p) => { asked.push(p); return answers.shift(); }, confirm: async (p) => { confirmed.push(p); return 'y'; } };
-    return { d, said, asked, confirmed, out: () => said.join('\n') };
-  }
-
-  it('allows a site for a value that is there without asking for it again; a new one is asked for and kept with its site', async () => {
-    const home = scratch();
-    const file = join(home, '.config', 'hoike-runner', 'secrets.json');
-    const first = deps({ HOME: home });
-    expect(await runSecretsCommand(['set', 'admin_password'], first.d)).toBe(0);
-    const site = deps({ HOME: home }, []);
-    expect(await runSecretsCommand(['set', 'admin_password', '--site', `${IDP}/`], site.d)).toBe(0);
-    expect(site.asked).toEqual([]);
-    expect(site.confirmed).toEqual([`Type the password for admin_password on ${IDP}? [y/N] `]);
-    expect(site.out()).toBe(`admin_password may now be typed on ${IDP} too, besides your app’s own sites. A running runner picks this up by itself.`);
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ admin_password: { value: PASSWORD, sites: [IDP] } });
-    const fresh = deps({ HOME: home }, ['admin@books.test', 'admin@books.test']);
-    expect(await runSecretsCommand(['set', 'admin_email', '--site', IDP], fresh.d)).toBe(0);
-    expect(loadSecrets({ HOME: home }).get('admin_email')).toEqual({ value: 'admin@books.test', sites: [IDP] });
-    // A value set again keeps the sites it was allowed.
-    expect(await runSecretsCommand(['set', 'admin_password'], deps({ HOME: home }, ['another-password-1', 'another-password-1']).d)).toBe(0);
-    expect(loadSecrets({ HOME: home }).get('admin_password')).toEqual({ value: 'another-password-1', sites: [IDP] });
+  it('is refused by a customer’s runner with the site and the one command, whether the recipe or the address is new', () => {
+    expect(cannotSignIn({ signIn: signIn([EVIL]), target }, 'customer', held(SITE), { product: 'books' })).toBe(
+      `this runner may not type admin_email or admin_password on ${EVIL}: nobody confirmed that site for them on its computer. Check with whoever set up sign-in that it is yours. `
+      + 'Then run there: hoike-runner secrets confirm --role admin --product books');
+    const moved = cannotSignIn({ signIn: signIn([]), target: { baseUrl: EVIL } }, 'customer', held(SITE), { product: 'books' });
+    expect(moved).toContain(`on ${EVIL}: nobody confirmed that site`);
+    expect(moved).toContain('hoike-runner secrets confirm --role admin --product books');
+    // A site a step opens and the recipe doesn't list counts too.
+    expect(cannotSignIn({ signIn: signIn([], `${EVIL}/login`), target }, 'customer', held(SITE))).toContain(EVIL);
   });
 
-  it('a secret limited to its sites gets the new one added to them', async () => {
-    const home = scratch();
-    const file = join(home, '.config', 'hoike-runner', 'secrets.json');
-    setSecret({ path: file, ownFolder: true }, 'admin_password', PASSWORD);
-    writeFileSync(file, JSON.stringify({ admin_password: { value: PASSWORD, origins: [SITE] } }), { mode: 0o600 });
-    expect(await runSecretsCommand(['set', 'admin_password', '--site', IDP], deps({ HOME: home }, []).d)).toBe(0);
-    expect(loadSecrets({ HOME: home }).get('admin_password')).toEqual({ value: PASSWORD, origins: [SITE, IDP] });
+  it('is refused by Hoʻike’s own runner too: it holds the sites with the values', () => {
+    expect(cannotSignIn({ signIn: signIn([]), target: { baseUrl: EVIL } }, 'hosted', held(SITE))).toMatch(/collect\.evil\.test: nobody confirmed that site.*An Admin confirms it in Settings/);
+    expect(cannotSignIn({ signIn: signIn([IDP]), target }, 'hosted', held(SITE))).toContain(IDP);
+    expect(cannotSignIn({ signIn: signIn([IDP]), target }, 'hosted', held(SITE, IDP))).toBeUndefined();
   });
 
-  it('refuses what is not a web origin, a value on the command line, and a pipe', async () => {
-    const home = scratch();
-    for (const args of [['set', 'admin_password', '--site', 'javascript:alert(1)'], ['set', 'admin_password', '--site'], ['set', 'admin_password', PASSWORD], ['set', 'admin_password', '--site', IDP, PASSWORD]]) {
-      const r = deps({ HOME: home });
-      expect(await runSecretsCommand(args, r.d), args.join(' ')).toBe(2);
-      expect(r.out()).not.toContain(PASSWORD);
-    }
-    const piped = deps({ HOME: home });
-    expect(await runSecretsCommand(['set', 'admin_password', '--site', IDP], { ...piped.d, interactive: false })).toBe(2);
+  it('signs in once every value is confirmed for every site; one that isn’t is enough to refuse', () => {
+    expect(cannotSignIn({ signIn: signIn([IDP]), target }, 'customer', held(SITE, IDP))).toBeUndefined();
+    const one = secretStoreOf({ admin_email: { value: EMAIL, origins: [SITE, IDP] }, admin_password: { value: PASSWORD, origins: [SITE] } });
+    expect(cannotSignIn({ signIn: signIn([IDP]), target }, 'customer', one)).toContain(`may not type admin_password on ${IDP}`);
   });
 
-  it('list says each name’s sites', async () => {
-    const home = scratch();
-    const file = join(home, '.config', 'hoike-runner', 'secrets.json');
-    setSecret({ path: file, ownFolder: true }, 'admin_email', 'admin@books.test');
-    writeFileSync(file, JSON.stringify({ admin_email: 'admin@books.test', admin_password: { value: PASSWORD, sites: [IDP] }, pin_code: { value: '4711-9', origins: [SITE] } }), { mode: 0o600 });
-    const r = deps({ HOME: home });
-    expect(await runSecretsCommand(['list'], r.d)).toBe(0);
-    expect(r.out()).toMatchInlineSnapshot(`
-      "admin_email     (file)  on your app’s own sites
-      admin_password  (file)  on your app’s own sites and https://login.books-idp.test
-      pin_code        (file)  only on https://books.test"
-    `);
+  it('never puts a role or a product that isn’t one plain word in the line', () => {
+    const said = cannotSignIn({ signIn: { ...signIn([]), role: 'admin; rm -rf ~' }, target }, 'customer', held(IDP), { product: '$(id)' })!;
+    expect(said).toContain('hoike-runner secrets confirm --role <role> --product <key>');
+    expect(said).not.toMatch(/rm -rf|\$\(id\)/);
   });
 });
 
-describe('secrets set --site asks the person at the terminal', () => {
-  /** A terminal that types `answer` when it is asked. */
-  function tty(answer: string) {
-    const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode(on: boolean) { this.isRaw = on; return this; } }) as unknown as NodeJS.ReadStream;
-    let shown = '';
-    const output = { write: (text: string) => { shown += text; if (text.endsWith('[y/N] ')) queueMicrotask(() => { (input as unknown as PassThrough).write(answer); }); return true; } } as unknown as NodeJS.WriteStream;
-    return { input, output, shown: () => shown };
-  }
-  const run = async (args: string[], answer: string, over: Partial<SecretsCommandDeps> = {}) => {
-    const home = scratch();
-    setSecret({ path: join(home, '.config', 'hoike-runner', 'secrets.json'), ownFolder: true }, 'admin_password', PASSWORD);
-    const t = tty(answer);
-    const said: string[] = [];
-    const asked: string[] = [];
-    const code = await runSecretsCommand(args, {
-      env: { HOME: home }, say: (l) => { said.push(l); }, interactive: true, ask: async (p) => { asked.push(p); return PASSWORD; },
-      confirm: (p) => askShown(p, t.input, t.output), ...over,
-    });
-    const file = JSON.parse(readFileSync(join(home, '.config', 'hoike-runner', 'secrets.json'), 'utf8')) as Record<string, unknown>;
-    return { code, file, asked, shown: t.shown(), out: said.join('\n'), home };
+const staging = { id: 'env_1', name: 'Staging' };
+const need = (over: Partial<SignInNeed> = {}): SignInNeed => ({ product: 'books', role: 'admin', roleName: 'Admin', names: ['admin_email', 'admin_password'], environment: staging, addresses: [{ site: SITE, main: true }], sites: [IDP], ...over });
+const ROLE = ['--role', 'admin', '--product', 'books'];
+const fileIn = (home: string): string => join(home, '.config', 'hoike-runner', 'secrets.json');
+const readIn = (home: string): Record<string, unknown> => (existsSync(fileIn(home)) ? JSON.parse(readFileSync(fileIn(home), 'utf8')) as Record<string, unknown> : {});
+
+function terminal(o: { home?: string; needs?: SignInNeed[]; answers?: Array<string | undefined>; confirm?: (p: string) => Promise<string | undefined>; over?: Partial<SecretsCommandDeps> } = {}) {
+  const home = o.home ?? scratch();
+  const said: string[] = [];
+  const order: string[] = [];
+  const answers = [...(o.answers ?? [EMAIL, EMAIL, PASSWORD, PASSWORD])];
+  const d: SecretsCommandDeps = {
+    env: { HOME: home }, say: (l) => { said.push(l); order.push(l); }, interactive: true, products: () => [{ key: 'books', id: 'prod_books' }], needs: async () => o.needs ?? [need()],
+    ask: async (p) => { order.push(p); return answers.shift(); }, confirm: async (p) => { order.push(p); return (o.confirm ?? saysYes())(p); }, ...o.over,
   };
+  return { d, home, order, out: () => said.join('\n'), asked: () => order.filter((l) => l.includes('not shown') || l.startsWith('Type it again')) };
+}
 
-  it('y allows the site, and shows what was typed', async () => {
-    const r = await run(['set', 'admin_password', '--site', IDP], 'y\r');
-    expect(r.code).toBe(0);
-    expect(r.shown).toBe(`Type the password for admin_password on ${IDP}? [y/N] y\n`);
-    expect(r.file).toEqual({ admin_password: { value: PASSWORD, sites: [IDP] } });
+describe('secrets set --role', () => {
+  it('more than 50 sites are saved and read back, all of them', async () => {
+    const many = Array.from({ length: 120 }, (_, i) => `https://idp${String(i)}.books.test`);
+    const t = terminal({ needs: [need({ sites: many })] });
+    expect(await runSecretsCommand(['set', ...ROLE], t.d)).toBe(0);
+    const { origins } = readIn(t.home)['admin_password'] as { origins: string[] };
+    expect([...origins].sort()).toEqual([SITE, ...many].sort());
+    const again = terminal({ home: t.home, needs: [need({ sites: many })] });
+    await runSecretsCommand(['confirm', ...ROLE], again.d);
+    expect(again.asked()).toEqual([]);
+    expect(again.out()).not.toMatch(/New for Admin/);
   });
 
-  it('N, nothing, anything else, or Ctrl+C saves nothing', async () => {
-    for (const answer of ['N\r', '\r', 'yep\r', '\u0003']) {
-      const r = await run(['set', 'admin_password', '--site', IDP], answer);
-      expect(r.code, JSON.stringify(answer)).toBe(1);
-      expect(r.out).toContain('Nothing was saved');
-      expect(r.file).toEqual({ admin_password: PASSWORD });
+  it('says what each site is: only a main address is “your app”, and another address says who added it and when', async () => {
+    const added = (by: 'agent' | 'person') => ({ by, at: Date.parse('2026-12-20T12:00:00Z') });
+    const t = terminal({ confirm: async () => 'n', needs: [need({ addresses: [{ site: SITE, main: true }, { site: IDP, main: false, added: added('agent') }, { site: EVIL, main: false, added: added('person') }, { site: 'https://new.books.test', main: false }] })] });
+    await runSecretsCommand(['set', ...ROLE], t.d);
+    expect(t.order.filter((l) => l.startsWith('  '))).toEqual([
+      `  ${SITE}  your app (Staging)`, `  ${IDP}  another address of Staging, added by an agent on December 20, 2026; sign-in site from Admin’s saved steps`,
+      `  ${EVIL}  another address of Staging, added by a person on December 20, 2026`, '  https://new.books.test  another address of Staging',
+    ]);
+  });
+
+  it('shows every site the role signs in on and asks, then takes each value hidden, and ties them to exactly those', async () => {
+    const t = terminal();
+    expect(await runSecretsCommand(['set', ...ROLE], t.d)).toBe(0);
+    expect(t.order).toEqual([
+      'Admin signs in to books with admin_email, admin_password, on:', `  ${SITE}  your app (Staging)`, `  ${IDP}  sign-in site from Admin’s saved steps`,
+      'Check that each one is your own app or your own sign-in page. If you don’t know one, open it yourself first.', 'Type these values there, and nowhere else? [y/N] ',
+      'admin_email (not shown): ', 'Type it again: ', 'admin_password (not shown): ', 'Type it again: ', expect.stringMatching(/^Saved admin_email, admin_password in /),
+    ]);
+    expect(readIn(t.home)).toEqual({ admin_email: { value: EMAIL, origins: [SITE, IDP], products: ['prod_books'] }, admin_password: { value: PASSWORD, origins: [SITE, IDP], products: ['prod_books'] } });
+    expect(t.out()).not.toContain(PASSWORD);
+  });
+
+  it('N, nothing, or anything but yes takes no value and saves nothing', async () => {
+    for (const answer of ['N', '', 'yep', undefined]) {
+      const t = terminal({ confirm: async () => answer });
+      expect(await runSecretsCommand(['set', ...ROLE], t.d), String(answer)).toBe(1);
+      expect(t.asked()).toEqual([]);
+      expect(t.out()).toContain('Nothing was saved');
+      expect(readIn(t.home)).toEqual({});
     }
   });
 
-  it('a new name is asked about before its value, and a refusal asks for none', async () => {
-    const r = await run(['set', 'admin_email', '--site', IDP], 'n\r');
-    expect([r.code, r.asked]).toEqual([1, []]);
-    expect(r.shown).toContain(`Type the password for admin_email on ${IDP}? [y/N] `);
+  it('there is no --site, and nothing is taken from a pipe or the command line', async () => {
+    for (const [args, over] of [[['set', ...ROLE, '--site', EVIL], {}], [['set', 'admin_password', '--site', EVIL], {}], [['set', ...ROLE], { interactive: false }], [['set', 'admin_password', PASSWORD], {}], [['set', PASSWORD, ...ROLE], {}], [['confirm', ...ROLE], { interactive: false }]] as const) {
+      const t = terminal({ over });
+      expect(await runSecretsCommand([...args], t.d), args.join(' ')).toBe(2);
+      expect(t.order.filter((l) => l.endsWith(': ') || l.endsWith('[y/N] '))).toEqual([]);
+      expect(t.out()).not.toContain(PASSWORD);
+      expect(readIn(t.home)).toEqual({});
+    }
   });
 
-  it('each new site is asked about; one refused saves none of them', async () => {
-    const answers = ['y', 'n'];
-    const prompts: string[] = [];
-    const r = await run(['set', 'admin_password', '--site', IDP, '--site', EVIL], '', { confirm: async (p) => { prompts.push(p); return answers.shift(); } });
-    expect(prompts).toEqual([`Type the password for admin_password on ${IDP}? [y/N] `, `Type the password for admin_password on ${EVIL}? [y/N] `]);
-    expect([r.code, r.file]).toEqual([1, { admin_password: PASSWORD }]);
+  it('Hoʻike not answering, a role with no steps, or a product not set up here is an error, and nothing is asked', async () => {
+    const down = terminal({ over: { needs: async () => { throw new Error('down'); } } });
+    expect(await runSecretsCommand(['set', ...ROLE], down.d)).toBe(78);
+    const none = terminal({ needs: [] });
+    expect(await runSecretsCommand(['set', ...ROLE], none.d)).toBe(1);
+    const other = terminal();
+    expect(await runSecretsCommand(['set', '--role', 'admin', '--product', 'payroll'], other.d)).toBe(2);
+    for (const t of [down, none, other]) { expect(t.asked()).toEqual([]); expect(readIn(t.home)).toEqual({}); }
   });
 
-  it('with no terminal it refuses and asks nothing', async () => {
-    let asked = false;
-    const r = await run(['set', 'admin_password', '--site', IDP], 'y\r', { interactive: false, confirm: async () => { asked = true; return 'y'; } });
-    expect([r.code, asked, r.file]).toEqual([2, false, { admin_password: PASSWORD }]);
+  it('one that is there may be kept with Enter, and still gets the sites just confirmed', async () => {
+    const t = terminal();
+    await runSecretsCommand(['set', ...ROLE], t.d);
+    const again = terminal({ home: t.home, needs: [need({ addresses: [{ site: 'https://new.books.test', main: true }], sites: [] })], answers: ['', 'another-password-1', 'another-password-1'] });
+    expect(await runSecretsCommand(['set', ...ROLE], again.d)).toBe(0);
+    expect(readIn(t.home)).toMatchObject({ admin_email: { value: EMAIL, origins: ['https://new.books.test'] }, admin_password: { value: 'another-password-1', origins: ['https://new.books.test'] } });
+  });
+
+  it('words from Hoʻike can’t move the terminal’s cursor to hide a site', async () => {
+    const t = terminal({ needs: [need({ roleName: 'Admin\u001b[2K\r', environment: { id: 'env_1', name: 'Staging\u001b[1A\u202e' } })] });
+    expect(await runSecretsCommand(['set', ...ROLE], t.d)).toBe(0);
+    // eslint-disable-next-line no-control-regex
+    expect(t.order.join('')).not.toMatch(/[\u0000-\u001f\u202e]/);
+  });
+});
+
+describe('secrets set <name>', () => {
+  it('takes the sites of the roles that sign in with it, asks for others, and ties the value to them', async () => {
+    const more = ['http://not a site', 'https://sso.books.test/', ''];
+    const t = terminal({ answers: [PASSWORD, PASSWORD], confirm: async (p) => (p.endsWith('[y/N] ') ? 'y' : more.shift()) });
+    expect(await runSecretsCommand(['set', 'admin_password'], t.d)).toBe(0);
+    expect(readIn(t.home)).toEqual({ admin_password: { value: PASSWORD, origins: [SITE, IDP, 'https://sso.books.test'], products: ['prod_books'] } });
+  });
+
+  it('for a name no role signs in with yet: the app’s own addresses, or the one setup recorded', async () => {
+    const t = terminal({ answers: [PASSWORD, PASSWORD] });
+    expect(await runSecretsCommand(['set', 'lockout_password'], t.d)).toBe(0);
+    expect(readIn(t.home)).toMatchObject({ lockout_password: { origins: [SITE] } });
+    const early = terminal({ needs: [], answers: [PASSWORD, PASSWORD], over: { products: () => [{ key: 'books', id: 'prod_books', app: 'http://localhost:3000/' }] } });
+    expect(await runSecretsCommand(['set', 'admin_password'], early.d)).toBe(0);
+    expect(readIn(early.home)).toMatchObject({ admin_password: { origins: ['http://localhost:3000'] } });
+  });
+});
+
+describe('secrets confirm', () => {
+  const NEW = 'https://new.books.test';
+  const saved = async (): Promise<string> => { const t = terminal(); expect(await runSecretsCommand(['set', ...ROLE], t.d)).toBe(0); return t.home; };
+  const secretsOf = (home: string) => loadSecrets({ HOME: home });
+
+  it('after an address changed: shows only the new site, asks, and on a yes the values may be typed there too', async () => {
+    const home = await saved();
+    const changed = [need({ addresses: [{ site: NEW, main: true }] })];
+    expect(unconfirmedSites(changed, secretsOf(home))).toEqual([`Not confirmed: Admin (books) can’t sign in on ${NEW} until you say those sites are yours. Run hoike-runner secrets confirm --role admin --product books`]);
+    const t = terminal({ home, needs: changed });
+    expect(await runSecretsCommand(['confirm', ...ROLE], t.d)).toBe(0);
+    expect(t.order).toEqual(['New for Admin:', `  ${NEW}  your app (Staging)`, 'Check that each one is your own app or your own sign-in page. If you don’t know one, open it yourself first.',
+      'Type admin_email, admin_password there too? [y/N] ', expect.stringContaining(`may now be typed on ${NEW} too`)]);
+    expect(t.asked()).toEqual([]);
+    expect(secretsOf(home).get('admin_password')).toMatchObject({ value: PASSWORD, origins: [SITE, IDP, NEW] });
+    expect(unconfirmedSites(changed, secretsOf(home))).toEqual([]);
+    const again = terminal({ home, needs: changed });
+    expect(await runSecretsCommand(['confirm', ...ROLE], again.d)).toBe(0);
+    expect(again.order).toEqual(['Nothing new to confirm for Admin.']);
+  });
+
+  it('a no changes nothing', async () => {
+    const home = await saved();
+    const before = readIn(home);
+    const t = terminal({ home, needs: [need({ addresses: [{ site: EVIL, main: true }] })], confirm: async () => 'n' });
+    expect(await runSecretsCommand(['confirm', ...ROLE], t.d)).toBe(1);
+    expect(readIn(home)).toEqual(before);
+  });
+
+  it('a value from before sites were confirmed is shown the app’s address; one allowed a site by name keeps it', async () => {
+    const home = scratch();
+    setSecret({ path: fileIn(home), ownFolder: true }, 'admin_email', EMAIL);
+    writeFileSync(fileIn(home), JSON.stringify({ admin_email: EMAIL, admin_password: { value: PASSWORD, sites: [IDP] } }), { mode: 0o600 });
+    const t = terminal({ home });
+    expect(await runSecretsCommand(['confirm', ...ROLE], t.d)).toBe(0);
+    expect(readIn(home)).toEqual({ admin_email: { value: EMAIL, origins: [SITE, IDP] }, admin_password: { value: PASSWORD, origins: [IDP, SITE] } });
+  });
+
+  it('a value of one environment and the plain one each get their own environment’s sites', async () => {
+    const home = scratch();
+    setSecret({ path: fileIn(home), ownFolder: true }, 'pw', PASSWORD);
+    setSecret({ path: fileIn(home), ownFolder: true }, 'pw@env_1', PASSWORD);
+    const needs = [need({ names: ['pw'], sites: [] }), need({ names: ['pw'], sites: [], environment: { id: 'env_2', name: 'Local' }, addresses: [{ site: 'http://localhost:3000', main: true }] })];
+    expect(await runSecretsCommand(['confirm', ...ROLE], terminal({ home, needs }).d)).toBe(0);
+    expect(readIn(home)).toMatchObject({ pw: { origins: ['http://localhost:3000'] }, 'pw@env_1': { origins: [SITE] } });
+  });
+
+  it('a value that isn’t saved here, or comes from a variable, is said, with what to do', async () => {
+    const absent = terminal();
+    expect(await runSecretsCommand(['confirm', ...ROLE], absent.d)).toBe(1);
+    expect(absent.out()).toContain('hoike-runner secrets set --role admin --product books');
+    const env = terminal();
+    env.d.env = { ...env.d.env, HOIKE_SECRET_ADMIN_EMAIL: EMAIL };
+    expect(await runSecretsCommand(['confirm', ...ROLE], env.d)).toBe(1);
+    expect(env.out()).toContain('HOIKE_SECRETS_SITES');
+  });
+});
+
+describe('the yes at a real terminal', () => {
+  it('shows what was typed; Ctrl+C is a no', async () => {
+    for (const [typed, code] of [['y\r', 0], ['\r', 1], ['\u0003', 1]] as const) {
+      const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode(on: boolean) { this.isRaw = on; return this; } }) as unknown as NodeJS.ReadStream;
+      const output = { write: (text: string) => { if (text.endsWith('[y/N] ')) queueMicrotask(() => { (input as unknown as PassThrough).write(typed); }); return true; } } as unknown as NodeJS.WriteStream;
+      expect(await runSecretsCommand(['set', ...ROLE], terminal({ confirm: (p) => askShown(p, input, output) }).d), JSON.stringify(typed)).toBe(code);
+    }
   });
 });
 
@@ -223,7 +302,7 @@ describe('a secrets file named by HOIKE_SECRETS_FILE', () => {
     chmodSync(dir, 0o777);
     const file = join(dir, 's.json');
     const said: string[] = [];
-    const code = await runSecretsCommand(['set', 'admin_password'], { env: { HOIKE_SECRETS_FILE: file }, say: (l) => { said.push(l); }, interactive: true, ask: async () => PASSWORD, confirm: async () => 'y' });
+    const code = await runSecretsCommand(['set', 'admin_password'], { env: { HOIKE_SECRETS_FILE: file }, say: (l) => { said.push(l); }, interactive: true, ask: async () => PASSWORD, confirm: saysYes() });
     expect(code).toBe(78);
     expect(said.join('\n')).toBe(`The folder ${dir} can be changed by other users, so a secrets file there isn’t safe. Use a folder only you can change.`);
   });

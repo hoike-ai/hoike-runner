@@ -14,7 +14,7 @@ function requireRef(event: EngineEvent): string {
 }
 
 /** Actions agent-browser's `find <locator> <value> <action>` can perform. */
-const FIND_ACTIONS: Readonly<Record<string, string>> = { click: 'click', hover: 'hover', fill: 'fill', type: 'type', check: 'check', uncheck: 'uncheck' };
+const FIND_ACTIONS: Readonly<Record<string, string>> = { click: 'click', hover: 'hover', focus: 'focus', fill: 'fill', type: 'type', check: 'check', uncheck: 'uncheck' };
 
 /**
  * `verb target ...rest` for a ref or CSS selector, or `find <locator> <value> <action> [text]` for a semantic locator
@@ -28,6 +28,9 @@ function targeted(event: EngineEvent, verb: string, text?: string): string[] {
   if (action === undefined) throw new UnsupportedEventError(event.kind, `cannot be aimed by ${target.kind}; use a ref or a CSS selector`);
   return findArgs(target, action, text);
 }
+
+/** Puts the focus on an event's target: how a field is emptied by hand (`AgentBrowserDriver.clearByKey`). No step does it by itself. */
+export const focusArgv = (event: EngineEvent): string[] => targeted(event, 'focus');
 
 /** `select` takes a ref or a CSS selector only (agent-browser has no `find … select`). */
 function selectTarget(event: EngineEvent): string {

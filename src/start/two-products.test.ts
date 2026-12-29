@@ -61,7 +61,7 @@ describe('one runner, two products', () => {
     writeKeyFile(products[1]!.keyFile, keys.blog);
     // Each secret is bound to its own product, as `hoike-runner secrets set` records it.
     const secretsFile = join(home, 'secrets.json');
-    writeFileSync(secretsFile, JSON.stringify({ shop_password: { value: SHOP_PASSWORD, products: ['prd_shop'] }, blog_password: { value: BLOG_PASSWORD, products: ['prd_blog'] } }), { mode: 0o600 });
+    writeFileSync(secretsFile, JSON.stringify({ shop_password: { value: SHOP_PASSWORD, origins: [SITE], products: ['prd_shop'] }, blog_password: { value: BLOG_PASSWORD, origins: [SITE], products: ['prd_blog'] } }), { mode: 0o600 });
 
     const typed: EngineEvent[] = [];
     const events: Record<string, JobEvent[]> = { shop: [], blog: [] };

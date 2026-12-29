@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { originOf, type SchemaOf } from '../contract/parts.js';
-import { directUseVerdict, liveOnSameHost, readOnlyRules, secretsFoundIn, writeModeVerdict, type RunnerSettings, type SiteMarking } from '../contract/safety.js';
+import { directUseVerdict, isSafeMethod, liveOnSameHost, readOnlyRules, secretsFoundIn, writeModeVerdict, type RunnerSettings, type SiteMarking } from '../contract/safety.js';
 import type { SessionAnswer, SessionCommandKind, SessionDone, SessionScreen } from '../contract/session.js';
 import { MAX_JOB_SECRETS } from '../contract/job.js';
 import { recipeStepSchema, secretsNamed, signInSchema, type SignIn } from '../contract/sign-in.js';
@@ -61,7 +61,9 @@ const TARGET = z.object({
 
 const WRITES = z.enum(['none', 'open']).optional().describe('"open" lets the page save and delete data in the app for real. Nothing is cleaned up. First tell the person exactly what will change and let them agree. It works only on a site marked a test site, and only if the person allowed it in this runner\'s settings. Default none: every write is refused.');
 
-const ok = (text: string, picture?: { data: string; mimeType: string }): ToolResult => ({ content: [{ type: 'text', text }, ...(picture !== undefined ? [{ type: 'image' as const, ...picture }] : [])] });
+/** A picture always comes after a line that says what it is. */
+const ok = (text: string, picture?: { label: string; data: string; mimeType: string }): ToolResult =>
+  ({ content: [{ type: 'text', text }, ...(picture !== undefined ? [{ type: 'text' as const, text: picture.label }, { type: 'image' as const, data: picture.data, mimeType: picture.mimeType }] : [])] });
 const no = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true });
 interface ToolResult { [k: string]: unknown; content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>; isError?: boolean }
 
@@ -151,7 +153,7 @@ export class LocalTools {
       return v.marking;
     }
     // A site not yet marked. The person answers through the client's own question when the client can ask; Claude's argument is taken only when it cannot.
-    const question = v.verdict === 'ask' ? v.question : `Is ${origin} a test site or a live site? On a live site the runner only looks, and never changes anything.`;
+    const question = v.verdict === 'ask' ? v.question : `Is ${origin} a test site or a live site? On a live site the runner blocks changes sent by unsafe methods (POST, PUT, PATCH, DELETE).`;
     const canAsk = this.canAsk();
     const sibling = liveOnSameHost(url, this.loaded.settings);
     if (answer !== undefined && !canAsk && sibling !== undefined) {
@@ -202,7 +204,8 @@ export class LocalTools {
         product: { id: 'local' }, environment: { id: 'local', name: marking === 'live' ? 'Live site' : 'Test site' },
         baseUrl, baseUrls: { web: baseUrl }, allowedOrigins: [origin], refusedHosts: this.loaded.settings.refusedHosts,
       },
-      signIn: (recipe ?? { how: 'visitor', role: 'anonymous' }) satisfies SignIn,
+      // The calls a recipe's file asks for let nothing through here: nobody said yes to them. On a test site with writes on, none is needed.
+      signIn: (recipe !== undefined ? { ...recipe, calls: undefined } : { how: 'visitor', role: 'anonymous' }) satisfies SignIn,
       // Used directly, the person's own secrets are all for this session (their names are listed to Claude when it opens), the sign-in's first.
       secrets: [...new Set([...(recipe !== undefined ? secretsNamed(recipe) : []), ...secretsAt(this.secrets).names()])].slice(0, MAX_JOB_SECRETS),
       safety: { writes: 'none', rules: readOnlyRules([origin]) },
@@ -243,7 +246,7 @@ export class LocalTools {
     const a = await this.send(l, 'observe', { detail: 'summary', extras: ['network'] });
     const seen = a.ok && a.kind === 'observe' ? a.screen?.network ?? [] : [];
     const left = listed.filter((w) => w.blocked !== true).map((w) => `${w.method} ${w.path}`);
-    return seen.filter((r) => !/^(GET|HEAD|OPTIONS)$/i.test(r.method) && originOf(r.url) === originOf(l.baseUrl)).flatMap((r) => {
+    return seen.filter((r) => !isSafeMethod(r.method) && originOf(r.url) === originOf(l.baseUrl)).flatMap((r) => {
       const w = { method: r.method.toUpperCase(), path: scrubUrl(pathOfUrl(r.url)), ...(r.status !== undefined ? { status: r.status } : {}) };
       const at = left.indexOf(`${w.method} ${w.path}`);
       if (at >= 0) { left.splice(at, 1); return []; }
@@ -292,7 +295,7 @@ export class LocalTools {
         for (const w of await this.moreWrites(l, [])) also.push(`Sent before your first step: a ${w.method} to ${clip(w.path, 120)}.`);
       }
       const names = secretsAt(this.secrets).names();
-      if (names.length > 0) also.push(`Secrets you can type by name: ${names.map((n) => `{{secret.${n}}}`).join(', ')}.`);
+      if (names.length > 0 && recipe === undefined) also.push(`Secrets you can type by name: ${names.map((n) => `{{secret.${n}}}`).join(', ')}.`);
       const site = marking === 'live' ? ' This is a live site: look only.' : '';
       this.store.setBaseUrl(a.url);
       return this.shown(done, l, `Opened ${a.url}.${site}${also.length > 0 ? `\n${also.join('\n')}` : ''}`);
@@ -506,7 +509,7 @@ export class LocalTools {
     if (d.story !== undefined) parts.push(d.story.done ? 'Done conditions: all hold.' : `Done conditions not met: ${d.story.unmet.join('; ')}`);
     if (d.pictureError !== undefined) parts.push(`No picture: ${d.pictureError}`);
     if (d.refused?.length) parts.push(refusedText(d.refused));
-    return ok(parts.join('\n\n'), d.picture !== undefined ? { data: d.picture.data, mimeType: d.picture.contentType } : undefined);
+    return ok(parts.join('\n\n'), d.picture !== undefined ? { label: 'The page now', data: d.picture.data, mimeType: d.picture.contentType } : undefined);
   }
 }
 

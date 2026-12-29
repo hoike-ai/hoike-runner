@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { SECRET_REF, conditionSchema, refuseLayoutKinds, selectorSchema, stepIdSchema, stepWaitSchema, stepWhenSchema, targetLocatorSchema } from '../control/step-schema.js';
 import type { Condition, Selector, StepWait, StepWhen, TargetLocator } from '../control/types.js';
-import { originSchema, type SchemaOf } from './parts.js';
+import { originOf, originSchema, type SchemaOf } from './parts.js';
+import { MAX_CALLS, callLineSchema } from './calls.js';
 
 // How a job signs in: steps that NAME secrets. The runner looks each value up at the keystroke. There is no way to write a value
 // here: whatever a step types is a secret's name and nothing else, the user name too, and the steps that could hide one (`script`, `raw`, typing key by key) are not allowed.
@@ -41,6 +42,9 @@ export type RecipeStep = z.infer<typeof recipeStepSchema>;
 
 const roleSchema = z.string().min(1).max(100);
 
+/** One sign-in call, kept as `POST /api/auth/signin/:provider`. */
+export const signInCallSchema = callLineSchema('sign_in');
+
 export const signInSchema = z.discriminatedUnion('how', [
   /** Nobody signs in: the browser just opens the address. */
   z.object({ how: z.literal('visitor'), role: z.literal('anonymous') }).strict(),
@@ -52,6 +56,11 @@ export const signInSchema = z.discriminatedUnion('how', [
     doneWhen: z.array(conditionSchema.superRefine(refuseLayoutKinds) as unknown as SchemaOf<Condition>).min(1).max(10),
     /** Origins the sign-in may visit besides the target's: the identity provider's. The browser is back on the target's origins before the work starts. */
     origins: z.array(originSchema).max(20),
+    /**
+     * What the app sends to itself to sign in, by method and path. In a job: the ones a person confirmed, which pass during the sign-in and aren't counted. In a recipe an agent
+     * saves: the ones it asks for, which let nothing through until an Admin adds them to the role's.
+     */
+    calls: z.array(signInCallSchema).max(MAX_CALLS.sign_in).optional(),
   }).strict(),
 ]);
 export type SignIn = z.infer<typeof signInSchema>;
@@ -61,3 +70,16 @@ export function secretsNamed(signIn: SignIn): string[] {
   if (signIn.how === 'visitor') return [];
   return [...new Set(signIn.steps.flatMap((s) => ('payload' in s.event ? SECRET_REF.exec(s.event.payload)?.[1] ?? [] : [])))];
 }
+
+/** The sites a recipe says it goes to besides the app's own: those it lists, and those its steps open. `bases`: the addresses a path in a step is on. */
+export function recipeSites(recipe: { origins: readonly string[]; steps: ReadonlyArray<{ event: { kind: string; payload?: string } }> }, bases: readonly string[]): string[] {
+  const own = new Set(bases.map(originOf));
+  const opened = recipe.steps.flatMap(({ event }) => (event.kind !== 'navigate' || event.payload === undefined ? [] : bases.flatMap((base) => {
+    try { return [new URL(event.payload!, base).origin]; } catch { return []; }
+  })));
+  return [...new Set([...recipe.origins, ...opened])].filter((o) => /^https?:/.test(o) && !own.has(o));
+}
+
+/** Every site a sign-in that starts at `baseUrl` types on, or may: the app's own address there, and the recipe's sites. A value must be confirmed for each of them. */
+export const sitesTypedOn = (signIn: SignIn, baseUrl: string): string[] =>
+  signIn.how === 'visitor' ? [] : [...new Set([originOf(baseUrl) ?? baseUrl, ...recipeSites(signIn, [baseUrl])])];

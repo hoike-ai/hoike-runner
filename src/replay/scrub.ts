@@ -13,7 +13,7 @@ import type { ReplayConsole, ReplayRequest } from './types.js';
  */
 
 const REDACTED = '[redacted]';
-const ELLIPSIS = '…';
+export const ELLIPSIS = '…';
 
 const SECRET_NAME = /(token|key|secret|sig|signature|auth|code|session|sid|pass(word)?|jwt|credential|otp|nonce|state|ticket|__clerk)/i;
 const JWT = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/;
@@ -481,6 +481,8 @@ export interface StepObservation {
   startedMs?: number;
   /** Calls the in-page request guard refused before they left the browser. They are not in `network`, which only lists what was sent. */
   blockedWrites?: BlockedWrite[];
+  /** GraphQL calls with queries only, which the guard let through (`known-reads.ts`). They are in `network` too. Never stored. */
+  knownReads?: Array<{ method: string; path: string }>;
   /**
    * The native dialogs the page raised during the step and how the dialog shim answered them, in order. Present, possibly empty, whenever
    * the browser has the shim (so "none was raised" is known); absent when it has none.

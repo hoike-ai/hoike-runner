@@ -360,13 +360,13 @@ else console.log(JSON.stringify({ success: true, data: verb === 'get' ? { url: '
     const f = fake();
     const session = `b1-${String(process.pid)}`;
     const env = { ...process.env, AGENT_BROWSER_SOCKET_DIR: f.dir, HOME: f.dir }; // an empty socket directory: there is no daemon to find
-    const driver = createAgentBrowserDriver(session, { binary: f.bin, env, watchdog: { stallMs: 150, graceMs: 150 }, load: () => ({ load: 1, processors: 10 }) });
+    const driver = createAgentBrowserDriver(session, { binary: f.bin, env, watchdog: { stallMs: 150, graceMs: 3000 }, load: () => ({ load: 1, processors: 10 }) });
     // The adapter's own command lines, as fixtures.ts, member-joiner.ts, member-cleanup.ts and interactive-auth.ts build them: a session name, nothing else.
     const adapter = new AgentBrowserCli({ session, binary: f.bin, env });
     try {
       expect(await adapter.run(['get', 'url'])).toEqual({ url: 'https://x.test/' }); // before: they work as they always did
       expect(sessionControlFor(session)?.closed).toBeUndefined();
-      // A step's command is held by a dialog the shim could not see; the watchdog closes the browser.
+      // A step's command is held by a dialog the shim could not see; the watchdog closes the browser. The grace is long enough for the fake's `dialog dismiss` to start and answer on a busy computer (it answers at once).
       await expect(driver.snapshot()).rejects.toBeInstanceOf(NativeDialogUnhandledError);
       expect(driver.closedReason?.()).toMatchObject({ reason: 'native_dialog_unhandled' });
       // Then the session is closed, as close_session does, and its scope is torn down through the adapter's lines.

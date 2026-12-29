@@ -16,7 +16,7 @@ import { describeConditionClause, skipReason } from './describe-condition.js';
 import { summarizeChanges } from './changes.js';
 import { GuardLedger, isStrict, resolveGuard, type Violation } from './guards.js';
 import { readGeometry } from './layout.js';
-import { plainError } from './plain-error.js';
+import { plainError, scriptError } from './plain-error.js';
 import { minimalLocator, refind, refindDateField } from './locate.js';
 import { sameSegments, segmentsText } from './date-value.js';
 import { checkRaw, isStringArray } from './raw.js';
@@ -595,9 +595,10 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
       dispatched = true;
     } catch (err) {
       ctx.heard?.(err);
+      const ownScript = acting.event.kind === 'script' || (acting.event.kind === 'raw' && rawArgv?.[0] === 'eval');
       diffs.push({
         kind: 'ui-mismatch', expected: action, actual: 'step could not be performed',
-        message: `step could not be performed: ${errorWords(err)}`,
+        message: `step could not be performed: ${(ownScript ? scriptError(err) : undefined) ?? errorWords(err)}`,
       });
     }
   }

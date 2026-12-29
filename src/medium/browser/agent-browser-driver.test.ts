@@ -1,3 +1,4 @@
+import { scriptError } from '../../steps/plain-error.js';
 import { describe, it, expect } from 'vitest';
 import { AgentBrowserDriver, routePattern } from './agent-browser-driver.js';
 import type { DateField } from '../../core/driver.js';
@@ -222,6 +223,18 @@ describe('AgentBrowserDriver.blockRoutes', () => {
 });
 
 describe('AgentBrowserDriver escape hatches and diagnostics', () => {
+  it('a script that throws keeps its author’s words, whatever is hidden in them, and its stack stays on lines of its own', async () => {
+    const reason = async (thrown: string): Promise<string | undefined> => {
+      const cli: CliRunner = { run: async () => { throw new Error(`agent-browser exited with exit code 1: ${JSON.stringify({ success: false, data: null, error: `Evaluation error: Error: ${thrown}\n    at <anonymous>:1:7` })}`); } };
+      return new AgentBrowserDriver({ cli }).evalScript('x()').then(() => undefined, scriptError);
+    };
+    expect(await reason('line is dark, see https://books.test/a?ticket=1')).toBe('the script stopped with Error: line is dark, see https://books.test/a');
+    const sample = ['tk', 'live', '99817261'].join('_'); // built at run time so the secret scan never sees a key-shaped literal
+    const hidden = await reason(`the token: "${sample}" is shown`);
+    expect(hidden).toMatch(/^the script stopped with Error: the token: .* is shown$/);
+    expect(hidden).not.toContain('99817261');
+  });
+
   it('evalScript returns the scrubbed JSON result and scrubs a page exception', async () => {
     const cli = new FakeCli({ eval: { origin: 'x', result: { title: 'Plan', cookie: 'sid=abc', rows: [1, 2] } } });
     const out = await new AgentBrowserDriver({ cli }).evalScript('({title: document.title})');
@@ -407,5 +420,29 @@ describe('AgentBrowserDriver tabs', () => {
     expect(calls.at(-1)).toEqual(['tab', 'close', 't2']);
     await expect(d.closeTab('docs; rm')).rejects.toThrow(/not a tab id/);
     await expect(d.closeTab('--all')).rejects.toThrow(/not a tab id/);
+  });
+});
+
+// `phone-sign-in.integration.test.ts` shows the same in a real browser.
+describe('AgentBrowserDriver.dispatch of a click', () => {
+  const clicked = async (shown: unknown, target = '@e1', y = 900): Promise<string[][]> => {
+    const cli = new FakeCli({ get: { x: 1, y, width: 30, height: 10 }, click: null, find: null, fill: null });
+    await new AgentBrowserDriver({ cli, guardCli: new FakeCli({ eval: { result: [393, 852, shown] } }) }).dispatch({ kind: 'click', target: { ref: target } });
+    return cli.calls;
+  };
+  it('brings an element that is out of sight into view first', async () => {
+    expect(await clicked([false])).toEqual([['get', 'box', '@e1'], ['scrollintoview', '@e1'], ['get', 'box', '@e1'], ['get', 'box', '@e1'], ['click', '@e1']]);
+    // Its top edge shows, and the middle, where the click lands, does not.
+    expect(await clicked([true], '@e1', 850)).toContainEqual(['scrollintoview', '@e1']);
+    expect(await clicked([false], 'sel:testid:go')).toEqual([['get', 'box', '[data-testid="go"]'], ['scrollintoview', '[data-testid="go"]'], ['get', 'box', '[data-testid="go"]'], ['get', 'box', '[data-testid="go"]'], ['find', 'testid', 'go', 'click']]);
+  });
+  it('leaves one that shows where it is', async () => {
+    expect(await clicked([true], '@e1', 300)).toEqual([['get', 'box', '@e1'], ['click', '@e1']]);
+  });
+  it('leaves an element that is gone to the click, which says so', async () => {
+    const cli = new FakeCli({ click: null });
+    cli.failing.add('get');
+    await new AgentBrowserDriver({ cli, guardCli: new FakeCli({}) }).dispatch({ kind: 'click', target: { ref: '@e1' } });
+    expect(cli.calls).toEqual([['get', 'box', '@e1'], ['click', '@e1']]);
   });
 });

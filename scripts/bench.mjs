@@ -121,7 +121,7 @@ const site = await listen(app);
 const hoikeUrl = await listen(hoike);
 
 // ---- the jobs ------------------------------------------------------------------------------------------------------------------------------------
-const rules = { origins: [site], everyPath: true, ignoredPaths: [], readPaths: [], allowed: [], whyNot: 'only looks', denied: { procedures: [], paths: [] }, blockedRoutes: [], identityOrigins: [], refusedAddresses: [] };
+const rules = { origins: [site], everyPath: true, ignoredPaths: [], readCalls: [], allowed: [], whyNot: 'only looks', denied: { procedures: [], paths: [] }, blockedRoutes: [], identityOrigins: [], refusedAddresses: [] };
 const jobOf = (kind, capture, work, more = {}) => ({
   contract: CONTRACT, jobId: `job_${randomUUID()}`, leaseId: `lease_${randomUUID()}`, kind, capture, maxSeconds: 300,
   target: { product: { id: 'shop' }, environment: { id: 'shop-local', name: 'local', kind: 'tested' }, baseUrl: site, baseUrls: { web: site }, allowedOrigins: [site], refusedHosts: [] },

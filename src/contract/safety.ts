@@ -3,6 +3,7 @@ import type { RequestGuardSpec } from '../core/driver.js';
 import type { RequestClass, WriteAllowance, WritePolicy, WriteRequestRef } from '../core/write-policy.js';
 import { isAllowedUrl } from '../net/origin.js';
 import { holdsForm } from '../secrets/match.js';
+import { CALL_METHODS, isListedCall, type AppCall } from './calls.js';
 import { bareHost, hostOf, hostSchema, originOf, originSchema, patternSchema } from './parts.js';
 
 // Safety as data. What an adapter answers with functions, a job carries as rules, and both what the in-page guard blocks and how a
@@ -51,8 +52,8 @@ export const requestRulesSchema = z.object({
   everyPath: z.boolean(),
   /** Paths that are never the app's data (build files, error reporting). */
   ignoredPaths: z.array(patternSchema).max(100),
-  /** Paths where a POST only reads. */
-  readPaths: z.array(patternSchema).max(100),
+  /** Calls that only read, though their method could write: a person said so in the product's settings. Sent in every mode, and never counted as a write. */
+  readCalls: z.array(z.object({ method: z.enum(CALL_METHODS), path: patternSchema }).strict()).max(100),
   /** The writes a `scoped` job may make. */
   allowed: z.array(z.object({ method: z.enum(['POST', 'PUT', 'PATCH', 'DELETE']), path: patternSchema }).strict()).max(500),
   /** What is said of a write that is not allowed. */
@@ -71,13 +72,15 @@ export const requestRulesSchema = z.object({
 }).strict();
 export type RequestRules = z.infer<typeof requestRulesSchema>;
 
-/** The rules of an app Hoʻike knows nothing about: look, never write. What the `web` adapter enforces. */
-export const readOnlyRules = (origins: readonly string[]): RequestRules => ({
-  origins: [...origins], everyPath: true, ignoredPaths: [], readPaths: [], allowed: [], whyNot: 'Hoʻike only reads this app',
+/** The rules of an app Hoʻike knows nothing about: look, and send nothing by an unsafe method. What the `web` adapter enforces. `readCalls`: what its people said only reads. */
+export const readOnlyRules = (origins: readonly string[], readCalls: readonly AppCall[] = []): RequestRules => ({
+  origins: [...origins], everyPath: true, ignoredPaths: [], readCalls: [...readCalls], allowed: [], whyNot: 'Hoʻike only reads this app',
   denied: { procedures: [], paths: [] }, blockedRoutes: [], identityOrigins: [], refusedAddresses: [],
 });
 
-const READ_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
+/** The methods HTTP calls safe, which ask for no change. QUERY is a read with a body (RFC 10008). An app can still write on one: a read-only run blocks changes sent by unsafe methods, and no more. */
+export const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS', 'QUERY'] as const;
+export const isSafeMethod = (method: string): boolean => (SAFE_METHODS as readonly string[]).includes(method.toUpperCase());
 const matches = (patterns: readonly string[], path: string): boolean => patterns.some((p) => new RegExp(p).test(path));
 
 /** Is this request a read, a write, or none of the app's business? */
@@ -85,9 +88,9 @@ export function classifyRequest(rules: RequestRules, method: string, url: string
   if (!rules.origins.includes(originOf(url) ?? '')) return 'ignore';
   const path = new URL(url).pathname;
   if (matches(rules.ignoredPaths, path)) return 'ignore';
-  if (READ_METHODS.has(method.toUpperCase())) return 'read';
+  if (isSafeMethod(method)) return 'read';
   if (!rules.everyPath && path !== '/api' && !path.startsWith('/api/')) return 'ignore';
-  return matches(rules.readPaths, path) ? 'read' : 'write';
+  return isListedCall(rules.readCalls, method, path) ? 'read' : 'write';
 }
 
 /** May this write be made in this mode? */
@@ -104,7 +107,9 @@ export function guardSpecOf(rules: RequestRules, mode: ContractWriteMode): Reque
     origins: [...rules.origins],
     blockUnsafe: mode === 'none',
     ...(rules.everyPath ? { blockEveryPath: true } : {}),
-    allowUnsafePaths: [...rules.ignoredPaths, ...rules.readPaths],
+    // A read-only browser still loads the app's pages.
+    ...(mode === 'none' ? { letReads: true, ...(rules.readCalls.length > 0 ? { readCalls: rules.readCalls.map((c) => ({ ...c })) } : {}) } : {}),
+    allowUnsafePaths: [...rules.ignoredPaths],
     deniedProcedures: rules.denied.procedures.map((d) => ({ proc: d.name, why: d.why })),
     deniedPaths: rules.denied.paths.map((d) => ({ pattern: d.path, why: d.why })),
     ...(rules.identityOrigins.length > 0 ? { identityOrigins: [...rules.identityOrigins] } : {}),
@@ -272,7 +277,7 @@ export function directUseVerdict(url: string, settings: RunnerSettings): DirectU
   const marking = siteMarking(url, settings);
   if (marking !== undefined) return { verdict: 'open', marking };
   if (isLocalhost(url)) return { verdict: 'open' };
-  return { verdict: 'ask', origin, question: `Is ${origin} a test site or a live site? On a live site the runner only looks, and never changes anything.` };
+  return { verdict: 'ask', origin, question: `Is ${origin} a test site or a live site? On a live site the runner blocks changes sent by unsafe methods (POST, PUT, PATCH, DELETE).` };
 }
 
 export type WriteModeVerdict = { ok: true } | { ok: false; why: string };
@@ -282,7 +287,7 @@ function jobWriteVerdict(origins: readonly string[], settings: RunnerSettings): 
   if (origins.length === 0) return { ok: false, why: 'This job names no site, so the runner can’t tell whether it may change one.' };
   for (const o of origins) {
     const live = liveOnSameHost(o, settings);
-    if (live !== undefined) return { ok: false, why: `${live} is marked as a live site in the runner's settings, so the runner changes nothing on that host.` };
+    if (live !== undefined) return { ok: false, why: `${live} is marked as a live site in the runner's settings, so the runner blocks changes sent by unsafe methods to that host.` };
   }
   return { ok: true };
 }

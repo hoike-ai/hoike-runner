@@ -172,11 +172,11 @@ Exit codes: `78` bad or missing settings, `77` the key was refused.
 
 ## Safety rules
 
-These hold in both modes. A page, a script or a raw command cannot get around them.
+These hold in both modes.
 
 - **Where it goes.** Only `localhost` opens by itself. Any other address is asked about once, as **test site** or **live site**, and remembered in the settings file. Until it is answered, the site is not opened.
 - **Live sites are look-only.** Click and type to look around; scripts and raw commands are refused and nothing is saved.
-- **No writes by default.** A POST, PUT, PATCH or DELETE from the page is refused and reported. Looking, following links, typing and filling forms work.
+- **No writes by default.** The runner blocks changes sent by unsafe methods: a POST, PUT, PATCH or DELETE from the page to the app is refused and reported, except a GraphQL call with queries only, a call you listed as only reading, and a sign-in's own request. No service worker starts. An app that changes data on a GET, or over a WebSocket, is not stopped, and neither is a script step that sets out to get around this. Looking, following links, typing and filling forms work.
 - **`open` writes.** Writes go through only when the site is marked a test site, you pass `writes: "open"`, **and** `allowOpenWrites` is true in the runner's own settings. Writes are listed in the result and never cleaned up.
 - **Unattended writes from a server.** A job from a server may write only when you allow it per site: the site is marked `test` and has `"unattendedWrites": true`, no host of the job is marked `live`, the runner is your own (a hosted runner never writes), and the job is a journey. Otherwise the job is refused with the setting and site named. Absent means no.
 - **One site.** The browser stays on the origins you opened. Hosts you list as refused are never opened.
@@ -209,33 +209,29 @@ A settings file that exists but cannot be read is a problem to fix, never "no se
 ### Named secrets
 
 ```json
-{ "owner_email": "owner@example.com",
-  "owner_password": { "value": "…", "origins": ["https://staging.example.com"] },
-  "admin_password": { "value": "…", "sites": ["https://login.example-idp.com"] } }
+{ "owner_password": { "value": "…", "origins": ["https://staging.example.com"] },
+  "admin_password": { "value": "…", "origins": ["https://staging.example.com", "https://login.example-idp.com"] } }
 ```
 
-Mount that as `HOIKE_SECRETS_FILE`, or set `HOIKE_SECRET_OWNER_PASSWORD=…`. Names are lower-case letters, digits and `_`. A value shorter than the minimum length is refused, because it could not be kept out of results. Logs carry names only. Nothing secret belongs in an image. A file named by `HOIKE_SECRETS_FILE` must be yours (or root's) and readable by you only (`chmod 600`), or the runner refuses it; `secrets set` refuses to write one in a folder others can change.
+Mount that as `HOIKE_SECRETS_FILE`, or set `HOIKE_SECRET_OWNER_PASSWORD=…` with `HOIKE_SECRETS_SITES=https://staging.example.com` (the sites, separated by spaces, that values given as variables are typed on). Names are lower-case letters, digits and `_`. A value shorter than the minimum length is refused, because it could not be kept out of results. Logs carry names only. Nothing secret belongs in an image. A file named by `HOIKE_SECRETS_FILE` must be yours (or root's) and readable by you only (`chmod 600`), or the runner refuses it; `secrets set` refuses to write one in a folder others can change.
 
-On your computer, `hoike-runner secrets set <name>` asks for the value at a prompt that doesn't show it. It keeps the value in the computer's own secure store where there is one: the macOS Keychain, the Windows Credential Manager or the Linux Secret Service. The file then holds only the name, where the value is kept, and its sites. On a server or in a container with no store, with `HOIKE_SECRETS_FILE`, or with `HOIKE_SECRETS_STORE=file`, the value goes in the file (mode 600), as before. Values already in the file keep working. `hoike-runner secrets list` shows each name, which one holds it and where it may be typed, never a value. `hoike-runner secrets unset <name>` deletes one.
+On your computer, `hoike-runner secrets set --role <role> --product <key>` shows the sites the role signs in on, asks whether to type its values there, then takes each value at a prompt that doesn't show it. `hoike-runner secrets set <name>` does the same for one value. It keeps the value in the computer's own secure store where there is one: the macOS Keychain, the Windows Credential Manager or the Linux Secret Service. The file then holds only the name, where the value is kept, and its sites. On a server or in a container with no store, with `HOIKE_SECRETS_FILE`, or with `HOIKE_SECRETS_STORE=file`, the value goes in the file (mode 600), as before. `hoike-runner secrets list` shows each name, which one holds it and where it may be typed, never a value. `hoike-runner secrets unset <name>` deletes one.
 
 The secure store keeps a value from other users of this computer. It does not keep it from other programs you run as yourself: anything running under your account can ask the store for it, and on macOS the Keychain may let it through without asking. Run only programs you trust under the account that runs the runner, or give the runner an account of its own.
 
 Text written in a journey step is never one of your saved values. A step whose text holds one, in any field, a raw command or a script, is refused before anything is typed, with the same words every time: "this text can't be typed here; use {{secret.<name>}} for passwords". The refusal never says which value, or whether it was one.
 
-**Sign in once, then reuse the session.** The runner signs in once per role and site, and saves the browser's signed-in cookies and storage beside the secrets (mode 600, in a folder only you can read). Later jobs load it, and the recipe's own "signed in" check must pass before it is trusted. When it doesn't, the runner signs in again, once. Only the cookies of the sites a password may be typed on (your app's own, and those allowed with `--site`) are saved or loaded. A saved session never leaves this computer. It is deleted when one of its secrets is set again or unset, or its role is retired. `hoike-runner secrets clear-sessions` deletes them all.
+**Sign in once, then reuse the session.** The runner signs in once per role and site, and saves the browser's signed-in cookies and storage beside the secrets (mode 600, in a folder only you can read). Later jobs load it, and the recipe's own "signed in" check must pass before it is trusted. When it doesn't, the runner signs in again, once. Only the cookies of your app's own sites, and of the sign-in sites you confirmed, are saved or loaded. A saved session never leaves this computer. It is deleted when one of its secrets is set again or unset, or its role is retired. `hoike-runner secrets clear-sessions` deletes them all.
 
-**Where a value is typed is yours to say, never Hoʻike's.** A secret is typed only:
+**Where a value is typed is yours to say, never Hoʻike's.** A value is typed only on its `origins`: the sites you said yes to on this computer. One without any is typed nowhere.
 
-- on its `origins`, when it has them (only those sites); or else
-- on your app's own sites (the addresses of the environment the job is for), and on the `sites` you allowed on this computer.
-
-A sign-in recipe saved in Hoʻike may visit another site, such as your identity provider. That alone never lets a value be typed there. Allow it on this computer, for each name the recipe types there:
+An environment's address in Hoʻike, or the sites of a saved sign-in, can change later. That alone never lets a value be typed anywhere new. A job that needs a site you haven't confirmed ends before any browser opens, and its error names the site and the one command that shows it and asks you:
 
 ```sh
-hoike-runner secrets set admin_password --site https://login.example-idp.com
+hoike-runner secrets confirm --role admin --product books
 ```
 
-It asks you to confirm each new site (`Type the password for admin_password on https://login.example-idp.com? [y/N]`), so it needs a terminal. Then it adds the site and keeps the value (it asks for one only when the name has none yet). A job whose recipe visits a site a secret wasn't allowed on ends before any browser opens, and its error names the site. Check it with whoever set up sign-in, and allow it only if you sign in there.
+It asks for no value. Check that the site is your own app or your own sign-in page before you say yes. Values saved by a release from before this must be confirmed once the same way.
 
 **Protected previews.** Some hosting services put their own sign-in page in front of a preview. An admin names, in Hoʻike, the header that opens it (such as `x-vercel-protection-bypass`) and the name of a secret; the value stays on this computer:
 
@@ -243,7 +239,7 @@ It asks you to confirm each new site (`Type the password for admin_password on h
 hoike-runner secrets set preview_bypass
 ```
 
-The runner sends it as that header to the preview's own origin, over https, and to no other site. It is taken out of logs and results, and a page that shows it is kept in no picture. A secret with `origins` goes only to a preview you allowed; the refusal gives the line that allows it. This needs macOS or Linux.
+The runner sends it as that header to the preview's own origin, over https, and to no other site. It is taken out of logs and results, and a page that shows it is kept in no picture. It goes only to a preview you confirmed; the refusal gives the line that shows it and asks. This needs macOS or Linux.
 
 ## Development
 

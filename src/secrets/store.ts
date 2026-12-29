@@ -1,18 +1,19 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { originSchema } from '../contract/parts.js';
+import { originOf, originSchema } from '../contract/parts.js';
 import { MIN_SECRET_LENGTH } from '../contract/safety.js';
 import { STORE_KINDS, STORE_NAMES, SecureStoreError, storeOf, type StoreKind } from './secure-store.js';
 
 // Named secrets. The person who runs a runner gives it test passwords by name, in a mounted file or in environment variables. Everything
 // else (jobs, steps, journeys, logs, results) says `{{secret.name}}`. Nothing here ever puts a value in a message, not even in "this file is not valid".
 //   HOIKE_SECRETS_FILE=/run/secrets/hoike.json   {"owner_email": "owner@books.test", "owner_password": {"value": "…", "origins": ["https://staging.books.test"]}}
-//                                                {"admin_password": {"value": "…", "sites": ["https://login.example-idp.test"]}}
 //   HOIKE_SECRET_OWNER_PASSWORD=…                the secret owner_password
+//   HOIKE_SECRETS_SITES=https://staging.books.test https://login.example-idp.test    the only sites the secrets given as variables are typed on
+// A value is typed only on its `origins`. One without them is typed nowhere until a person confirms its sites: hoike-runner secrets confirm.
 // With no HOIKE_SECRETS_FILE, the file `hoike-runner secrets set` writes is read, when there is one: <config>/hoike-runner/secrets.json.
 // Where the computer has a secure store, `secrets set` keeps the value there and the file says only where (PW1, `secure-store.ts`):
-//                                                {"admin_password": {"store": "keychain", "sites": ["https://login.example-idp.test"]}}
+//                                                {"admin_password": {"store": "keychain", "origins": ["https://login.example-idp.test"]}}
 // `secrets set` also records which products' jobs may use it (their ids, from this computer's setup): {"admin_password": {"store": "keychain", "products": ["…"]}}.
 // One with no `products` (set before they were recorded, or by hand) is for every product this computer runs jobs for.
 // A test account may have another password in another environment: `secrets set admin_password --environment Staging` keeps a second value, under the name and the environment's id:
@@ -21,12 +22,9 @@ import { STORE_KINDS, STORE_NAMES, SecureStoreError, storeOf, type StoreKind } f
 
 export interface NamedSecret {
   value: string;
-  /** The only sites it is typed on. */
+  /** The only sites it is typed on or sent to: the ones a person confirmed on this computer (`hoike-runner secrets set` and `confirm`). Absent: none yet, so it is typed nowhere. */
   origins?: readonly string[];
-  /**
-   * Without `origins`: sites it may be typed on besides the app's own, allowed on this computer (`hoike-runner secrets set <name> --site <origin>`), such as an identity provider's.
-   * With neither, it is typed only on the app's own sites: a site a sign-in recipe from Hoʻike adds is never enough.
-   */
+  /** From a runner before sites were confirmed all together: sites allowed one by one, besides "the app's own", which nobody was shown. Not enough to type it; `confirm` starts from them. */
   sites?: readonly string[];
   /**
    * The products (by id) whose jobs may use it, recorded by `hoike-runner secrets set` from this computer's setup. A job for any other product finds no secret of this name.
@@ -56,6 +54,7 @@ export const nameOfEntry = (entry: string): { name: string; environment?: string
   return { name, ...(environment !== undefined ? { environment } : {}) };
 };
 export const ENV_PREFIX = 'HOIKE_SECRET_';
+export const ENV_SITES = 'HOIKE_SECRETS_SITES';
 
 /** A secret whose value the computer's secure store keeps: the file holds where, and the sites. */
 export interface StoredSecret {
@@ -68,8 +67,10 @@ export interface StoredSecret {
 export type FileEntry = string | NamedSecret | StoredSecret;
 export const isStored = (e: FileEntry | undefined): e is StoredSecret => typeof e === 'object' && 'store' in e;
 
+/** One name may be typed for many roles, in many environments: far more than any set of them has, and a bound all the same. */
+const MAX_SITES = 5000;
 const sitesSchema = {
-  origins: z.array(originSchema).min(1).max(50).optional(), sites: z.array(originSchema).min(1).max(50).optional(),
+  origins: z.array(originSchema).min(1).max(MAX_SITES).optional(), sites: z.array(originSchema).min(1).max(MAX_SITES).optional(),
   products: z.array(z.string().min(1).max(200)).min(1).max(50).optional(),
 };
 const fileSchema = z.record(z.union([
@@ -102,7 +103,7 @@ export function parseSecretsFile(text: string, file: string): Record<string, Fil
   const parsed = fileSchema.safeParse(raw);
   if (!parsed.success) {
     const name = parsed.error.issues[0]?.path[0];
-    throw new SecretsError(`The secrets file ${file} is not valid${typeof name === 'string' && ENTRY.test(name) ? ` at ${name}` : ''}: each name has a text, or { "value": a text, "origins": ["https://…"] } or { "value": a text, "sites": ["https://…"] }.`);
+    throw new SecretsError(`The secrets file ${file} is not valid${typeof name === 'string' && ENTRY.test(name) ? ` at ${name}` : ''}: each name has a text, or { "value": a text, "origins": ["https://…"] }.`);
   }
   const out: Record<string, FileEntry> = {};
   for (const [name, s] of Object.entries(parsed.data)) {
@@ -141,6 +142,9 @@ export function secretsAt(store: SecretStore, at?: { product: string; environmen
   const names = (): string[] => [...new Set(store.names().map((e) => nameOfEntry(e).name))].filter((n) => get(n) !== undefined);
   return { names, get: (name) => (SECRET_NAME.test(name) ? get(name) : undefined), values: () => store.values() };
 }
+
+/** A site as a person types it (`https://login.example.com`, a final `/` allowed), as its origin: no path, no user name. Undefined: it is not one. */
+export const siteOf = (typed: string): string | undefined => (/^https?:\/\/[^\s/@?#\\]+\/?$/i.test(typed) ? originOf(typed) : undefined);
 
 const SESSION_VALUE = 'session-value-';
 
@@ -192,6 +196,15 @@ export function checkPrivateFile(path: string): void {
   if ((st.mode & 0o077) !== 0) throw new SecretsError(`The secrets file ${path} can be read or changed by other users. Make it readable by you only: chmod 600 ${path}`);
 }
 
+/** The sites the secrets given as variables are typed on. Throws `SecretsError` for one that is no site. */
+function envSites(env: NodeJS.ProcessEnv): string[] {
+  return [...new Set((env[ENV_SITES] ?? '').split(/[\s,]+/).filter((s) => s !== '').map((s) => {
+    const origin = siteOf(s);
+    if (origin === undefined) throw new SecretsError(`${ENV_SITES} has ${s.slice(0, 100)}, which is not a site: give each as https://app.example.com, with no path.`);
+    return origin;
+  }))];
+}
+
 /** Reads the secrets file and the environment. Throws `SecretsError`. A file named by HOIKE_SECRETS_FILE is read only when it is this user's and nobody else may read or change it. */
 export function loadSecrets(env: NodeJS.ProcessEnv, readFile?: (path: string) => string): SecretStore {
   const out: Record<string, string | NamedSecret> = {};
@@ -207,11 +220,12 @@ export function loadSecrets(env: NodeJS.ProcessEnv, readFile?: (path: string) =>
     }
   }
   if (text !== undefined) for (const [name, e] of Object.entries(parseSecretsFile(text, file!))) out[name] = isStored(e) ? fromStore(name, e, env) : e;
+  const origins = envSites(env);
   for (const [key, value] of Object.entries(env)) {
     if (!key.startsWith(ENV_PREFIX) || value === undefined || value === '') continue;
     const name = key.slice(ENV_PREFIX.length).toLowerCase();
     if (name in out) throw new SecretsError(`The secret ${name.slice(0, 60)} is both in the secrets file and in ${key.slice(0, 80)}. Keep one.`);
-    out[name] = value;
+    out[name] = origins.length > 0 ? { value, origins } : value;
   }
   return secretStoreOf(out);
 }

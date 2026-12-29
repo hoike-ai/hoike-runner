@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { CONTRACT_VERSION, acceptEvent, readOnlyRules, type FinishedEvent, type Job, type JobEvent } from '../contract/index.js';
-import { FixtureDriver, type FixtureSpec } from '../core/driver.js';
+import { FixtureDriver, type ReviewCommand, type ReviewCommandResult, type FixtureSpec } from '../core/driver.js';
 import { AgentBrowserError, AgentBrowserNotStartedError, AgentBrowserTimeoutError, NativeDialogUnhandledError, PageNotAnsweringError, UnparseableOutputError } from '../medium/browser/cli.js';
-import { secretStoreOf } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { browserStopped } from '../session/stopped.js';
 import { withSecretPathSegments } from '../replay/scrub.js';
 import { makeExecutor } from './execute.js';
@@ -20,12 +20,22 @@ const jobOf = (kind: Kind, over: object = {}): Job => ({
   ...over,
 } as unknown as Job);
 
+/** A browser whose guard answers: a sign-in holds each page to reading, on every runner. */
+class Guarded extends FixtureDriver {
+  /** The in-page guard: whether the document may write now. */
+  private writing = false;
+  async reviewBatch(commands: readonly ReviewCommand[]): Promise<ReviewCommandResult[]> {
+    for (const c of commands) if (c.kind === 'eval' && c.script.includes('signIn')) this.writing = !c.script.includes('signIn("")');
+    return commands.map(() => ({ ok: true, value: this.writing }));
+  }
+}
+
 async function end(change: (d: FixtureDriver) => void, o: { kind?: Kind; job?: object; site?: FixtureSpec; load?: number; emit?: (e: JobEvent) => Promise<void> } = {}): Promise<FinishedEvent> {
   const events: JobEvent[] = [];
-  const driver = new FixtureDriver(o.site ?? spec);
+  const driver = new Guarded(o.site ?? spec);
   change(driver);
   const execute = makeExecutor({
-    keyType: 'customer', version: '1.0.0', env: {}, secrets: secretStoreOf({ owner_password: 'hunter2' }), lookup: async () => [{ address: '93.184.216.34', family: 4 }], createDriver: () => driver, load: () => ({ load: o.load ?? 1, processors: 10 }),
+    keyType: 'customer', version: '1.0.0', env: {}, secrets: storeFor([SITE], { owner_password: 'hunter2' }), lookup: async () => [{ address: '93.184.216.34', family: 4 }], createDriver: () => driver, load: () => ({ load: o.load ?? 1, processors: 10 }),
   });
   await execute(jobOf(o.kind ?? 'journey', o.job), {
     emit: async (e) => { await o.emit?.(e); events.push(e); }, signal: new AbortController().signal, lost: false, exchange: async () => ({ state: 'lost', commands: [] }),
@@ -167,10 +177,10 @@ describe('a job the browser stopped while it ran', () => {
 
   const signIn = {
     how: 'recipe', role: 'owner', origins: [], doneWhen: [{ kind: 'text', contains: 'Never there' }],
-    steps: [{ event: { kind: 'navigate', payload: '/' } }, { event: { kind: 'click' }, targetName: 'More' }],
+    steps: [{ event: { kind: 'navigate', payload: '/' } }, { event: { kind: 'click' }, targetName: 'More' }, { event: { kind: 'fill', payload: '{{secret.owner_password}}' }, targetName: 'Password' }],
   };
   it('a sign-in says at which step the browser stalled, in no words of the browser’s', async () => {
-    const job = { signIn, secrets: [], work: { ...jobOf('journey').work, role: 'owner' } };
+    const job = { signIn, secrets: ['owner_password'], work: { ...jobOf('journey').work, role: 'owner' } };
     const click = await end(stuckAtClick, { job, site: linked });
     expect(click.summary.error).toBe('runner_error');
     expect(click.summary.reason).toMatch(/^The sign-in as owner at https:\/\/books\.test\/start stopped at step 2: no answer within 30 seconds\./);
@@ -209,10 +219,10 @@ describe('a step the browser failed', () => {
   const stepsOf = (events: JobEvent[]) => events.filter((e) => e.type === 'step');
 
   it('a sign-in names the step, the action and the error’s type', async () => {
-    const signIn = { how: 'recipe', role: 'owner', origins: [], doneWhen: [{ kind: 'text', contains: 'Never there' }], steps: steps.slice(0, 2) };
-    const { last } = await all(clickFails, { signIn, secrets: [], work: work({ role: 'owner' }) });
+    const signIn = { how: 'recipe', role: 'owner', origins: [], doneWhen: [{ kind: 'text', contains: 'Never there' }], steps: [...steps.slice(0, 2), { event: { kind: 'fill', payload: '{{secret.owner_password}}' }, targetName: 'Password' }] };
+    const { last } = await all(clickFails, { signIn, secrets: ['owner_password'], work: work({ role: 'owner' }) });
     expect(last.summary).toMatchObject({ error: 'sign_in_failed' });
-    expect(last.summary.reason).toMatch(/^The sign-in did not work at step 2 of 2 \(.*More.*\): step could not be performed: an error the runner did not expect \(AgentBrowserError\)\.$/);
+    expect(last.summary.reason).toMatch(/^The sign-in did not work at step 2 of 3 \(.*More.*\): step could not be performed: an error the runner did not expect \(AgentBrowserError\)\.$/);
   });
 
   it('a journey step says the same, in its reason, its differences and its action’s error', async () => {

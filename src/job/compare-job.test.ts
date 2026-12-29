@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { CONTRACT_VERSION, acceptEvent, readOnlyRules, type Job, type JobEvent, type StepEvent } from '../contract/index.js';
 import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommandResult, type ScreenshotImage } from '../core/driver.js';
-import { secretStoreOf } from '../secrets/store.js';
+import { storeFor } from '../secrets/test-kit.js';
 import { makeExecutor } from '../serve/execute.js';
 
 // A job whose capture is `compare`, from the job to its events, on a fake browser.
@@ -20,7 +20,9 @@ const spec: FixtureSpec = {
 };
 
 class Browser extends FixtureDriver {
-  constructor(private readonly shows = '') { super(spec); }
+  constructor(private readonly shows = '', private readonly readable = true) { super(spec); }
+  /** What the browser draws: the check for the secret reads this, and no script's answer. */
+  override async shownText(): Promise<string[]> { if (!this.readable) throw new Error('no answer'); return [`Asked with ${this.shows}`]; }
   async screenshot(): Promise<ScreenshotImage> { return image(); }
   async openWithHeaders(url: string): Promise<void> { await super.open(url); }
   async reviewBatch(commands: readonly ReviewCommand[]): Promise<ReviewCommandResult[]> {
@@ -29,7 +31,7 @@ class Browser extends FixtureDriver {
       if (c.kind !== 'eval') return c.kind === 'screenshot' ? { ok: true, image: image() } : { ok: true };
       if (c.script.includes('return await prepare(')) return { ok: true, value: { from: [0, 0], fonts: true, images: true, ...size } };
       if (c.script.includes('return await measure(')) return { ok: true, value: { settled: true, items: [{ role: 'text', name: `Asked with ${this.shows}`, box: { x: 0, y: 0, w: 9, h: 9 } }], cut: false, partial: false, ...size } };
-      return { ok: true, value: c.script.includes('documentElement.innerText') ? `Asked with ${this.shows}` : null };
+      return { ok: true, value: null };
     });
   }
 }
@@ -50,7 +52,7 @@ const jobOf = (over: { kind?: 'journey' | 'sweep'; steps?: unknown[]; locked?: b
 async function run(job: Job, browser = new Browser()) {
   const events: JobEvent[] = [];
   let kept = 0;
-  const execute = makeExecutor({ keyType: 'customer', version: '1.0.0', env: {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }], secrets: secretStoreOf({ preview_bypass: VALUE }), createDriver: () => browser });
+  const execute = makeExecutor({ keyType: 'customer', version: '1.0.0', env: {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }], secrets: storeFor([SITE], { preview_bypass: VALUE }), createDriver: () => browser });
   await execute(job, { emit: async (e: JobEvent) => { events.push(e); }, signal: new AbortController().signal, lost: false, exchange: async () => ({ state: 'lost', commands: [] }), keepPicture: async () => ({ pictureId: `pic_${String(++kept)}`, sent: true }) } as never);
   for (const e of events) expect(acceptEvent(JSON.parse(JSON.stringify(e)))).toMatchObject({ ok: true });
   return { events, steps: events.filter((e): e is StepEvent => e.type === 'step'), finished: events.at(-1) as Extract<JobEvent, { type: 'finished' }> };
@@ -96,5 +98,11 @@ describe('a compare sweep on a protected preview', () => {
     expect(steps[0]!.measurement!.gaps.map((g) => g.detail).join()).toContain('the page shows the secret that opens this preview');
     expect(steps[0]!.measurement!.layout![0]!.name).toBe('Asked with [redacted]');
     expect(JSON.stringify(events)).not.toContain(VALUE);
+  });
+
+  it('keeps no screenshot of a page whose text can’t be read', async () => {
+    const { steps } = await run(jobOf({ locked: true }), new Browser('', false));
+    expect(steps[0]!.measurement!.segments).toEqual([]);
+    expect(steps[0]!.measurement!.gaps.map((g) => g.detail).join()).toContain('could not tell whether the page shows the secret that opens this preview');
   });
 });

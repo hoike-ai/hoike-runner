@@ -2,8 +2,10 @@ import type { ClassifiedRequest, WritePolicy } from '../core/write-policy.js';
 import type { WriteMode } from '../control/types.js';
 import type { Violation } from './guards.js';
 import type { StepObservation } from '../replay/scrub.js';
-import { scrubUrl } from '../replay/scrub.js';
+import { ELLIPSIS, scrubUrl } from '../replay/scrub.js';
 import type { ReplayRequest } from '../replay/types.js';
+import { mayBeKnownRead } from '../medium/browser/known-reads.js';
+import { READ_ONLY } from '../medium/browser/request-guard.js';
 import { pathOfUrl, plain } from './util.js';
 
 // Detecting and judging the writes a step made. Hoʻike sees no request or response bodies, so
@@ -46,6 +48,13 @@ export function classifyWrites(observation: StepObservation | undefined, mode: W
   const whyNot: string[] = [];
   if (!observation || !policy) return { writes, whyNot };
   const openedAt = pageOpenedAt(observation.network, page);
+  // The GraphQL calls that the guard let through, one call for each report. A page could write such a line itself, so the call's own address must agree.
+  const reads = mode === 'none' ? [...(observation.knownReads ?? [])] : [];
+  const isKnownRead = (method: string, path: string): boolean => {
+    const i = reads.findIndex((k) => k.method === method.toUpperCase() && scrubUrl(k.path) === path.split('?')[0] && mayBeKnownRead(k.method, k.path));
+    if (i >= 0) reads.splice(i, 1);
+    return i >= 0;
+  };
   for (const r of observation.network) {
     let cls;
     try {
@@ -55,6 +64,7 @@ export function classifyWrites(observation: StepObservation | undefined, mode: W
     }
     if (cls !== 'write') continue;
     const path = scrubUrl(pathOfUrl(r.url));
+    if (isKnownRead(r.method, path)) continue;
     const operation = trpcOperation(path);
     let klass: ClassifiedRequest['class'] = 'unscoped';
     if (mode === 'scoped') {
@@ -120,6 +130,23 @@ export interface WriteViolations {
   noResponse?: Violation;
 }
 
+/** A call as the setting takes it: `POST /api/books/:id/search`. A segment that was scrubbed is one that changes. Undefined for one that was cut short. */
+const asSetting = (w: ClassifiedRequest): string | undefined => {
+  const path = w.path.split('?')[0]!;
+  return path.length >= 300 ? undefined : `${w.method} ${path.split('/').map((s) => (s.includes(ELLIPSIS) || s.includes(encodeURIComponent(ELLIPSIS)) || plain(s) !== s ? ':id' : s)).join('/')}`;
+};
+
+/** Hoʻike never guesses that a POST only reads: a person says so, once for the product. Not said of a call that was refused for another reason than that the browser only reads. Kept short: the stored result keeps 300 characters of a check's `actual`. */
+function readCallHint(writes: ClassifiedRequest[]): string {
+  const calls = [...new Set(writes.filter((x) => x.method === 'POST' && x.blocked === true && x.why === READ_ONLY).flatMap((x) => asSetting(x) ?? []))].slice(0, 5);
+  if (calls.length === 0) return '';
+  return `. If ${calls.length === 1 ? 'it only reads' : 'they only read'}, an Admin adds ${calls.map((c) => `\`${c}\``).join(' and ')} in Settings › Runs and test data › Calls that only read (on Hoʻike’s runner, verify the domain too)`;
+}
+
+/** A page may create something by being opened, so what it sent by itself is refused too. Where the page is fine without it, the step can say so. */
+const byItselfHint = (writes: ClassifiedRequest[]): string => (writes.every((x) => x.blocked === true && x.onOpen === true)
+  ? '. If the page works without this call, add guards: {"failed-request": "warn", "unscoped-write": "warn"} to the step: the call stays blocked, and the step goes on' : '');
+
 export function writeViolations(w: ClassifiedWrites): WriteViolations {
   const out: WriteViolations = {};
   const denied = w.writes.filter((x) => x.denied === true);
@@ -134,7 +161,7 @@ export function writeViolations(w: ClassifiedWrites): WriteViolations {
   const unscoped = w.writes.filter((x) => x.class === 'unscoped');
   if (unscoped.length > 0) {
     const list = plain(unscoped.map(show).join('; '));
-    out.unscoped = { label: 'This step made no write request', expected: 'no write request (writes is none)', actual: list, warning: `write request in a read-only step: ${list}` };
+    out.unscoped = { label: 'This step made no write request', expected: 'no write request (writes is none)', actual: `${list}${readCallHint(unscoped)}${byItselfHint(unscoped)}`, warning: `write request in a read-only step: ${list}` };
   }
   const notAllowed = w.writes.filter((x) => x.class === 'not-allowed');
   if (notAllowed.length > 0) {
@@ -153,7 +180,8 @@ export function writeViolations(w: ClassifiedWrites): WriteViolations {
     const answered = failed.some((x) => x.status !== undefined && x.status >= 400);
     out.failed = {
       label: 'Every write request succeeded', expected: 'a status below 400',
-      actual: answered ? `${list}. This is the failed-request guard. If the step means to get this answer (a lockout, a refused password), add allow: ["failed-request"] to the step` : list,
+      actual: answered ? `${list}. This is the failed-request guard. If the step means to get this answer (a lockout, a refused password), add allow: ["failed-request"] to the step`
+        : `${list}${readCallHint(failed)}${byItselfHint(failed)}`,
       warning: `write request failed: ${list}`,
     };
   }

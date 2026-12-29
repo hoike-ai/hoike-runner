@@ -76,12 +76,13 @@ describe('hoike-runner start', () => {
       client: () => ({
         claim: async () => { throw new KeyRefused(401); },
         heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }),
-        signInNames: async () => [{ product: 'books', role: 'admin', roleName: 'Admin', names: ['admin_email', 'admin_password'] }],
+        signInNames: async () => [{ product: 'books', role: 'admin', roleName: 'Admin', names: ['admin_email', 'admin_password'], addresses: [{ site: 'https://books.test', main: true }], sites: [] }],
       }),
     });
     t.env['HOIKE_SECRET_ADMIN_EMAIL'] = 'admin@books.test';
     await t.run();
-    expect(t.said.filter((l) => l.startsWith('Missing'))).toEqual(['Missing: admin_password, needed by Admin (books). Run hoike-runner secrets set admin_password and type the value at the prompt.']);
+    expect(t.said.filter((l) => l.startsWith('Missing'))).toEqual(['Missing: admin_password, needed by Admin (books). Run hoike-runner secrets set --role admin --product books']);
+    expect(t.said.filter((l) => l.startsWith('Not confirmed'))).toEqual(['Not confirmed: Admin (books) can’t sign in on https://books.test until you say those sites are yours. Run hoike-runner secrets confirm --role admin --product books']);
     expect(t.said.join('\n')).not.toContain('admin@books.test');
   });
 

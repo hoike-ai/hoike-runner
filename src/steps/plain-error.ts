@@ -1,5 +1,5 @@
 import { RunnerSaid } from '../core/runner-said.js';
-import { AgentBrowserNotStartedError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, BrowserStuckError } from '../medium/browser/cli.js';
+import { AgentBrowserNotStartedError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, BrowserStuckError, browserWords } from '../medium/browser/cli.js';
 import { UnsupportedEventError } from '../medium/browser/event-vocabulary.js';
 import { PageUnsettledError } from '../medium/browser/settle.js';
 import { plainAddresses } from '../net/refused-address.js';
@@ -36,8 +36,6 @@ export const ranOutOfTime = (err: unknown): boolean =>
 const NOT_FOUND = /^(?:Element not found|Unknown ref|no element)\b/i;
 /** The type of the error a page script stopped with. */
 const SCRIPT = /^Evaluation error: (?:Uncaught )?((?:Eval|Range|Reference|Syntax|Type|URI)Error)\b/;
-/** What stands before agent-browser's own words. */
-const HEAD = /^agent-browser (?:error: |exited with exit code \d+: \{(?:"success":false,|"data":null,)*"error":")/;
 
 /** What an error is, for the reason of a step, a run or a picture: the runner's own words as they are, and of any other error what it means, or its type. */
 export function plainError(err: unknown): string {
@@ -48,11 +46,28 @@ export function plainError(err: unknown): string {
   if (ranOutOfTime(err)) return 'the browser gave no answer in time';
   if (err instanceof AgentBrowserNotStartedError) return `agent-browser, the program that drives Chrome, could not be run (${err.code})`;
   if (err instanceof PageUnsettledError) return 'the page kept changing';
-  const words = err instanceof Error ? err.message.replace(HEAD, '') : '';
+  const words = err instanceof Error ? browserWords(err.message) : '';
   if (NOT_FOUND.test(words)) return 'the browser did not find the element on the page';
   const script = SCRIPT.exec(words)?.[1];
   if (script !== undefined) return `the script stopped with a ${script}`;
   return netWords(err) ?? unexpected(err);
+}
+
+/** What agent-browser says when a page script threw. Only a script's own error starts so. */
+const THREW = /^Evaluation error: (?:Uncaught (?!\(in promise\)$))?(?:\(in promise\) )?/;
+
+/**
+ * Why a script step's own script stopped, in the script's words: they are its author's, unlike those of an error the browser gave. Without its stack, and without the query of
+ * an address. Undefined when the error is not the script's.
+ */
+export function scriptError(err: unknown): string | undefined {
+  if (!(err instanceof Error)) return undefined;
+  const words = browserWords(err.message);
+  if (!THREW.test(words)) return undefined;
+  const said = words.replace(THREW, '').replace(/\n\s+at [^]*$/, '').trim();
+  return said === '' || said === 'Uncaught' || said === 'Uncaught (in promise)' || said === 'Object'
+    ? 'the script threw something that is not an Error, so there is no message to show: use throw new Error("…")'
+    : `the script stopped with ${plainAddresses(said)}`;
 }
 
 /** Why a step had no page to work on. */

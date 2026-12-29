@@ -5,8 +5,9 @@ import type { SuppliedMeta } from './supplied.js';
 
 // A review capture is one screen on one device in one state, captured for review (or supplied). Id `cap_…`.
 
-// `compare`: the After page of a comparison, copied when a difference on it became a finding.
-export const CAPTURE_ORIGINS = ['journey_run', 'crawl', 'session', 'supplied', 'compare'] as const;
+// `compare`: the After page of a comparison, copied when a difference on it became a finding. `look`: a step's picture, on which the look check found a problem.
+// A `look` has no measurements, so a list of captures leaves it out unless it is asked for.
+export const CAPTURE_ORIGINS = ['journey_run', 'crawl', 'session', 'supplied', 'compare', 'look'] as const;
 export type CaptureOrigin = (typeof CAPTURE_ORIGINS)[number];
 
 /** One viewport screenshot of a scroll position. A segment knows its `scrollY`, so an element box maps onto any segment. */

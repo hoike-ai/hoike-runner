@@ -6,7 +6,7 @@ import type { ResolvedTarget } from '../screens/identity.js';
 import { INSPECT_VERBS } from '../session/inspect-target.js';
 import { EXTRA_NAMES, type ChangeSummary, type ProposedCheck, type ScreenExtras, type ScreenView, type StepOutcome, type StoryProgress } from '../steps/types.js';
 import { countSchema, idSchema, objectOf, sha256Schema, timeSchema, type SchemaOf } from './parts.js';
-import { candidateFields, checkOutcome, diff, guardSkip, matchedBranch, nativeDialog, observation, page, visitsSchema, write, type PageElement, type ReportedObservation, type Visit } from './result.js';
+import { candidateFields, checkOutcome, diff, guardSkip, matchedBranch, nativeDialog, lookSchema, observation, page, visitsSchema, write, type PageElement, type ReportedObservation, type Visit } from './result.js';
 import { box, engineEvent, landmark, refusedAddress, sizeSchema } from './shared.js';
 import { CONTRACT_VERSION } from './version.js';
 
@@ -122,7 +122,7 @@ const extrasFields = {
 };
 
 /** One screen as Claude sees it: bounded and redacted before it gets here. A picture travels beside it. `screen` is absent only when the page could not be read. */
-export type SessionScreen = Omit<ScreenView, 'screenshotId'>;
+export type SessionScreen = Omit<ScreenView, 'screenshotId' | 'look'>;
 const screen = objectOf<SessionScreen>()({
   url: z.string(), route: z.string(), viewport: z.object({ width: z.number(), height: z.number() }).strict(), dialogs: z.array(landmark),
   elements: z.array(objectOf<SessionScreen['elements'][number]>()({
@@ -171,6 +171,8 @@ const seen = {
   screenError: z.string().optional(),
   story: objectOf<StoryProgress>()({ done: z.boolean(), unmet: z.array(z.string()) }).optional(),
   picture: picture.optional(),
+  /** Visual faults that the page on the picture proves. Absent: it wasn't checked. */
+  look: lookSchema.optional(),
   /** Why a picture that was asked for is missing. */
   pictureError: z.string().optional(),
   /** What the network refused since the last answer. */

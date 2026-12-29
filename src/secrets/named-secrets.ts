@@ -6,27 +6,30 @@ import type { BrowserDriver } from '../core/driver.js';
 import { RunnerSaid } from '../core/runner-said.js';
 import { forwardOptional } from '../medium/browser/forward.js';
 import { rawNature } from '../session/script-fence.js';
+import { keptPictures, whyNotKept } from './pictures.js';
 import type { SecretStore } from './store.js';
 
 // The wall between a secret's value and everything else. It goes directly around the browser, under every other wrapper: above it a step, an
 // event, an error and a log only ever hold `{{secret.name}}`, and the value exists for the one keystroke. What the page shows comes back through here too, so a page that repeats the
 // value (a "signed in as" line, a visible password) reads `[redacted]` before anything can keep it.
 //   - It types only the secrets the job lists (`secretsForJob`), saved for the job's product and environment (`secretsAt`): any other name reads as one that is not saved.
-//   - It types a value only where its owner said it may be typed: the secret's own sites, or else the app's sites (`siteless`) and the sites allowed on this computer.
+//   - It types a value only on the sites a person confirmed for it (`origins`). A value with none is typed nowhere, whatever the job, its environment or its recipe says.
 //   - It types none in a browser in which a script ran: a script can leave a listener behind that reads the next field.
+//   - The field it types in shows dots, and a picture of a page that shows a value that was typed is not kept (`pictures.ts`).
 //   - While a field shows a value in plain text (a user name, a password made visible), no script and no raw read runs. A hidden field is the script fence's to notice.
 
 export interface NamedSecretsOptions {
   secrets: SecretStore;
   /** The origins the browser may be on now: no secret is typed anywhere else. */
   allowedOrigins: () => readonly string[];
-  /**
-   * Where a secret without `origins` of its own may be typed, besides its `sites`. On a customer's runner, the target's allowed origins: never a site a recipe adds, which is
-   * Hoʻike's to say and not the customer's. On Hoʻike's own runner, where the values and the recipe both come from Hoʻike, the recipe's sites too (approved in person, Q7).
-   */
-  siteless: () => readonly string[];
-  /** False once typing is over (Hoʻike's own runner, after the sign-in): the values stay for redaction only. Absent: always open. */
+  /** Hoʻike's own runner: a site is confirmed in Settings, not on this computer. Changes only what a refusal says. */
+  hosted?: boolean;
+  /** False once typing is over (a live session, and Hoʻike's own runner, after the sign-in): the values stay for redaction only. Absent: always open. */
   typing?: () => boolean;
+  /**
+   * True while the sign-in recipe runs. No picture is taken then, so what it types into a field that is not a secret one is never looked for. Absent: never.
+   */
+  signingIn?: () => boolean;
 }
 
 /**
@@ -46,10 +49,19 @@ export function secretsForJob(store: SecretStore, listed: readonly string[]): Se
 export const noSuchSecret = (name: string): string =>
   `this job has no secret named ${name}: a job types only the secrets listed with it, from its steps and its sign-in, and each must be saved on the runner (hoike-runner secrets set ${name})`;
 
+/**
+ * A label that says its field is a secret one, for a field whose type and autocomplete do not: a password shown as plain text, a code typed in an ordinary box. "User name or passkey"
+ * does not say so: nobody types a passkey.
+ */
+const SAYS_SECRET = /pass(?!key)|pwd|secret|token|(?:^|[^a-z])(?:otp|pin|codes?|one[- _]?time)(?:[^a-z]|$)/i;
+
+/** An email address, and nothing else. */
+const EMAIL = /^[^\s@]+@[^\s@]+$/;
+
 /** A ref as a step writes it (`@e1`) and as a page read gives it (`e1` or `@e1`). */
 const sameRef = (a: string, b: string): boolean => a.replace(/^@/, '') === b.replace(/^@/, '');
 
-export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins, siteless, typing }: NamedSecretsOptions): BrowserDriver {
+export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins, hosted, typing, signingIn }: NamedSecretsOptions): BrowserDriver {
   // Read for each answer: a job's values grow once a session from the login service is in (`jobSecretsOf`).
   const clean = <T>(v: T): T => redactSecrets(v, secrets.values());
   /** An error keeps its class (callers look at it), and loses the value wherever it carries it. */
@@ -66,19 +78,23 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
     try { return clean(await run()); } catch (err) { throw cleanError(err); }
   };
   let typed = false;
+  /** The values that were typed, by steps and by the sign-in, and the one the last step did. `secret`: into a secret field, once at least. */
+  const typedValues = new Map<string, { value: string; secret: boolean }>();
+  let last: string | undefined;
   let programRan = false;
 
   const type = async (event: Parameters<BrowserDriver['dispatch']>[0], name: string): Promise<void> => {
-    if (typing !== undefined && !typing()) throw new RunnerSaid(`the secret ${name} was not typed: on Hoʻike's own runner a secret is typed only by the sign-in, and the sign-in is over`);
+    if (typing !== undefined && !typing()) throw new RunnerSaid(`the secret ${name} was not typed: ${hosted === true ? 'on Hoʻike’s own runner' : 'in a live session that signed in'} a secret is typed only by the sign-in, and the sign-in is over`);
     const secret = secrets.get(name);
     if (secret === undefined) throw new RunnerSaid(noSuchSecret(name));
     if (programRan) throw new RunnerSaid(`the secret ${name} was not typed: a script or a raw command ran in this browser, and could be listening. Close it, open it again, and type the secret first`);
     // Read afresh, never a recent read: a page may have moved since. The browser checks once more in the same command as the typing (`typePrivately`'s guard).
     const snap = await inner.snapshot();
     const origin = originOf(snap.url) ?? 'this page';
-    const its = secret.origins ?? [...siteless(), ...(secret.sites ?? [])];
+    const its = secret.origins ?? [];
     if (!its.includes(origin) || !allowedOrigins().includes(origin)) {
-      throw new RunnerSaid(`the secret ${name} is not typed on ${origin}${secret.origins !== undefined ? `: it is only for ${secret.origins.join(', ')}` : `. If that site is yours to sign in on, allow it on this computer: hoike-runner secrets set ${name} --site ${origin}`}`);
+      throw new RunnerSaid(`the secret ${name} is not typed on ${origin}: ${its.includes(origin) ? 'this job may not go there' : hosted === true ? 'no Admin confirmed that site for it, in Settings, Roles and test accounts'
+        : `nobody confirmed that site for it on this runner’s computer. If it is yours, run there: hoike-runner secrets confirm ${name}`}`);
     }
     // A field inside a frame is in the frame's document, whose origin the page's address does not tell.
     const ref = event.target?.ref;
@@ -86,6 +102,13 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
     const inFrame = field?.region?.some((r) => r.role === 'iframe') === true;
     if (inFrame && inner.typePrivately === undefined) throw new RunnerSaid(`the secret ${name} was not typed: the field is inside a frame, and this browser cannot check which site the frame is on`);
     typed = true;
+    const before = typedValues.get(name)?.secret === true;
+    const now = { value: secret.value, secret: true };
+    typedValues.set(name, now);
+    if (signingIn?.() !== true) last = name;
+    // A field it could not mask is noticed before a picture is kept, and one that did not say what it is counts as secret. An email address does only where the field itself says it is.
+    const kind = await inner.hideTyping?.(event).catch(() => undefined);
+    now.secret = before || kind === 'secret' || (!EMAIL.test(secret.value) && (kind === undefined || SAYS_SECRET.test(field?.name ?? '')));
     const real = { ...event, payload: secret.value };
     const origins = its.filter((o) => allowedOrigins().includes(o));
     await (inner.typePrivately !== undefined ? inner.typePrivately(real, { origins, inFrame }) : inner.dispatch(real));
@@ -109,6 +132,13 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
     if (shown) throw new RunnerSaid('sensitive_field: a field on this page shows a named secret, so no script and no raw read runs on it. Finish or leave the form first');
   };
 
+  /**
+   * Why a picture of the page may not be kept. What was typed into a secret field is always looked for, whoever typed it. What a step typed into another field is looked for only until
+   * the next action: a user name or an email address is what an app calls the person who is signed in, on every page.
+   */
+  const showsTyped = (): Promise<string | undefined> =>
+    whyNotKept(inner, [...typedValues].filter(([name, t]) => name === last || t.secret).map(([, t]) => t.value), 'a secret that was typed');
+
   const all = forwardOptional(inner) as Record<string, unknown>;
   const wrapped: Record<string, unknown> = {};
   for (const [key, f] of Object.entries(all)) {
@@ -120,6 +150,7 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
   }
   return {
     ...(wrapped as Partial<BrowserDriver>),
+    ...keptPictures({ ...inner, ...wrapped } as BrowserDriver, showsTyped),
     typesNamedSecrets: true,
     refusesText: (text: string, into?: string) => refusesText(text, into),
     open: (url) => guarded(async () => { if (holdsValue(url)) throw new RunnerSaid(TEXT_REFUSED); return inner.open(url); }),
@@ -129,6 +160,7 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
     // Text written in a step that holds a saved value never reaches the browser, so the page can never show it back as `[redacted]`. The step asks first (`refusesText`); this is the backstop.
     dispatch: (event) => guarded(async () => {
       const name = secretNameIn(event);
+      last = undefined;
       if (name !== undefined) return type(event, name);
       for (const t of textsOf(event.payload)) if (await refusesText(t, event.kind === 'type' ? event.target?.ref : undefined)) throw new RunnerSaid(TEXT_REFUSED);
       await inner.dispatch(event);
