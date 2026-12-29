@@ -32,7 +32,7 @@ const jobOf = (id: string, product: string): Extract<ClaimResponse, { status: 'j
     contract: CONTRACT_VERSION, jobId: id, leaseId: `lease-${id}`, kind: 'journey', capture: 'light', maxSeconds: 60,
     target: { product: { id: product }, environment: { id: 'e', name: 's' }, baseUrl: 'https://x.test/', baseUrls: {}, allowedOrigins: ['https://x.test'], refusedHosts: [] },
     signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules(['https://x.test']) }, browser: { device: 'Desktop' },
-    work: { journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [] },
+    work: { journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], steps: [] },
   } as unknown as Job,
 });
 const passed = (jobId: string): JobEvent => ({ contract: CONTRACT_VERSION, jobId, type: 'finished', at: 1, status: 'passed', summary: { steps: 0 }, usage: { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 } } as JobEvent);

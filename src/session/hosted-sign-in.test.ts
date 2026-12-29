@@ -35,7 +35,7 @@ const jobWith = (steps: unknown[]): Job => ({
   signIn: { how: 'recipe', role: 'member', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }], steps },
   secrets: secretsTypedBy({ how: 'recipe', role: 'member', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }], steps } as never),
   safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
-  work: { journeyId: 'j', name: 'Look', role: 'member', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [{ id: 's1', event: { kind: 'navigate', payload: '/' } }] },
+  work: { journeyId: 'j', name: 'Look', role: 'member', window: {}, templates: { tag: 'hk000001' }, checks: [], steps: [{ id: 's1', event: { kind: 'navigate', payload: '/' } }] },
 } as unknown as Job);
 
 /** A browser that notes, in order, what was done and when the page was let write (`+`) or held to reads again (`-`). */

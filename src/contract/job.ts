@@ -5,7 +5,6 @@ import { MAP_LIMITS, PatternError, parsePattern, patternText } from '../map/patt
 import { compareSettingsSchema } from './compare.js';
 import { hostSchema, httpUrlSchema, idSchema, originOf, originSchema, refuseWith, type SchemaOf } from './parts.js';
 import { jobWriteModeSchema, requestRulesSchema } from './safety.js';
-import { lastPictureSchema } from './shared.js';
 import { secretsNamed, signInSchema, type SignIn } from './sign-in.js';
 import { CONTRACT_VERSION } from './version.js';
 
@@ -124,8 +123,6 @@ const journeyWorkSchema = z.object({
   checks: z.array(screenChecksSchema).max(2000),
   /** Which screens its steps should land on, at most one each. A runner stops at a step that landed on another, before the next one can change anything there. */
   expects: z.array(expectedScreenSchema).max(2000).optional(),
-  /** M2: the last kept picture of each step. A step's picture that matches it is not uploaded again. */
-  pictures: z.array(lastPictureSchema).max(2000),
 }).strict();
 export type JourneyWork = z.infer<typeof journeyWorkSchema>;
 
@@ -226,7 +223,7 @@ export const jobSchema = z.discriminatedUnion('kind', [
   if (job.compare !== undefined && job.capture !== 'compare') bad('only a compare capture has compare settings', ['compare']);
 
   if (job.kind === 'journey' || job.kind === 'sweep') {
-    const { steps, window, pictures, expects = [] } = job.work;
+    const { steps, window, expects = [] } = job.work;
     const within = (n: number | undefined, path: Array<string | number>): void => {
       if (n !== undefined && n >= steps.length) bad(`step ${String(n)} is outside the journey's ${String(steps.length)} steps`, path);
     };
@@ -236,8 +233,6 @@ export const jobSchema = z.discriminatedUnion('kind', [
       within(window.to, ['work', 'window', 'to']);
       if (window.from !== undefined && window.to !== undefined && window.to < window.from) bad('the window ends before it starts', ['work', 'window']);
     }
-    pictures.forEach((p, i) => within(p.step, ['work', 'pictures', i, 'step']));
-    if (new Set(pictures.map((p) => p.step)).size !== pictures.length) bad('a step has two last pictures', ['work', 'pictures']);
     expects.forEach((e, i) => within(e.step, ['work', 'expects', i, 'step']));
     if (new Set(expects.map((e) => e.step)).size !== expects.length) bad('a step expects two screens', ['work', 'expects']);
     // Without the map every page would do, and with one that lacks the screen none would.

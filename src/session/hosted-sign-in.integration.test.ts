@@ -59,7 +59,7 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
         steps: [{ event: { kind: 'navigate', payload: '/sign-in' } }, { event: { kind: 'click' }, targetName: 'Accept cookies' }, { event: { kind: 'fill', payload: '{{secret.password}}' }, targetName: 'Password' }, { event: { kind: 'click' }, targetName: 'Sign in', locator: { role: 'button' } }],
       },
       safety: { writes: 'none', rules: readOnlyRules([origin]) }, browser: { device: 'Desktop' },
-      work: { journeyId: 'j', name: 'Look', role: 'member', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [] },
+      work: { journeyId: 'j', name: 'Look', role: 'member', window: {}, templates: { tag: 'hk000001' }, checks: [], steps: [] },
     } as unknown as Job;
     const browser = await openSessionBrowser(job, {
       settings: DEFAULT_RUNNER_SETTINGS, env: priv.env, createDriver, secrets: secretStoreOf({ password: PASSWORD }), signInWritesOnce: true, secretsFromHoike: true,

@@ -83,7 +83,7 @@ const jobOf = (n: number): Extract<ClaimResponse, { status: 'job' }> => ({
     contract: CONTRACT_VERSION, jobId: `job${String(n)}`, leaseId: `lease${String(n)}`, kind: 'journey', capture: 'light', maxSeconds: 60,
     target: { product: { id: 'p' }, environment: { id: 'e', name: 's' }, baseUrl: 'https://x.test', baseUrls: {}, allowedOrigins: ['https://x.test'], refusedHosts: [] },
     signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules(['https://x.test']) }, browser: { device: 'Desktop' },
-    work: { journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [] },
+    work: { journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], steps: [] },
   } as unknown as Job,
 });
 
@@ -591,9 +591,9 @@ describe('serve, when Hoʻike offers a newer release', () => {
 
 describe('sending a picture', () => {
   const lease = { jobId: 'job1', leaseId: 'lease1' };
-  const picture = { step: 0, sha256: 'a'.repeat(64), image: { bytes: new Uint8Array([1, 2, 3]), contentType: 'image/png' as const } };
+  const picture = { step: 0, takenAt: 7, sha256: 'a'.repeat(64), image: { bytes: new Uint8Array([1, 2, 3]), contentType: 'image/png' as const } };
   const LINK = 'https://storage.example.test/k?sig=SECRETLINK';
-  const uploads = { uploads: [{ ref: 'picture', pictureId: 'shot_1', method: 'PUT', url: LINK, headers: { 'content-type': 'image/png', 'Content-Length': '3', 'x-sum': 'q' }, expiresAt: 1 }] };
+  const uploads = { uploads: [{ ref: 'picture', pictureId: 'shot_1', have: false, method: 'PUT', url: LINK, headers: { 'content-type': 'image/png', 'Content-Length': '3', 'x-sum': 'q' }, expiresAt: 1 }] };
   const clientOf = (answers: Array<() => Response>, behindProxy = false) => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const client = new RunnerClient({ baseUrl: 'https://hoike.example.test', key: KEY, behindProxy, fetch: (async (url: string, init: RequestInit) => { calls.push({ url, init }); return answers[Math.min(calls.length, answers.length) - 1]!(); }) as unknown as typeof fetch });
@@ -603,10 +603,16 @@ describe('sending a picture', () => {
 
   it('puts the bytes at the link with the headers it came with, and never the key', async () => {
     const { client, calls } = clientOf([link, () => new Response('')]);
-    expect(await client.sendPicture(lease, picture)).toBe('shot_1');
-    expect(JSON.parse(calls[0]!.init.body as string)).toMatchObject({ ...lease, files: [{ step: 0, bytes: 3, contentType: 'image/png', sha256: picture.sha256 }] });
+    expect(await client.sendPicture(lease, picture)).toEqual({ pictureId: 'shot_1', sent: true });
+    expect(JSON.parse(calls[0]!.init.body as string)).toMatchObject({ ...lease, files: [{ step: 0, bytes: 3, contentType: 'image/png', sha256: picture.sha256, takenAt: 7 }] });
     expect(calls[1]).toMatchObject({ url: LINK, init: { method: 'PUT', body: picture.image.bytes, redirect: 'error' } });
     expect(calls[1]!.init.headers).toEqual({ 'content-type': 'image/png', 'x-sum': 'q' });
+  });
+
+  it('sends no bytes when Hoʻike has them already', async () => {
+    const { client, calls } = clientOf([() => Response.json({ uploads: [{ ref: 'picture', pictureId: 'shot_2', have: true }] })]);
+    expect(await client.sendPicture(lease, picture)).toEqual({ pictureId: 'shot_2', sent: false });
+    expect(calls).toHaveLength(1);
   });
 
   it('says why it is not there, and never the link', async () => {

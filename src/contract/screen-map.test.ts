@@ -19,7 +19,7 @@ const job = (change: (j: Raw) => void = () => undefined): Raw => {
     target: { product: { id: 'books' }, environment: { id: 'env', name: 'staging' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE], refusedHosts: [] },
     signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
     work: {
-      journeyId: 'j1', name: 'Look at a book', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [],
+      journeyId: 'j1', name: 'Look at a book', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [],
       steps: [{ event: { kind: 'navigate', payload: '/books' } }, { event: { kind: 'click' }, targetName: 'Dune' }],
     },
   };

@@ -43,7 +43,7 @@ const jobOf = (n: number, product: string, name: string): Extract<ClaimResponse,
     target: { product: { id: product }, environment: { id: 'e', name: 's' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], refusedHosts: [] },
     signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' }, secrets: [name],
     work: {
-      journeyId: 'j', name: 'type it', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [],
+      journeyId: 'j', name: 'type it', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [],
       steps: [{ event: { kind: 'navigate', payload: '/login' } }, { event: { kind: 'fill', payload: `{{secret.${name}}}` }, targetName: 'Password' }],
     },
   } as unknown as Job,

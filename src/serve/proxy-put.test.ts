@@ -87,7 +87,7 @@ const jobAt = (url: string): unknown => ({
   contract: CONTRACT_VERSION, jobId: 'jr_1', leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 60,
   target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging' }, baseUrl: url, baseUrls: { web: url }, allowedOrigins: [url], refusedHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([url]) }, browser: { device: 'Desktop' },
-  work: { journeyId: 'j1', versionId: 'jv_1', name: 'Look', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [{ event: { kind: 'navigate', payload: '/a' } }] },
+  work: { journeyId: 'j1', versionId: 'jv_1', name: 'Look', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], steps: [{ event: { kind: 'navigate', payload: '/a' } }] },
 }) as unknown as Job;
 const eai = async (): Promise<never> => { throw Object.assign(new Error('x'), { code: 'EAI_AGAIN' }); };
 

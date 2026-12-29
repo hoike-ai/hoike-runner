@@ -24,7 +24,7 @@ const jobOf = (path: string, over: { capture?: 'light' | 'full' } = {}): Job => 
   target: { product: { id: 'p' }, environment: { id: 'e', name: 's' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE], refusedHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
   work: {
-    journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, pictures: [], steps: [{ event: { kind: 'navigate', payload: path } }],
+    journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, steps: [{ event: { kind: 'navigate', payload: path } }],
     checks: [],
   },
 } as unknown as Job);
@@ -76,10 +76,14 @@ describe('a first page that never settles', () => {
 
 describe('a job\'s pictures', () => {
   it('go where the run sends them, and are named after the step', async () => {
-    const { finished, steps, pictures } = await run('/a', { capture: 'light' }, { keepPicture: async () => 'shot_1' });
+    const { finished, steps, pictures } = await run('/a', { capture: 'light' }, { keepPicture: async () => ({ pictureId: 'shot_1', sent: true }) });
     expect(steps[0]!.picture).toMatchObject({ kept: 'pending' });
-    expect(pictures).toMatchObject([[0, { kept: 'uploaded', pictureId: 'shot_1' }]]);
+    expect(pictures).toMatchObject([[0, { kept: 'stored', pictureId: 'shot_1' }]]);
     expect(finished.usage).toMatchObject({ picturesTaken: 1, picturesKept: 1 });
+    // Hoʻike has its exact bytes: nothing was sent.
+    const there = await run('/a', { capture: 'light' }, { keepPicture: async () => ({ pictureId: 'shot_2', sent: false }) });
+    expect(there.pictures).toMatchObject([[0, { kept: 'stored', pictureId: 'shot_2' }]]);
+    expect(there.finished.usage).toMatchObject({ picturesTaken: 1, picturesKept: 0, bytesUploaded: 0 });
   });
 
   it('that can be sent nowhere are said to be missing, and why', async () => {

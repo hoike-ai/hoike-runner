@@ -16,7 +16,7 @@ const jobOf = (kind: Kind, over: object = {}): Job => ({
   contract: CONTRACT_VERSION, jobId: 'job1', leaseId: 'lease1', kind, capture: 'light', maxSeconds: 60,
   target: { product: { id: 'p' }, environment: { id: 'e', name: 's' }, baseUrl: `${SITE}/start?token=abc`, baseUrls: { web: SITE }, allowedOrigins: [SITE], refusedHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
-  work: kind === 'reach' ? { role: 'anonymous' } : kind === 'crawl' ? { role: 'anonymous', startUrls: [`${SITE}/`], maxStates: 5, stopWhenFull: true, checks: [] } : { journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, pictures: [], steps: [{ event: { kind: 'navigate', payload: '/' } }], checks: [] },
+  work: kind === 'reach' ? { role: 'anonymous' } : kind === 'crawl' ? { role: 'anonymous', startUrls: [`${SITE}/`], maxStates: 5, stopWhenFull: true, checks: [] } : { journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, steps: [{ event: { kind: 'navigate', payload: '/' } }], checks: [] },
   ...over,
 } as unknown as Job);
 

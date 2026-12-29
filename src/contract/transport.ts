@@ -159,20 +159,29 @@ const uploadFile = z.object({
   contentType: z.enum(['image/png', 'image/jpeg']),
   bytes: z.number().int().min(1).max(RUNNER_LIMITS.pictureBytes),
   sha256: sha256Schema,
+  takenAt: timeSchema,
 }).strict();
 export const uploadRequestSchema = z.object({ contract, ...lease, files: z.array(uploadFile).min(1).max(RUNNER_LIMITS.uploadsPerRequest) }).strict()
   .refine((r) => new Set(r.files.map((f) => f.ref)).size === r.files.length, { message: 'two files have one ref', path: ['files'] });
+const answered = {
+  ref: idSchema,
+  /** What the step event calls the picture. */
+  pictureId: idSchema,
+};
 export const uploadResponseSchema = z.object({
-  uploads: z.array(z.object({
-    ref: idSchema,
-    /** What the step event calls the picture. */
-    pictureId: idSchema,
-    method: z.literal('PUT'),
-    url: z.string().url().max(8000).regex(/^https?:/, 'must be an http or https address'),
-    /** Sent as they are: they bind the link to this size, type and checksum. */
-    headers: z.record(z.string()),
-    expiresAt: timeSchema,
-  }).strict()),
+  uploads: z.array(z.discriminatedUnion('have', [
+    /** Hoʻike has a picture of this product with exactly this checksum, so nothing is sent. */
+    z.object({ ...answered, have: z.literal(true) }).strict(),
+    z.object({
+      ...answered,
+      have: z.literal(false),
+      method: z.literal('PUT'),
+      url: z.string().url().max(8000).regex(/^https?:/, 'must be an http or https address'),
+      /** Sent as they are: they bind the link to this size, type and checksum. */
+      headers: z.record(z.string()),
+      expiresAt: timeSchema,
+    }).strict(),
+  ])),
 }).strict();
 export type UploadRequest = z.infer<typeof uploadRequestSchema>;
 export type UploadResponse = z.infer<typeof uploadResponseSchema>;

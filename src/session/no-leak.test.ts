@@ -77,7 +77,7 @@ const journey = (): Job => ({
   contract: CONTRACT_VERSION, jobId: `job_${randomBytes(3).toString('hex')}`, leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 60,
   target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], refusedHosts: [] },
   signIn: recipe, secrets: ['owner_email', 'owner_password'], safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
-  work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [
+  work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { tag: 'hk000001' }, checks: [], steps: [
     { id: 's1', event: { kind: 'navigate', payload: '/' }, checks: [{ kind: 'text', contains: 'Your password is' }] },
   ] },
 } as unknown as Job);
@@ -104,7 +104,7 @@ describe('a password never leaks (PW1)', () => {
     for (let i = 0; i < 2; i++) {
       await execute(journey(), {
         signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); },
-        keepPicture: async (p: { image: ScreenshotImage }) => { pictures.push(Buffer.from(p.image.bytes)); return `pic_${String(pictures.length)}`; },
+        keepPicture: async (p: { image: ScreenshotImage }) => { pictures.push(Buffer.from(p.image.bytes)); return { pictureId: `pic_${String(pictures.length)}`, sent: true }; },
       } as never);
     }
     const ends = events.filter((e) => e.type === 'finished');
@@ -167,7 +167,7 @@ describe('a password never leaks (PW1)', () => {
     const execute = makeExecutor({ keyType: 'customer', version: '1', env: { HOME: home }, secrets: mine, createDriver, lookup: async () => [{ address: '93.184.216.34', family: 4 }], savedSessions: savedSessionsIn(join(home, '.config', 'hoike-runner', 'sessions')) });
     await execute(lockout(), {
       signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); },
-      keepPicture: async (p: { image: ScreenshotImage }) => { pictures.push(Buffer.from(p.image.bytes)); return `pic_${String(pictures.length)}`; },
+      keepPicture: async (p: { image: ScreenshotImage }) => { pictures.push(Buffer.from(p.image.bytes)); return { pictureId: `pic_${String(pictures.length)}`, sent: true }; },
     } as never);
     const end = events.find((e) => e.type === 'finished') as { status: string } | undefined;
     expect(end?.status, JSON.stringify(events.filter((e) => e.type !== 'step' || (e as { status: string }).status !== 'pass'))).toBe('passed');

@@ -89,7 +89,7 @@ describe.skipIf(!AB_BIN)('a protected preview, in a real browser', () => {
     },
     signIn, safety: { writes: 'none', rules: readOnlyRules([preview.origin]) }, browser: { device: 'Desktop' },
     work: {
-      journeyId: 'j', name: 'Look', role: 'steps' in signIn ? 'owner' : 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [
+      journeyId: 'j', name: 'Look', role: 'steps' in signIn ? 'owner' : 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], steps: [
         { id: 's1', event: { kind: 'navigate', payload: '/?again=1' }, checks: [{ kind: 'text', contains: 'All asked' }] },
         { id: 's2', event: { kind: 'navigate', payload: '/echo' }, checks: [{ kind: 'text', contains: HEADER }] },
       ],
@@ -108,7 +108,7 @@ describe.skipIf(!AB_BIN)('a protected preview, in a real browser', () => {
     const pictures: string[] = [];
     const execute = makeExecutor({ keyType: 'customer', version: '1', env: priv.env, createDriver, secrets: secretStoreOf({ preview_bypass: value, owner_password: PASSWORD }), savedSessions: savedSessionsIn(join(dir, 'sessions')) });
     await watchingProcesses(execute(job, {
-      signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); }, keepPicture: async () => { pictures.push('kept'); return `pic_${String(pictures.length)}`; },
+      signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); }, keepPicture: async () => { pictures.push('kept'); return { pictureId: `pic_${String(pictures.length)}`, sent: true }; },
     } as never));
     expect(leaked(JSON.stringify(events))).toEqual([]);
     return { finished: events.at(-1) as Extract<JobEvent, { type: 'finished' }>, steps: events.filter((e): e is StepEvent => e.type === 'step'), pictures };

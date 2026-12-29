@@ -42,7 +42,7 @@ const jobOf = (over: { kind?: 'journey' | 'sweep'; steps?: unknown[]; locked?: b
   },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
   work: {
-    journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [],
+    journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [],
     steps: over.steps ?? [{ event: { kind: 'navigate', payload: '/a' }, checks: [{ kind: 'text', contains: 'not there' }] }, { event: { kind: 'scroll' } }],
   },
 } as unknown as Job);
@@ -51,7 +51,7 @@ async function run(job: Job, browser = new Browser()) {
   const events: JobEvent[] = [];
   let kept = 0;
   const execute = makeExecutor({ keyType: 'customer', version: '1.0.0', env: {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }], secrets: secretStoreOf({ preview_bypass: VALUE }), createDriver: () => browser });
-  await execute(job, { emit: async (e: JobEvent) => { events.push(e); }, signal: new AbortController().signal, lost: false, exchange: async () => ({ state: 'lost', commands: [] }), keepPicture: async () => `pic_${String(++kept)}` } as never);
+  await execute(job, { emit: async (e: JobEvent) => { events.push(e); }, signal: new AbortController().signal, lost: false, exchange: async () => ({ state: 'lost', commands: [] }), keepPicture: async () => ({ pictureId: `pic_${String(++kept)}`, sent: true }) } as never);
   for (const e of events) expect(acceptEvent(JSON.parse(JSON.stringify(e)))).toMatchObject({ ok: true });
   return { events, steps: events.filter((e): e is StepEvent => e.type === 'step'), finished: events.at(-1) as Extract<JobEvent, { type: 'finished' }> };
 }
@@ -79,7 +79,7 @@ describe('a job whose capture is compare', () => {
     expect(finished).toMatchObject({ status: 'error', summary: { brokenAtStep: 0 } });
     expect(steps).toHaveLength(1);
     expect([steps[0]!.picture?.kept, steps[0]!.measurement]).toEqual(['pending', undefined]);
-    expect(events.at(-2)).toMatchObject({ type: 'picture', step: 0, picture: { kept: 'uploaded', why: 'always_kept' } });
+    expect(events.at(-2)).toMatchObject({ type: 'picture', step: 0, picture: { kept: 'stored' } });
   }, 30_000);
 });
 

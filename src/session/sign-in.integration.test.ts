@@ -97,7 +97,7 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
       contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 100, secrets: ['owner_email', 'owner_password'],
       target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging' }, baseUrl: `${app.origin}/`, baseUrls: { web: `${app.origin}/` }, allowedOrigins: [app.origin], refusedHosts: [] },
       signIn: { how: 'recipe', role: 'owner', steps, doneWhen, origins: [] }, safety: { writes: 'none', rules: readOnlyRules([app.origin]) }, browser: { device: 'Desktop' },
-      work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [
+      work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { tag: 'hk000001' }, checks: [], steps: [
         { id: 's1', event: { kind: 'navigate', payload: '/?again=1' }, checks: [{ kind: 'text', contains: 'Your password is' }] },
         { id: 's2', event: { kind: 'click' }, targetName: 'Add a book' },
       ] },
@@ -118,7 +118,7 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
       contract: CONTRACT_VERSION, jobId: id, leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 100, secrets: ['owner_email', 'owner_password'],
       target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging' }, baseUrl: `${app.origin}/`, baseUrls: { web: `${app.origin}/` }, allowedOrigins: [app.origin], refusedHosts: [] },
       signIn: { how: 'recipe', role: 'owner', steps, doneWhen, origins: [] }, safety: { writes: 'none', rules: readOnlyRules([app.origin]) }, browser: { device: 'Desktop' },
-      work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [
+      work: { journeyId: 'j', name: 'Look', role: 'owner', window: {}, templates: { tag: 'hk000001' }, checks: [], steps: [
         { id: 's1', event: { kind: 'navigate', payload: '/?again=1' }, checks: [{ kind: 'text', contains: 'Your password is' }] },
       ] },
     } as unknown as Job);

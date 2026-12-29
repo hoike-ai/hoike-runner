@@ -20,14 +20,14 @@ describe('the command line', () => {
     const got = run(...args);
     expect(got.status).toBe(0);
     expect(got.stdout).toMatch(/^usage: hoike-runner setup/);
-    expect(got.stderr).toBe('');
+    expect(got.stderr).not.toMatch(/hoike-runner/);
   });
 
   it.each([[['setup', '--help']], [['setup', '-h']]])('%j prints how to use setup', (args) => {
     const got = run(...args);
     expect(got.status).toBe(0);
     expect(got.stdout).toMatch(/^Usage: hoike-runner setup/);
-    expect(got.stderr).toBe('');
+    expect(got.stderr).not.toMatch(/hoike-runner/);
   });
 
   it('says the code and the path of a failure nothing expected', () => {

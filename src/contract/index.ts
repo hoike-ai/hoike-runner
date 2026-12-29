@@ -5,11 +5,11 @@ export * from './sign-in.js';
 export * from './job.js';
 export { COMPARE_LIMITS, LAYOUT_PINS, type CompareSettings, type LayoutItem, type LayoutPin } from './compare.js';
 export {
-  MAX_WRITES_LISTED, PICTURE_REASONS, eventKey, jobEventSchema,
+  MAX_WRITES_LISTED, eventKey, jobEventSchema,
   type FinishedEvent, type JobEvent, type PageElement, type ReachResult, type ReportedObservation, type ScreenCheckOutcome, type StartedEvent, type PendingPicture, type PictureEvent, type StepEvent, type StepPicture, type Visit, type Written,
 } from './result.js';
 export * from './transport.js';
 export * from './session.js';
 export * from './accept.js';
 export { REFUSAL_CODES, type Refusal, type RefusalCode } from './parts.js';
-export { lastPictureSchema, pictureFingerprintSchema, type PictureFingerprint, type RefusedAddress } from './shared.js';
+export { type RefusedAddress } from './shared.js';

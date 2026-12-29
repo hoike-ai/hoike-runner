@@ -46,7 +46,7 @@ const jobOf = (header = 'x-vercel-protection-bypass'): Job => ({
   },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE, 'https://api.acme.test']) }, browser: { device: 'Desktop' },
   work: {
-    journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [],
+    journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [],
     steps: [{ event: { kind: 'scroll' } }, { event: { kind: 'navigate', payload: '/echo' } }],
   },
 } as unknown as Job);
@@ -70,7 +70,7 @@ describe('a journey on a protected preview', () => {
     });
     await execute(o.job ?? jobOf(), {
       emit: async (e: JobEvent) => { events.push(e); }, signal: new AbortController().signal, lost: false, exchange: async () => ({ state: 'lost', commands: [] }),
-      keepPicture: async (p: { step: number }) => { pictures.push(p.step); return `pic_${String(pictures.length)}`; },
+      keepPicture: async (p: { step: number }) => { pictures.push(p.step); return { pictureId: `pic_${String(pictures.length)}`, sent: true }; },
     } as never);
     expect(leaked(JSON.stringify(events)), 'events').toEqual([]);
     return { browser, started, pictures, steps: events.filter((e): e is StepEvent => e.type === 'step'), finished: events.at(-1) as Extract<JobEvent, { type: 'finished' }> };

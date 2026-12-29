@@ -10,7 +10,8 @@ import { sentElsewhere } from '../net/refused-address.js';
 import { scrubAddress } from '../replay/scrub.js';
 import { OutsideEnvironmentError } from '../screens/origin-guard.js';
 import { browserStopped } from '../session/stopped.js';
-import { pageOf, pictureOf, type PictureSink } from './journey.js';
+import { pageOf } from './journey.js';
+import { keepPicture, takeCounted, type PictureSink } from './picture.js';
 import { measureStep, type Measuring } from './measure.js';
 
 // The runner's half of a crawl: it follows links in a browser that is already open and signed in, and says what it found as the contract's events: a `step` for each page it
@@ -68,7 +69,7 @@ export interface CrawlJobDeps {
 }
 
 /** What was taken of a page while the browser was on it. */
-interface Seen { started: number; judged: number; picture?: StepPicture; measurement?: StepEvent['measurement'] }
+interface Seen { started: number; judged: number; picture?: StepEvent['picture']; measurement?: StepEvent['measurement'] }
 
 /** Runs the job and emits `started`, a `step` for each page found, and `finished`, which it also returns. */
 export async function runCrawlJob(job: CrawlJob, deps: CrawlJobDeps): Promise<FinishedEvent> {
@@ -114,7 +115,11 @@ export async function runCrawlJob(job: CrawlJob, deps: CrawlJobDeps): Promise<Fi
     found++;
     const started = now();
     // The picture first, then the measurement, which scrolls the page.
-    const picture = deps.pictures !== undefined ? await pictureOf(deps.pictures, driver, snapshot, step, true, usage) : undefined;
+    let picture: StepEvent['picture'];
+    if (deps.pictures !== undefined) {
+      const taken = await takeCounted(driver, snapshot, true, usage);
+      picture = 'kept' in taken ? taken : await keepPicture(deps.pictures, step, taken, usage);
+    }
     let measurement: StepEvent['measurement'];
     if (measure !== undefined && !measured.has(page.budget)) {
       measured.add(page.budget);

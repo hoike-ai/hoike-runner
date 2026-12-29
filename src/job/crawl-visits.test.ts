@@ -232,7 +232,7 @@ describe('how a crawl spends its pages', () => {
       const out: string[] = [];
       const s = site({ '/': { links: numbered(3, 'lessons') } });
       await runCrawlJob(job({ capture: 'review' }), {
-        driver: s.driver, runner: { version: '1.0.0', where: 'customer' }, pictures: { keep: async () => 'shot_1' }, measuring: {} as never,
+        driver: s.driver, runner: { version: '1.0.0', where: 'customer' }, pictures: { keep: async () => ({ pictureId: 'shot_1', sent: true }) }, measuring: {} as never,
         emit: async (e) => { if (e.type === 'step' && e.measurement !== undefined) { out.push(e.visits![0]!.address.replace(SITE, '')); return { measurementUsed: used }; } return undefined; },
       });
       return out;

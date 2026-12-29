@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { CompareSettings, LayoutItem } from '../contract/compare.js';
 import type { ReviewSettings } from '../contract/job.js';
 import type { StepMeasurement } from '../contract/result.js';
@@ -12,7 +11,7 @@ import { measureForCompare, type CompareDeps } from '../review/measure/compare-s
 import type { MeasureDeps, ScreenMeasured } from '../review/measure/screen.js';
 import { boundElements, measureScreen } from '../review/measure/screen.js';
 import { scrubBundle } from '../review/measure/scrub-bundle.js';
-import type { PictureSink } from './journey.js';
+import { sha256Of, type PictureSink } from './picture.js';
 
 // The runner's half of a review capture, as a job's step event carries it: measure the page the step landed on, keep its screenshots through the
 // picture sink, and say what was seen as the contract's `measurement`. The checks' rubric and every row are Hoʻike's.
@@ -47,11 +46,12 @@ export async function measureStep(measuring: Measuring, input: MeasureStepInput)
     return undefined;
   }
   if (m === undefined) return undefined;
+  const takenAt = Date.now();
   const gaps = [...m.gaps];
   const segments: StepMeasurement['segments'] = [];
   for (const { index, scrollY, image } of m.images) {
     try {
-      const pictureId = await pictures.keep({ step, image, sha256: createHash('sha256').update(image.bytes).digest('hex') });
+      const { pictureId } = await pictures.keep({ step, image, sha256: sha256Of(image), takenAt });
       segments.push({ index, scrollY, pictureId, ...(image.width !== undefined && image.height !== undefined ? { image: { width: image.width, height: image.height } } : {}) });
     } catch {
       gaps.push({ code: 'capture_failed', detail: `the screenshot at ${String(scrollY)} px was not stored` });

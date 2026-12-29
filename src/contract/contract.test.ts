@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LookupAll } from '../net/public-address.js';
 import {
   CONTRACT_VERSION, MIN_CONTRACT_VERSION, DEFAULT_RUNNER_SETTINGS, NEVER_OVERRIDABLE, acceptEvent, acceptJob, addressVerdict, checkRunnerVersion, claimRequestSchema, claimResponseSchema, classifyRequest,
-  directUseVerdict, eventKey, eventsRequestSchema, guardSpecOf, heartbeatRequestSchema, heartbeatResponseSchema, jobSchema, pictureFingerprintSchema, readOnlyRules, runnerSettingsSchema,
+  directUseVerdict, eventKey, eventsRequestSchema, guardSpecOf, heartbeatRequestSchema, heartbeatResponseSchema, jobSchema, readOnlyRules, runnerSettingsSchema,
   MAX_JOB_SECRETS, liveOnSameHost, secretsFoundIn, secretsNamed, secretsTypedBy, siteMarking, signInSchema, uploadRequestSchema, uploadResponseSchema, writeModeVerdict, writePolicyOf, type AcceptContext, type RequestRules, type RunnerSettings,
 } from './index.js';
 
@@ -21,7 +21,7 @@ const job = (change: (j: Raw) => void = () => undefined): Raw => {
     safety: { writes: 'none', rules: readOnlyRules([SITE]) },
     browser: { device: 'Desktop' },
     work: {
-      journeyId: 'j1', versionId: 'jv_1', name: 'Look at a book', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [],
+      journeyId: 'j1', versionId: 'jv_1', name: 'Look at a book', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [],
       steps: [{ event: { kind: 'navigate', payload: '/books' } }, { event: { kind: 'click' }, targetName: 'Dune' }],
     },
   };
@@ -54,11 +54,11 @@ describe('versions', () => {
     expect(checkRunnerVersion({ contract: 4, version: '2.0.0' }, policy)).toMatchObject({ ok: false, code: 'runner_too_new' });
   });
 
-  it('a runner that says no stages of a step (contract 12, and any before it) is told to update', () => {
-    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([13, 13]);
-    for (const contract of [7, 8, 9, 10, 11, 12]) expect(checkRunnerVersion({ contract, version: '1.0.0' }), String(contract)).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
-    expect(checkRunnerVersion({ contract: 13, version: '1.0.0' })).toEqual({ ok: true });
-    expect(checkRunnerVersion({ contract: 14, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
+  it('a runner that says a picture is the same as one that only looks alike (contract 13, and any before it) is told to update', () => {
+    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([14, 14]);
+    for (const contract of [7, 8, 9, 10, 11, 12, 13]) expect(checkRunnerVersion({ contract, version: '1.0.0' }), String(contract)).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
+    expect(checkRunnerVersion({ contract: 14, version: '1.0.0' })).toEqual({ ok: true });
+    expect(checkRunnerVersion({ contract: 15, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
   });
 
   it('a job has none of the fields that only older runners needed', async () => {
@@ -412,29 +412,27 @@ describe('events and transport', () => {
     ]) expect(acceptEvent(step(leak)), JSON.stringify(leak)).toMatchObject({ ok: false, code: 'invalid' });
   });
 
-  it('checks a fingerprint\'s size, and takes a picture that is new, the same or missing', () => {
-    const fingerprint = { method: 1, image: { width: 2, height: 1 }, columns: 2, rows: 1, colors: 'ffffff000000', text: SHA, sig: 's' };
-    expect(pictureFingerprintSchema.safeParse(fingerprint).success).toBe(true);
-    expect(pictureFingerprintSchema.safeParse({ ...fingerprint, colors: 'ffffff' }).success).toBe(false);
-    for (const picture of [{ kept: 'uploaded', pictureId: 'shot_1', sha256: SHA, bytes: 9, fingerprint, why: 'first' }, { kept: 'same', sameAs: 'shot_0' }, { kept: 'none', reason: 'the browser closed' }]) {
+  it('takes a picture that is stored, by the checksum of its bytes, or missing, and none that only looks like another', () => {
+    for (const picture of [{ kept: 'stored', pictureId: 'shot_1', sha256: SHA, bytes: 9 }, { kept: 'none', reason: 'the browser closed' }]) {
       expect(acceptEvent(step({ picture })).ok).toBe(true);
       const later = acceptEvent({ contract: CONTRACT_VERSION, jobId: 'jr_1', type: 'picture', at: 4, step: 0, picture });
       expect(later.ok && eventKey(later.event)).toBe('jr_1:picture:0');
     }
+    for (const picture of [{ kept: 'same', sameAs: 'shot_0' }, { kept: 'stored', pictureId: 'shot_1', bytes: 9 }, { kept: 'stored', pictureId: 'shot_1', sha256: SHA, bytes: 9, why: 'unchanged' }]) expect(acceptEvent(step({ picture })).ok, JSON.stringify(picture)).toBe(false);
   });
 
   it('takes a pending picture in a step only, with what is on it, and no picture mode', () => {
     const picture = { kept: 'pending', image: { width: 2, height: 1 }, viewport: { width: 2, height: 1 }, boxes: { 'button:ok': { x: 0, y: 0, width: 1, height: 1 } }, hidden: ['link:home'] };
     expect(acceptEvent(step({ picture })).ok).toBe(true);
     expect(acceptEvent({ contract: CONTRACT_VERSION, jobId: 'jr_1', type: 'picture', at: 4, step: 0, picture }).ok).toBe(false);
-    expect(acceptEvent(step({ picture: { kept: 'uploaded', pictureId: 'shot_1', sha256: SHA, bytes: 9, why: 'first', wouldDrop: true } })).ok).toBe(false);
+    expect(acceptEvent(step({ picture: { kept: 'stored', pictureId: 'shot_1', sha256: SHA, bytes: 9, wouldDrop: true } })).ok).toBe(false);
     expect(jobSchema.safeParse({ ...job(), work: { ...(job() as { work: Raw }).work, pictureMode: 'on' } }).success).toBe(false);
   });
 
   it('carries claims, heartbeats, batches and uploads through JSON unchanged', () => {
     const ids = { contract: CONTRACT_VERSION, jobId: 'jr_1', leaseId: 'lease_1' };
     const finished = { contract: CONTRACT_VERSION, jobId: 'jr_1', type: 'finished', at: 9, status: 'passed', summary: { steps: 1, failed: false, failedSteps: [] }, usage };
-    const file = { ref: 'a', step: 0, contentType: 'image/png', bytes: 10, sha256: SHA };
+    const file = { ref: 'a', step: 0, contentType: 'image/png', bytes: 10, sha256: SHA, takenAt: 5 };
     const messages = [
       [claimRequestSchema, { contract: CONTRACT_VERSION, runner: { version: '0.1.0', platform: 'linux/arm64' }, kinds: ['journey'], free: 1, waitMs: 25_000 }],
       [claimResponseSchema, { status: 'none' }],
@@ -443,7 +441,7 @@ describe('events and transport', () => {
       [heartbeatResponseSchema, { jobs: [{ jobId: 'jr_1', leaseId: 'lease_1', state: 'cancel' }] }],
       [eventsRequestSchema, { ...ids, events: [step(), finished] }],
       [uploadRequestSchema, { ...ids, files: [file] }],
-      [uploadResponseSchema, { uploads: [{ ref: 'a', pictureId: 'shot_1', method: 'PUT', url: 'https://bucket.example/x?sig=1', headers: { 'content-length': '10' }, expiresAt: 99 }] }],
+      [uploadResponseSchema, { uploads: [{ ref: 'b', pictureId: 'shot_2', have: true }, { ref: 'a', pictureId: 'shot_1', have: false, method: 'PUT', url: 'https://bucket.example/x?sig=1', headers: { 'content-length': '10' }, expiresAt: 99 }] }],
     ] as const;
     for (const [schema, message] of messages) expect(schema.parse(JSON.parse(JSON.stringify(message)))).toEqual(message);
     expect(claimRequestSchema.safeParse({ ...messages[0][1], keyType: 'customer' }).success).toBe(false);

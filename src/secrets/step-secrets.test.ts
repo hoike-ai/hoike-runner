@@ -38,7 +38,7 @@ const jobOf = (steps: JourneyStep[], secrets?: string[]): Job => ({
   target: { product: { id: 'p' }, environment: { id: 'e', name: 's' }, baseUrl: `${SITE}/`, baseUrls: { web: `${SITE}/` }, allowedOrigins: [SITE], refusedHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
   ...(secrets !== undefined ? { secrets } : {}),
-  work: { journeyId: 'j', name: 'lockout', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps },
+  work: { journeyId: 'j', name: 'lockout', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], steps },
 } as unknown as Job);
 
 async function run(job: Job, o: { secrets?: SecretStore; keyType?: 'customer' | 'hosted' } = {}) {

@@ -19,7 +19,7 @@ const jobOf = (origins: string[], steps = STEPS): Job => ({
   target: { product: { id: 'p' }, environment: { id: 'e', name: 'staging' }, baseUrl: `${APP}/`, baseUrls: { web: `${APP}/` }, allowedOrigins: origins, refusedHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, secrets: ['app_password'], safety: { writes: 'none', rules: readOnlyRules(origins) }, browser: { device: 'Desktop' },
   work: {
-    journeyId: 'j', name: 'sign in', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, pictures: [], checks: [],
+    journeyId: 'j', name: 'sign in', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [],
     steps,
   },
 } as unknown as Job);

@@ -15,7 +15,7 @@ import type { ReviewDevice } from '../review/contracts/device.js';
 import { parseBundleResult, type BundleResult } from '../review/measure/result.js';
 import { COMPARE_LIMITS, REVIEW_SEGMENTS, layoutSchema } from './compare.js';
 import { countSchema, idSchema, objectOf, sha256Schema, timeSchema, type SchemaOf } from './parts.js';
-import { box, engineEvent, landmark, pictureFingerprintSchema, refusedAddress, sizeSchema } from './shared.js';
+import { box, engineEvent, landmark, refusedAddress, sizeSchema } from './shared.js';
 import { CONTRACT_VERSION } from './version.js';
 
 // The result: `started`, one `step` for each step, and `finished`; while a journey's step runs, a `stage` for each stage it reaches; and after it, a `picture` for its picture. The runner reports what it saw; Hoʻike decides what counts. Every object is
@@ -96,9 +96,6 @@ const guardIds = [...GUARD_NAMES.map((g) => `guard:${g}`)] as [string, ...string
 export const guardSkip = objectOf<GuardSkip>()({ id: z.enum(guardIds), mode: z.enum(['warn', 'off']), source: z.enum(['step', 'context', 'flag']) });
 export const matchedBranch = objectOf<MatchedBranch>()({ in: z.string(), branch: z.number().int(), of: z.number().int(), label: z.string() });
 
-/** Why a picture matters (M2). */
-export const PICTURE_REASONS = ['step_failed', 'before_failure', 'first', 'structure_changed', 'pixels_changed', 'text_changed', 'always_kept'] as const;
-
 /** Where things are on a picture. */
 const shownFields = {
   image: sizeSchema.optional(),
@@ -109,26 +106,23 @@ const shownFields = {
   hidden: z.array(z.string()).optional(),
 };
 
-/** What became of a picture: uploaded, the same as one Hoʻike has, or none. */
+/** What became of a picture: stored, or none. */
 const pictureOutcomes = [
   z.object({
-    kept: z.literal('uploaded'),
-    /** From the answer to the upload request. Hoʻike chose it, and the storage key behind it. */
+    kept: z.literal('stored'),
+    /** From the answer to the upload request, whether the bytes were asked for or Hoʻike had them. Hoʻike chose it, and the storage key behind it. */
     pictureId: idSchema,
     sha256: sha256Schema,
     bytes: z.number().int().min(1),
     /** Absent when the step said it already. */
     ...shownFields,
-    fingerprint: pictureFingerprintSchema.optional(),
-    why: z.enum(PICTURE_REASONS),
   }).strict(),
-  z.object({ kept: z.literal('same'), sameAs: idSchema, /** What the picture would have weighed, for the usage record of a picture that was taken and not kept. */ bytes: z.number().int().min(1).optional() }).strict(),
   z.object({ kept: z.literal('none'), reason: z.string() }).strict(),
 ] as const;
 const picture = z.discriminatedUnion('kept', [...pictureOutcomes]);
 export type StepPicture = z.infer<typeof picture>;
 
-/** A picture that was taken, and what is on it. What becomes of it follows in a `picture` event, so the step waits for neither an upload nor the next step. */
+/** A picture that was taken, and what is on it. What becomes of it follows in a `picture` event, so the step does not wait for an upload. */
 const pendingPicture = z.object({ kept: z.literal('pending'), ...shownFields }).strict();
 export type PendingPicture = z.infer<typeof pendingPicture>;
 

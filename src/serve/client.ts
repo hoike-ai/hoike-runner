@@ -2,7 +2,7 @@ import {
   CONTRACT_VERSION, claimResponseSchema, eventsResponseSchema, heartbeatResponseSchema, releaseResponseSchema, sessionResponseSchema, signInNamesResponseSchema, uploadResponseSchema,
   type ClaimRequest, type ClaimResponse, type EventsResponse, type HeartbeatResponse, type JobEvent, type ReleaseResponse, type RunnerInfo, type SessionAnswer, type SessionResponse, type SignInNeed,
 } from '../contract/index.js';
-import type { PictureSink } from '../picture/keeper.js';
+import type { KeptPicture, PictureSink } from '../job/picture.js';
 import { sendThroughProxy } from './proxy-put.js';
 
 // The runner's side of `/runner/v1`: five POSTs with the key in `Authorization`. It never sends the key anywhere else and never puts it in an error. A picture's bytes go to the
@@ -151,10 +151,13 @@ export class RunnerClient {
     return parsed.data;
   }
 
-  /** Asks for a link and puts the picture there. Gives the picture's id, which a step's event names; Hoʻike then checks that it is really there. */
-  async sendPicture(lease: { jobId: string; leaseId: string }, { step, image, sha256 }: Parameters<PictureSink['keep']>[0], signal?: AbortSignal): Promise<string> {
+  /**
+   * Names the picture by its checksum, and puts its bytes where Hoʻike says, unless it has them. Gives the picture's id, which a step's event names; Hoʻike then checks that
+   * what was sent is really there.
+   */
+  async sendPicture(lease: { jobId: string; leaseId: string }, { step, image, sha256, takenAt }: Parameters<PictureSink['keep']>[0], signal?: AbortSignal): Promise<KeptPicture> {
     const { contentType, bytes } = image;
-    const { status, json } = await this.post('uploads', { contract: CONTRACT_VERSION, ...lease, files: [{ ref: 'picture', step, contentType, bytes: bytes.byteLength, sha256 }] }, signal);
+    const { status, json } = await this.post('uploads', { contract: CONTRACT_VERSION, ...lease, files: [{ ref: 'picture', step, contentType, bytes: bytes.byteLength, sha256, takenAt }] }, signal);
     // A block in the way is tried again; a refused key is said as before, as a picture that got no link.
     try { checkAccess(status, json); } catch (err) { if (err instanceof Blocked) throw err; }
     if (status >= 500 && status !== 501) throw new Unavailable(`status ${String(status)}`);
@@ -162,6 +165,7 @@ export class RunnerClient {
     const parsed = uploadResponseSchema.safeParse(json);
     const link = parsed.success ? parsed.data.uploads[0] : undefined;
     if (link === undefined) throw new PictureNotSent('Hoʻike’s answer could not be read');
+    if (link.have) return { pictureId: link.pictureId, sent: false };
     // Node's `fetch` goes through no proxy, and Hoʻike's own runner has no other way out.
     const viaProxy = this.opts.behindProxy === true && new URL(link.url).origin !== new URL(this.opts.baseUrl).origin;
     if (viaProxy && this.opts.egressProxy === undefined) throw new PictureNotSent('this runner can’t reach picture storage through its egress proxy yet');
@@ -177,7 +181,7 @@ export class RunnerClient {
       }
       if (status >= 500) throw new Unavailable(`picture storage answered ${String(status)}`);
       if (status < 200 || status > 299) throw new PictureNotSent(`storage answered ${String(status)}`);
-      return link.pictureId;
+      return { pictureId: link.pictureId, sent: true };
     }
     let res: Response;
     try {
@@ -188,7 +192,7 @@ export class RunnerClient {
     await res.body?.cancel().catch(() => undefined);
     if (res.status >= 500) throw new Unavailable(`picture storage answered ${String(res.status)}`);
     if (!res.ok) throw new PictureNotSent(`storage answered ${String(res.status)}`);
-    return link.pictureId;
+    return { pictureId: link.pictureId, sent: true };
   }
 
   /** A live session's commands and answers. `lost` is an answer here too. */

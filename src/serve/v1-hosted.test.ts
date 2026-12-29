@@ -11,7 +11,7 @@ const job = {
   contract: CONTRACT_VERSION, jobId: 'jr_1', leaseId: 'lease_1', kind: 'journey', capture: 'full', maxSeconds: 60,
   target: { product: { id: 'books' }, environment: { id: 'books-staging', name: 'staging' }, baseUrl: SITE, baseUrls: { web: SITE }, allowedOrigins: [SITE], refusedHosts: [] },
   signIn: { how: 'visitor', role: 'anonymous' }, safety: { writes: 'none', rules: readOnlyRules([SITE]) }, browser: { device: 'Desktop' },
-  work: { journeyId: 'j1', versionId: 'jv_1', name: 'Look', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [{ event: { kind: 'navigate', payload: '/a' } }] },
+  work: { journeyId: 'j1', versionId: 'jv_1', name: 'Look', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], steps: [{ event: { kind: 'navigate', payload: '/a' } }] },
 } as unknown as Job;
 const spec: FixtureSpec = { start: 'a', states: [{ sig: 'a', url: `${SITE}/a`, elements: [{ ref: 'e1', role: 'heading', name: 'A' }] }], transitions: [] };
 

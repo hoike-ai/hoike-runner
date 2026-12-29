@@ -1,7 +1,7 @@
 import { JOB_KINDS, RUNNER_LIMITS, type ClaimResponse, type FinishedEvent, type Job, type JobEvent, type RunnerInfo, type RunnerUpdate, type SessionAnswer, type SessionResponse } from '../contract/index.js';
 import type { UpdateOutcome } from '../update/update.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
-import type { PictureSink } from '../picture/keeper.js';
+import type { PictureSink } from '../job/picture.js';
 import { secretStoreOf, type SecretStore } from '../secrets/store.js';
 import { Blocked, BLOCKED_WORDS, KeyRefused, PictureNotSent, RequestRefused, Unavailable, type RunnerClient } from './client.js';
 import type { ServeConfig } from './config.js';
