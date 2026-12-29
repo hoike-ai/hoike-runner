@@ -25,7 +25,7 @@ export async function linkLeavesEnvironment(
   try {
     href = await driver.hrefOf(ref);
   } catch (err) {
-    return { leaves: true, why: `could not read where this link goes: ${err instanceof Error ? err.message : String(err)}` };
+    return { leaves: true, why: `could not read where this link goes (${err instanceof Error ? err.name : 'error'})` };
   }
   if (href === undefined) return { leaves: false };
   return isAllowedUrl(href, allowedOrigins) ? { leaves: false, href } : { leaves: true, href, why: `it leads to ${withoutQuery(href)}` };

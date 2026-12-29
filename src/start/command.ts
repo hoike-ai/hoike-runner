@@ -3,13 +3,13 @@
 /** The one agent-browser this runner is verified against (the snapshot parser reads its output). */
 export const AGENT_BROWSER_VERSION = '0.27.0';
 // Pinned to one reviewed commit of the public runner: a later push there can't reach customers until this changes.
-export const RUNNER_PACKAGE = 'https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/b6805b2a73639ef167db0ac177d565e4d7ddf2e4';
+export const RUNNER_PACKAGE = 'https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/da04619257a09236a52dd9f0c5a451abbd015925';
 // The source commit that release was exported from (its package.json says so, in `hoikeRunner.source`). Changed with RUNNER_PACKAGE, always together: a runner whose own source
 // differs is offered RUNNER_PACKAGE, and refuses it unless what it installs says this.
-export const RUNNER_SOURCE = 'a045092eb4b2ff8fdce407ff61d05ae4032d4603';
+export const RUNNER_SOURCE = '31f7ee54228315b3a39556e024874e98b6d05f66';
 // The release number that release was stamped with (`hoikeRunner.release`), changed with the two above. 0: exported before releases were numbered. A runner numbered higher is
 // newer than this Hoʻike knows, and is offered nothing.
-export const RUNNER_RELEASE = 20261228163714;
+export const RUNNER_RELEASE = 20261228221022;
 
 export interface StartCommandInput {
   /** The runner key (`hoike_rnk_…`). */

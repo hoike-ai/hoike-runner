@@ -3,10 +3,12 @@ import type { FinishedEvent, JobEvent, ReachResult, StartedEvent } from '../cont
 import type { RefusedAddress } from '../contract/shared.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import type { BrowserDriver } from '../core/driver.js';
+import { PageUnsettledError } from '../medium/browser/settle.js';
 import { isLoginWall } from '../net/login-wall.js';
 import { isAllowedUrl } from '../net/origin.js';
 import { sentElsewhere } from '../net/refused-address.js';
 import { scrubAddress } from '../replay/scrub.js';
+import { browserStopped, ranOutOfTime, type Load } from '../session/stopped.js';
 
 // A `reach` job: opens the environment's address as a visitor and says whether it got there, and if not, why, in words for a person. It clicks nothing and keeps no picture.
 
@@ -20,6 +22,12 @@ export interface ReachJobDeps {
   signal?: AbortSignal;
   /** What the runner's network refused since the last call. */
   takeRefused?: () => RefusedAddress[];
+  /** What the runner's network still waits for (`NetworkFence.waiting`). */
+  waiting?: () => Array<{ address: string; ms: number }>;
+  /** How busy this computer is. A seam for tests. */
+  load?: (() => Load) | undefined;
+  /** Told the browser's own error, for this computer's log. */
+  heard?: (err: unknown) => void;
 }
 
 /** The page's own answer: 0 when the browser can't say. */
@@ -34,11 +42,17 @@ async function look(job: ReachJob, deps: ReachJobDeps): Promise<ReachResult> {
     const where = deps.runner.where === 'customer' ? 'on the runner’s computer' : 'from the internet';
     return { ok: false, reason: `Nothing answered at ${origin}. Check that the app is running and that this address opens in a browser ${where}.` };
   };
+  const since = Date.now();
   try {
     await driver.open(job.target.baseUrl);
-  } catch {
+  } catch (err) {
+    if (!(err instanceof PageUnsettledError)) deps.heard?.(err);
+    // An address that is slow is not one where nothing answers. A page that keeps changing did open: it is read as it is.
+    if (ranOutOfTime(err)) {
+      return { ok: false, reason: browserStopped(err, { phase: 'open', address: job.target.baseUrl, since, keyType: deps.runner.where === 'hosted' ? 'hosted' : 'customer', waiting: deps.waiting?.(), load: deps.load }).message };
+    }
     // The browser's own words can hold the whole address, and say less than these.
-    return silent();
+    if (!(err instanceof PageUnsettledError)) return silent();
   }
   const { url } = await driver.snapshot();
   if (url === '' || url === 'about:blank' || url.startsWith('chrome-error:')) return silent();

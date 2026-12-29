@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ownFolder, runnerLogOf } from './files.js';
 import { askingRunner, type Runner, type Started } from './process.js';
@@ -31,6 +31,14 @@ export interface ServiceManager {
   pid(id: string): number | undefined;
   /** Writes the service file, registers it and starts it. */
   install(spec: ServiceSpec): Promise<{ ok: true } | { ok: false; why: string }>;
+  /** macOS: whether the service was registered before its file asked for an app's full speed (`FULL_SPEED`). */
+  slowed?(id: string): boolean;
+  /**
+   * Puts the file of a `slowed` service right and registers it again, by a process of its own because the service's own process asks. True when that is under way: this process is
+   * about to be stopped, and started again. Its file is right from then on, so it is asked for once. Throws, with the file as it was, when the file can't be written.
+   * `logFile`: where that process says what it did.
+   */
+  unslow?(id: string, logFile: string): boolean;
   /**
    * Stops it and unregisters it. False when nothing was registered. `fileFirst`: its file is removed before it is stopped, for the service whose own process asks (stopping it
    * ends that process, and the file must not outlive it). `self`: that process asks, so the stop is asked for and not waited for: waiting, it would hold up its own end until
@@ -53,16 +61,20 @@ export const runCommand: Exec = (command, args, how) => {
 
 export interface ManagerDeps {
   home: string; env: NodeJS.ProcessEnv; exec: Exec; sleep: (ms: number) => Promise<void>;
-  /** Runs a command in a process of its own, not waited for. Default: spawned detached, in its own session. */
-  detached?: (command: string, args: string[]) => void;
+  /** Runs a command in a process of its own, not waited for; what it prints is added to `logFile`. Default: spawned detached, in its own session. */
+  detached?: (command: string, args: string[], logFile?: string) => void;
 }
 
-const spawnDetached = (command: string, args: string[]): void => {
+const spawnDetached = (command: string, args: string[], logFile?: string): void => {
+  let out: number | undefined;
   try {
-    const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+    if (logFile !== undefined) try { out = openSync(logFile, 'a', 0o600); } catch { /* it does its work unheard */ }
+    const child = spawn(command, args, { detached: true, stdio: out === undefined ? 'ignore' : ['ignore', out, out] });
     child.on('error', () => undefined);
     child.unref();
-  } catch { /* the service manager stops it all the same once its file is gone */ }
+  } catch { /* the service manager stops it all the same once its file is gone */ } finally {
+    if (out !== undefined) closeSync(out);
+  }
 };
 
 const read = (file: string): string | undefined => {
@@ -78,10 +90,18 @@ const idsIn = (dir: string, prefix: string, suffix: string): string[] => {
   }
 };
 
-const writeService =(file: string, text: string): void => {
+/** Written beside it and put in its place, so that a full disk or a folder that can't be written leaves the file that was there. */
+const writeService = (file: string, text: string): void => {
   mkdirSync(dirname(file), { recursive: true });
-  rmSync(file, { force: true });
-  writeFileSync(file, text, { mode: 0o600 });
+  const next = `${file}.${String(process.pid)}.tmp`;
+  try {
+    rmSync(next, { force: true });
+    writeFileSync(next, text, { mode: 0o600 });
+    renameSync(next, file);
+  } catch (err) {
+    try { rmSync(next, { force: true }); } catch { /* nothing was written there */ }
+    throw err;
+  }
 };
 
 // ---- macOS
@@ -94,6 +114,39 @@ export const LABEL_PREFIX = `${LABEL}.`;
 const xml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const str = (s: string): string => `<string>${xml(s)}</string>`;
 const programArguments = (argv: string[]): string => `<key>ProgramArguments</key>\n  <array>${argv.map(str).join('')}</array>`;
+
+/**
+ * Without a process type, launchd gives a service "light resource limits, throttling its CPU usage and I/O bandwidth" (launchd.plist), and everything it starts inherits them: on a
+ * busy Mac the runner's Chrome took five times as long to start as the same Chrome from a terminal, or never did within its 30 seconds. `Interactive` is what an app gets.
+ * (`taskpolicy -a` does not lift the limit of a service that was started with it.)
+ */
+const FULL_SPEED = '<key>ProcessType</key><string>Interactive</string>';
+const SLOW = /^( *)<key>ThrottleInterval<\/key>/m;
+/**
+ * Registers a service again from outside it: taken out, waited for, put back. launchd refuses one it has not quite let go of, so it is tried each second, and after ten tries every
+ * five seconds, for ten minutes in all: until it is back nothing else starts the runner before the next login. It stops trying once the file is gone (the runner was taken off this
+ * computer), and once the service, seen gone, is there again (setup or an update registered it meanwhile). A refusal is said once, and again only when its words change.
+ */
+export const REGISTER_AGAIN = `
+say() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) registering the runner's service again: $1"; }
+out=$(launchctl bootout "$1/$2" 2>&1) || say "macOS answered the stop with: $out"
+i=0; last=; gone=
+while [ $i -lt 128 ]; do
+  i=$((i + 1))
+  if [ $i -le 10 ]; then sleep 1; else sleep 5; fi
+  [ -e "$3" ] || { say "its file is gone, so it is left stopped"; exit 0; }
+  if launchctl print "$1/$2" >/dev/null 2>&1; then
+    [ -z "$gone" ] || { say "it is registered already, so there is nothing left to do"; exit 0; }
+    continue
+  fi
+  gone=1
+  out=$(launchctl bootstrap "$1" "$3" 2>&1) && { say "done"; exit 0; }
+  [ "$out" = "$last" ] || say "macOS refused, and it is tried again: $out"
+  last=$out
+done
+if [ -z "$gone" ]; then say "it was never let go of, so it goes on as it was until the next login"
+else say "given up after ten minutes. Run the runner's setup command again to start it"; fi
+exit 1`;
 
 export const plistOf = (label: string, spec: ServiceSpec): string => `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -109,6 +162,7 @@ export const plistOf = (label: string, spec: ServiceSpec): string => `<?xml vers
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key>
   <dict><key>SuccessfulExit</key><false/></dict>
+  ${FULL_SPEED}
   <key>ThrottleInterval</key><integer>60</integer>
 </dict>
 </plist>
@@ -121,6 +175,12 @@ export function launchdServices(deps: ManagerDeps & { uid: number; labelPrefix?:
   const file = (id: string): string => join(deps.home, 'Library', 'LaunchAgents', `${label(id)}.plist`);
   const agents = join(deps.home, 'Library', 'LaunchAgents');
   const print = (id: string): { code: number; out: string } => deps.exec('launchctl', ['print', `${domain}/${label(id)}`]);
+
+  /** Its file, when that doesn't ask for full speed yet. */
+  const slowText = (id: string): string | undefined => {
+    const text = read(file(id));
+    return text === undefined || text.includes('<key>ProcessType</key>') || !SLOW.test(text) ? undefined : text;
+  };
 
   /** Takes it out of launchd and waits until it is gone: registering again too soon fails. */
   const bootout = async (id: string): Promise<boolean> => {
@@ -148,6 +208,14 @@ export function launchdServices(deps: ManagerDeps & { uid: number; labelPrefix?:
       if (done.code === 0) return { ok: true };
       rmSync(file(spec.id), { force: true });
       return { ok: false, why: done.out };
+    },
+    slowed: (id) => slowText(id) !== undefined,
+    unslow(id, logFile) {
+      const text = slowText(id);
+      if (text === undefined) return false;
+      writeService(file(id), text.replace(SLOW, (key, indent: string) => `${indent}${FULL_SPEED}\n${key}`));
+      (deps.detached ?? spawnDetached)('/bin/sh', ['-c', REGISTER_AGAIN, 'sh', domain, label(id), file(id)], logFile);
+      return true;
     },
     async uninstall(id, opts) {
       const had = existsSync(file(id));
@@ -320,6 +388,28 @@ export function serviceRunner(deps: ServiceRunnerDeps): Runner {
       return unregistered || stopped;
     },
   };
+}
+
+/**
+ * How long the runner is up before it has its service registered again. A command of an older release that starts it (`update --now`, setup) looks for its process after 4 seconds
+ * and takes the whole service away when there is none: the service must not be between two processes then.
+ */
+export const FULL_SPEED_AFTER_MS = 30_000;
+
+/**
+ * Called by the one runner's own process, with no job held: registers its service again when macOS slows it down. That stops this process, so it waits here for it, taking no
+ * work. Whatever goes wrong is one line in the log, and the runner goes on as it was: it never throws.
+ */
+export async function toFullSpeed(o: { manager: ServiceManager | undefined; logFile: string; say: (line: string) => void; wait: (ms: number) => Promise<void>; signal: AbortSignal }): Promise<void> {
+  try {
+    if (o.manager?.unslow?.(ONE, o.logFile) !== true) return;
+  } catch (err) {
+    o.say(`The runner’s service could not be registered again at full speed (${(err as NodeJS.ErrnoException | undefined)?.code ?? 'error'}), so the runner goes on as it is: macOS may slow it down when the computer is busy.`);
+    return;
+  }
+  o.say('Registering this runner’s service again, so that macOS no longer slows it down when the computer is busy. It starts again in a few seconds.');
+  await Promise.race([o.wait(20_000), new Promise((r) => { if (o.signal.aborted) r(undefined); else o.signal.addEventListener('abort', r, { once: true }); })]);
+  if (!o.signal.aborted) o.say('The service was not started again, so this runner goes on as it is. It runs at full speed after your next login.');
 }
 
 /**

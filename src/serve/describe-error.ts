@@ -4,7 +4,7 @@ import { redactSecrets } from '../session/redact.js';
 // An error nothing expected, in words for the log: its name, code, path and message, so that a full disk or a permissions problem says what it is. Never a secret: values given
 // as secrets and Hoʻike's keys are taken out, and a message that may quote a file or a command line is left out altogether.
 
-const HOIKE_KEY = /hoike_[a-z]+_[A-Za-z0-9_-]+/g;
+export const HOIKE_KEY = /hoike_[a-z]+_[A-Za-z0-9_-]+/g;
 
 /** `secrets`: values by name that must not be printed. */
 export function describeError(err: unknown, secrets: Readonly<Record<string, string>> = {}): string {

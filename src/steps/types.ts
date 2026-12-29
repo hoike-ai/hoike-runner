@@ -131,6 +131,13 @@ export interface StepContext {
   onStage?: (stage: Exclude<StepStage, 'screen_confirmed'>) => void;
   /** The session's or journey's default answer to a native dialog. A step's own `dialog` beats it. Absent: dismiss. */
   dialogPolicy?: DialogAnswer;
+  /**
+   * A live session only: an action's error is told in the browser's own words, which whoever drives the session needs to fix a script or a selector, and who sees the page anyway.
+   * Absent, as in every job: a reason is kept and read by others, so it has what the error means, or its type (`plainError`).
+   */
+  browserWords?: true;
+  /** Told each error whose words a reason leaves out, for the log of the computer the browser is on. It must not throw. */
+  heard?: (err: unknown) => void;
 }
 
 /**

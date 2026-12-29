@@ -44,9 +44,10 @@ export function hostSaid(text: string): string | undefined {
 }
 
 /** An address as a reason may show it: no query, no fragment, no password. A path stays a path. */
-export const withoutQuery = (url: string): string => url.replace(/[?#].*$/s, '').replace(/^([a-z][a-z0-9+.-]*:)?\/\/[^/]*@/i, '$1//');
+export const withoutQuery = (url: string): string => url.replace(/[?#].*$/s, '').replace(/^([a-z0-9+.-]+:)?\/\/[^/]*@/i, '$1//');
 
-const ADDRESS = /https?:\/\/(?:\[[^\]\s]*\])?[^\s"'<>)\]]*/gi;
+/** Of any scheme: a web socket's address can hold a ticket. Each run of letters is looked at once, from its start. */
+const ADDRESS = /(?<![a-z0-9+.-])[a-z0-9+.-]+:\/\/(?:\[[^\]\s]*\])?[^\s"'<>)\]]*/gi;
 /** What the origin guard says, whole or cut off within a long address. */
 const REFUSED = /^(?:opening|navigating to) "(https?:\/\/[^"]*)(?:" is outside this environment.*|…)$/s;
 

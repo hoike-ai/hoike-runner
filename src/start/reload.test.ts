@@ -333,3 +333,60 @@ describe('saved sign-ins at start', () => {
     expect(sessions.read(shopGone, 'r', ['https://x.test'])).toBeUndefined();
   });
 });
+
+describe('what the runner does to itself (registering its service again)', () => {
+  const upkeepOf = (w: ReturnType<typeof world>, afterMs: number, run: () => Promise<void> = async () => undefined, wanted = true) => {
+    const at: string[][] = [];
+    w.deps.upkeep = { afterMs, wanted: () => wanted, run: async () => { at.push([...w.running.keys()]); await run(); } };
+    return at;
+  };
+
+  it('waits for its time, and then for the job that is held; what waits is run after it', async () => {
+    const w = world([product('shop', 'prd_shop', 3000)]);
+    w.queue('shop', jobOf('s1', 'prd_shop'));
+    const at = upkeepOf(w, 60);
+    const done = startRunner(w.deps);
+    await until(() => w.running.has('s1'));
+    expect(at).toEqual([]);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(at).toEqual([]);
+    w.queue('shop', jobOf('s2', 'prd_shop'));
+    w.letGo('s1');
+    await until(() => w.running.has('s2'));
+    expect(at).toEqual([[]]);
+    w.letGo('s2');
+    await until(() => w.finished['shop']?.length === 2);
+    w.abort.abort();
+    expect(await done).toBe(0);
+    expect(w.aborted).toEqual([]);
+  });
+
+  it('is not done when the runner stopped first, or when there is nothing to do', async () => {
+    const w = world([product('shop', 'prd_shop', 3000)]);
+    const at = upkeepOf(w, 40);
+    const done = startRunner(w.deps);
+    await until(() => (w.claims['shop'] ?? 0) > 0);
+    w.abort.abort();
+    await done;
+    const v = world([product('shop', 'prd_shop', 3000)]);
+    const none = upkeepOf(v, 1, undefined, false);
+    const other = startRunner(v.deps);
+    await new Promise((r) => setTimeout(r, 80));
+    v.abort.abort();
+    await other;
+    expect([at, none]).toEqual([[], []]);
+  });
+
+  it('that fails is one line in the log, and the runner goes on', async () => {
+    const w = world([product('shop', 'prd_shop', 3000)]);
+    upkeepOf(w, 1, async () => { throw new Error('no'); });
+    const done = startRunner(w.deps);
+    await until(() => w.said.some((l) => l.startsWith('The runner goes on as it is')));
+    w.queue('shop', jobOf('s1', 'prd_shop'));
+    await until(() => w.running.has('s1'));
+    w.letGo('s1');
+    await until(() => w.finished['shop']?.length === 1);
+    w.abort.abort();
+    expect(await done).toBe(0);
+  });
+});

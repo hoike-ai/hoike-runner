@@ -6,9 +6,10 @@ import { crawl, type CrawledPage } from '../crawl/crawler.js';
 import { budgetsOf } from '../crawl/frontier.js';
 import { MAX_SKIPPED_TEXT } from '../crawl/skipped.js';
 import { wordsOf, type ProductMap } from '../map/index.js';
-import { plainAddresses, sentElsewhere } from '../net/refused-address.js';
-import { redactText, scrubAddress } from '../replay/scrub.js';
+import { sentElsewhere } from '../net/refused-address.js';
+import { scrubAddress } from '../replay/scrub.js';
 import { OutsideEnvironmentError } from '../screens/origin-guard.js';
+import { browserStopped } from '../session/stopped.js';
 import { pageOf, pictureOf, type PictureSink } from './journey.js';
 import { measureStep, type Measuring } from './measure.js';
 
@@ -58,6 +59,8 @@ export interface CrawlJobDeps {
   measuring?: Measuring;
   /** Canceled: no further page is opened, and the job ends as canceled. */
   signal?: AbortSignal;
+  /** Why the browser could not go on, in words for a person. Default: said of the first start address. */
+  stopped?: (err: unknown) => string;
   /** When the job's time began, if that was before this call (opening the browser counts). Default: now. */
   beganAt?: number;
   /** The clock the deadline counts from. */
@@ -80,6 +83,8 @@ export async function runCrawlJob(job: CrawlJob, deps: CrawlJobDeps): Promise<Fi
   const words = job.map !== undefined ? wordsOf(job.map.entries) : undefined;
   const shown = (address: string): string => scrubAddress(address, words);
   const canceled = (): boolean => deps.signal?.aborted === true;
+
+  const stopped = (err: unknown): string => browserStopped(err, { phase: 'run', since: beganAt, address: work.startUrls[0] }).message;
 
   let found = 0;
   const seen = new Map<number, Seen>();
@@ -162,9 +167,6 @@ export async function runCrawlJob(job: CrawlJob, deps: CrawlJobDeps): Promise<Fi
     // An event that could not be sent cannot be told of either: the caller sees it.
     if (failure !== undefined) throw failure.error;
     if (canceled()) return endCanceled();
-    return finish('error', { steps: found, error: 'start_failed', reason: redact(err) });
+    return finish('error', { steps: found, error: 'start_failed', reason: err instanceof OutsideEnvironmentError ? sentElsewhere(err.url) : (deps.stopped ?? stopped)(err) });
   }
 }
-
-/** Cleaned of its addresses' queries before it is cut to length, so none is left half shown. */
-const redact = (err: unknown): string => (err instanceof OutsideEnvironmentError ? sentElsewhere(err.url) : redactText(plainAddresses(err instanceof Error ? err.message : String(err)), 400));

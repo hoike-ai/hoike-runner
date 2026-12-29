@@ -23,7 +23,7 @@ export function gapFromError(err: unknown): { code: CaptureGap['code']; detail: 
   const name = err instanceof Error ? err.name : '';
   const detail = (err instanceof Error ? err.message : String(err)).slice(0, 200);
   if (name === 'BrowserClosedError') return { code: 'browser_closed', detail, browserGone: true };
-  if (name === 'NativeDialogUnhandledError') return { code: 'timeout', detail, browserGone: true };
+  if (name === 'NativeDialogUnhandledError' || name === 'PageNotAnsweringError') return { code: 'timeout', detail, browserGone: true };
   if (name === 'AgentBrowserTimeoutError') return { code: 'timeout', detail, browserGone: false };
   return { code: 'capture_failed', detail, browserGone: false };
 }

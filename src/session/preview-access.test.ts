@@ -3,7 +3,8 @@ import { PNG } from 'pngjs';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { CONTRACT_VERSION, readOnlyRules, secretForms, type Job, type JobEvent, type StepEvent } from '../contract/index.js';
 import { FixtureDriver, type FixtureSpec, type ScreenshotImage } from '../core/driver.js';
-import { HeadersUnsupportedError } from '../medium/browser/direct.js';
+import { AgentBrowserTimeoutError } from '../medium/browser/cli.js';
+import { DidNotOpenError, HeadersUnsupportedError } from '../medium/browser/direct.js';
 import { secretStoreOf, type SecretStore } from '../secrets/store.js';
 import { makeExecutor } from '../serve/execute.js';
 
@@ -63,6 +64,7 @@ describe('a journey on a protected preview', () => {
     const events: JobEvent[] = [];
     const pictures: number[] = [];
     const execute = makeExecutor({
+      load: () => ({ load: 1, processors: 10 }),
       keyType: 'customer', version: '1.0.0', env: {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }], secrets: o.secrets ?? secretStoreOf({ preview_bypass: VALUE }),
       createDriver: () => { started++; return browser; },
     });
@@ -117,6 +119,17 @@ describe('a journey on a protected preview', () => {
     const end = async (lands: string | Error) => (await run({ browser: new Browser(lands) })).finished;
     expect(await end('https://vercel.com/sso-api?url=x')).toMatchObject({ status: 'error', summary: { error: 'preview_protected', reason: expect.stringContaining('current one') } });
     expect(await end(new HeadersUnsupportedError())).toMatchObject({ status: 'error', summary: { error: 'preview_protected', reason: expect.stringContaining('agent-browser') } });
-    expect(await end(new Error(`failed with ${VALUE}`))).toMatchObject({ status: 'error', summary: { error: 'app_unreachable' } });
+    expect(await end(new DidNotOpenError(undefined))).toMatchObject({ status: 'error', summary: { error: 'app_unreachable', reason: `The preview ${SITE} did not open.` } });
+  });
+
+  it('says what stalled when it was not the preview, and why a preview did not open', async () => {
+    const end = async (lands: Error) => (await run({ browser: new Browser(lands) })).finished.summary;
+    const stalled = await end(new AgentBrowserTimeoutError('open', 30_000));
+    expect(stalled.error).toBe('runner_error');
+    expect(stalled.reason).toMatch(/^https:\/\/acme-pr-7-team\.vercel\.app\/? did not finish opening: no answer within 30 seconds\./);
+    const refused = await end(new DidNotOpenError('net::ERR_CONNECTION_REFUSED'));
+    expect(refused.error).toBe('app_unreachable');
+    expect(refused.reason).toContain('did not open: nothing is listening there (net::ERR_CONNECTION_REFUSED).');
+    expect((await end(new Error(`failed with ${VALUE}`))).reason).toContain('an error the runner did not expect');
   });
 });

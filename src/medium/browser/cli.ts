@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import type { ReviewBatchOptions } from '../../core/driver.js';
+import type { ClosedReason, ReviewBatchOptions } from '../../core/driver.js';
+import { crowdedAt, type Load } from '../../core/load.js';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, normalize } from 'node:path';
 
@@ -26,25 +27,57 @@ export class AgentBrowserTimeoutError extends Error {
   }
 }
 
+/** Thrown when agent-browser answered with something that is no answer. It can be the page's own text, so none of it is quoted. */
+export class UnparseableOutputError extends Error {
+  constructor(length: number) {
+    super(`agent-browser produced unparseable output (${String(length)} characters)`);
+    this.name = 'UnparseableOutputError';
+  }
+}
+
+/** Thrown when agent-browser itself could not be run: it is not there, or may not be run. */
+export class AgentBrowserNotStartedError extends Error {
+  constructor(public readonly code: string) {
+    super(`agent-browser could not be run (${code})`);
+    this.name = 'AgentBrowserNotStartedError';
+  }
+}
+
 /**
  * Thrown for a command that was cut short, or never run, because the browser was closed on purpose: by `close_session` pre-empting a call that was
  * stuck, or by the watchdog. The message starts with the reason code so a failed step names it.
  */
 export class BrowserClosedError extends Error {
-  constructor(public readonly reason: 'cancelled_by_close' | 'native_dialog_unhandled', detail?: string) {
+  constructor(public readonly reason: ClosedReason, detail?: string) {
     super(`${reason}: ${detail ?? (reason === 'cancelled_by_close' ? 'the browser was closed while this call was running' : 'the browser was closed')}`);
     this.name = 'BrowserClosedError';
   }
 }
 
 /**
- * Thrown when a command did not answer within the watchdog's time and the browser had to be closed. Most often a native dialog the shim
- * never saw is holding the page; the message says so and also says what else it can be, because the daemon cannot tell the two apart from outside.
+ * A command did not answer within the watchdog's time and the browser had to be closed. `load`: how busy this computer was when the command stalled, where that may
+ * be told.
  */
-export class NativeDialogUnhandledError extends BrowserClosedError {
-  constructor(public readonly verb: string, public readonly waitedMs: number) {
-    super('native_dialog_unhandled', `'${verb}' did not answer in ${String(Math.round(waitedMs / 1000))} s, which is a native dialog the page raised that Hoʻike's shim did not answer (or a page that stopped responding); the browser was closed`);
+export abstract class BrowserStuckError extends BrowserClosedError {
+  constructor(reason: ClosedReason, public readonly verb: string, public readonly waitedMs: number, what: string, public readonly load?: Load) {
+    const busy = load !== undefined ? crowdedAt(load) : undefined;
+    super(reason, `'${verb}' did not answer in ${String(Math.round(waitedMs / 1000))} s: ${what}, so the browser was closed${busy !== undefined ? `. ${busy}` : ''}`);
+  }
+}
+
+/** The runner saw a native dialog of that page: the shim reported one, or the browser had one to dismiss. */
+export class NativeDialogUnhandledError extends BrowserStuckError {
+  constructor(verb: string, waitedMs: number, load?: Load) {
+    super('native_dialog_unhandled', verb, waitedMs, 'the page had raised a native dialog', load);
     this.name = 'NativeDialogUnhandledError';
+  }
+}
+
+/** Nothing says why: a page that hangs, a computer too busy for it, or a dialog nobody can see from outside (the daemon answers nothing while one holds it). */
+export class PageNotAnsweringError extends BrowserStuckError {
+  constructor(verb: string, waitedMs: number, load?: Load) {
+    super('page_not_answering', verb, waitedMs, 'the page stopped answering', load);
+    this.name = 'PageNotAnsweringError';
   }
 }
 
@@ -55,6 +88,8 @@ export interface ExecResult {
   exitCode: number;
   /** True when the process was killed for running past its timeout. */
   timedOut?: boolean;
+  /** The process never started: the system's code for why (`ENOENT`: there is no such program). */
+  notStarted?: string;
   /** True when the process was killed because the caller's `signal` fired (a browser that was closed on purpose). */
   aborted?: boolean;
 }
@@ -118,8 +153,9 @@ export const defaultExec: ExecFn = (cmd, args, opts) =>
       { maxBuffer: 64 * 1024 * 1024, ...(opts ? { timeout: opts.timeoutMs, killSignal: 'SIGKILL' as const, env: opts.env, ...(opts.signal !== undefined ? { signal: opts.signal } : {}) } : {}) },
       (err, stdout) => {
         const e = err as (NodeJS.ErrnoException & { killed?: boolean; name?: string }) | null;
+        const notStarted = e?.syscall?.startsWith('spawn') === true && typeof e.code === 'string' ? e.code : undefined;
         const aborted = e !== null && (e.code === 'ABORT_ERR' || e.name === 'AbortError');
-        resolve({ stdout: stdout ?? '', exitCode: exitCodeFromError(e), ...(aborted ? { aborted: true as const } : e?.killed === true && opts ? { timedOut: true } : {}) });
+        resolve({ stdout: stdout ?? '', exitCode: exitCodeFromError(e), ...(notStarted !== undefined ? { notStarted } : {}), ...(aborted ? { aborted: true as const } : e?.killed === true && opts ? { timedOut: true } : {}) });
       },
     );
     // A child that exits before it reads its input must not take this process down with an EPIPE.
@@ -390,7 +426,7 @@ export function sessionControlFor(session: string): SessionControl | undefined {
 
 /**
  * The watchdog for a command that outlives its usual time. After `stallMs` it tries `dialog dismiss` out of band; after `stallMs + graceMs`
- * it asks `onStuck` to close the browser, and the command fails with NativeDialogUnhandledError. Only the verbs listed are watched: a page load, a wait or a
+ * it asks `onStuck` to close the browser, and the command fails with a BrowserStuckError. On a computer busier than it has processors for, the grace is longer (`graceFor`). Only the verbs listed are watched: a page load, a wait or a
  * script may legitimately take long.
  */
 export interface Watchdog {
@@ -398,7 +434,25 @@ export interface Watchdog {
   graceMs: number;
   verbs: ReadonlySet<string>;
   /** Closes the browser for good (close, then kill). Resolves when it is done; the stuck command's process has been killed by then. */
-  onStuck(info: { verb: string; waitedMs: number }): Promise<void>;
+  onStuck(info: { verb: string; waitedMs: number; reason: ClosedReason }): Promise<void>;
+  /** How busy this computer is, asked when a command stalls. Absent: the grace is always `graceMs`. */
+  load?(): Load;
+  /** False where the numbers may not be told (Hoʻike's own runner): the grace still grows with them. */
+  tellLoad?: boolean;
+  /** Whether the shim reported a native dialog of the page as it is now. */
+  sawDialog?(): boolean;
+}
+
+/** The longest grace a busy computer gives a page. */
+export const MAX_GRACE_MS = 45_000;
+
+/** The grace at this load: `graceMs` for each piece of work that waits per processor, up to the longest. */
+export const graceFor = (graceMs: number, { load, processors }: Load): number =>
+  (load > processors ? Math.max(graceMs, Math.min(MAX_GRACE_MS, Math.round(graceMs * (load / processors)))) : graceMs);
+
+/** What `dialog dismiss` answered: true when there was a dialog to dismiss ("No dialog is showing" is a failure). */
+function dismissed(res: ExecResult): boolean {
+  try { return res.exitCode === 0 && (JSON.parse(res.stdout) as { success?: unknown } | null)?.success === true; } catch { return false; }
 }
 
 /** Verbs that normally answer in well under a second, so a command that is still silent after the watchdog's time is held by something the daemon cannot see past. */
@@ -461,6 +515,11 @@ export class AgentBrowserCli implements CliRunner {
     return this.ownControl ?? controls.get(this.session);
   }
 
+  private get longestGrace(): number {
+    const wd = this.watchdog;
+    return wd === undefined ? 0 : wd.load !== undefined ? Math.max(MAX_GRACE_MS, wd.graceMs) : wd.graceMs;
+  }
+
   private childEnv(): NodeJS.ProcessEnv {
     const env = { ...scrubbedEnv(this.baseEnv), ...egressLaunchEnv(this.baseEnv) };
     return this.initScript !== undefined ? { ...env, AGENT_BROWSER_INIT_SCRIPTS: this.initScript } : env;
@@ -473,8 +532,8 @@ export class AgentBrowserCli implements CliRunner {
 
   /**
    * One agent-browser process, tracked so a forced close can kill it, and watched when the watchdog covers its verb. A process killed by the forced close
-   * answers `BrowserClosedError`; one the watchdog gave up on answers `NativeDialogUnhandledError`. `watch.stallMs` and `timeoutMs` are for the one command
-   * (a review batch is allowed what its commands need); `stallMs: 0` leaves the command unwatched.
+   * answers `BrowserClosedError`; one the watchdog gave up on answers a `BrowserStuckError`. `watch.stallMs` and `timeoutMs` are for the one command
+   * (a review batch is allowed what its commands need); `stallMs: 0` leaves the command unwatched. A watched command's own limit is past the longest grace, so the watchdog ends it.
    */
   private async execWatched(verb: string, full: string[], input?: string, watch: { stallMs?: number; timeoutMs?: number } = {}): Promise<ExecResult> {
     const control = this.control;
@@ -482,7 +541,9 @@ export class AgentBrowserCli implements CliRunner {
     const base = this.watchdog !== undefined && this.watchdog.verbs.has(verb) ? this.watchdog : undefined;
     const stallMs = watch.stallMs ?? base?.stallMs ?? 0;
     const wd = base !== undefined && stallMs > 0 ? base : undefined;
-    let stuck: { waitedMs: number } | undefined;
+    const timeoutMs = watch.timeoutMs ?? (wd?.load !== undefined ? Math.max(this.timeoutMs, stallMs + this.longestGrace + 5_000) : this.timeoutMs);
+    let stuck: BrowserStuckError | undefined;
+    let dialog = false;
     let stallTimer: NodeJS.Timeout | undefined;
     let graceTimer: NodeJS.Timeout | undefined;
     let settleTimer: NodeJS.Immediate | undefined;
@@ -495,9 +556,12 @@ export class AgentBrowserCli implements CliRunner {
         // Layer 2: ask the daemon to dismiss, out of band. On 0.27.0 it answers nothing while it is inside the stuck command (measured), so this is a chance, not the plan;
         // its own limit keeps it from outliving the grace. It is a command like any other: never after the session was closed (it would start a daemon), and killed with the
         // rest when the session is (a `close_session` inside its window must not find a new daemon behind it).
+        const load = wd.load?.();
+        const graceMs = load !== undefined ? graceFor(wd.graceMs, load) : wd.graceMs;
         const dismiss = control?.closed === undefined ? control?.track() : undefined;
         if (control === undefined || dismiss !== undefined) {
-          void this.exec(this.binary, ['--json', '--session', this.session, 'dialog', 'dismiss'], { timeoutMs: Math.max(1_000, Math.min(3_000, wd.graceMs - 500)), env: this.childEnv(), ...(dismiss !== undefined ? { signal: dismiss.signal } : {}) })
+          void this.exec(this.binary, ['--json', '--session', this.session, 'dialog', 'dismiss'], { timeoutMs: Math.max(1_000, graceMs > wd.graceMs ? graceMs - 500 : Math.min(3_000, graceMs - 500)), env: this.childEnv(), ...(dismiss !== undefined ? { signal: dismiss.signal } : {}) })
+            .then((res) => { dialog = dismissed(res); })
             .catch(() => undefined)
             .finally(() => dismiss?.done());
         }
@@ -505,19 +569,22 @@ export class AgentBrowserCli implements CliRunner {
           // A command whose process has exited but whose answer has not been read yet looks silent for one more turn of the loop: look again after it.
           settleTimer = setImmediate(() => {
             if (finished) return;
-            stuck = { waitedMs: Date.now() - started };
-            void wd.onStuck({ verb, waitedMs: stuck.waitedMs }).catch(() => undefined);
+            const Stuck = dialog || wd.sawDialog?.() === true ? NativeDialogUnhandledError : PageNotAnsweringError;
+            stuck = new Stuck(verb, Date.now() - started, wd.tellLoad === false ? undefined : load);
+            void wd.onStuck({ verb, waitedMs: stuck.waitedMs, reason: stuck.reason }).catch(() => undefined);
           });
-        }, wd.graceMs);
+        }, graceMs);
       }, stallMs);
     }
     try {
-      const res = await this.exec(this.binary, full, { timeoutMs: watch.timeoutMs ?? this.timeoutMs, env: this.childEnv(), ...(input !== undefined ? { input } : {}), ...(tracked !== undefined ? { signal: tracked.signal } : {}) });
+      const res = await this.exec(this.binary, full, { timeoutMs, env: this.childEnv(), ...(input !== undefined ? { input } : {}), ...(tracked !== undefined ? { signal: tracked.signal } : {}) });
       finished = true;
       if (res.aborted === true) {
-        if (stuck !== undefined) throw new NativeDialogUnhandledError(verb, stuck.waitedMs);
+        if (stuck !== undefined) throw stuck;
         throw new BrowserClosedError(this.control?.closed?.reason ?? 'cancelled_by_close');
       }
+      if (res.notStarted !== undefined) throw new AgentBrowserNotStartedError(res.notStarted);
+      if (res.timedOut === true) throw new AgentBrowserTimeoutError(verb, timeoutMs);
       return res;
     } finally {
       finished = true;
@@ -554,21 +621,19 @@ export class AgentBrowserCli implements CliRunner {
     //; the capture says otherwise with `opts`.
     const allowance = batchAllowanceMs(commands);
     const stallMs = opts.stallMs ?? (this.watchdog !== undefined ? this.watchdog.stallMs + allowance : 0);
-    const grace = this.watchdog?.graceMs ?? 0;
-    const timeoutMs = opts.timeoutMs ?? Math.max(this.timeoutMs, stallMs + grace + 5_000);
+    const timeoutMs = opts.timeoutMs ?? Math.max(this.timeoutMs, stallMs + this.longestGrace + 5_000);
     return this.runBatch(commands, {}, { stallMs, timeoutMs });
   }
 
   private async runBatch(commands: string[][], opts: { bail?: boolean }, watch: { stallMs?: number; timeoutMs?: number }): Promise<BatchItem[]> {
     const full = ['--json', '--session', this.session, 'batch', ...(opts.bail === true ? ['--bail'] : [])];
-    const { stdout, timedOut } = await this.execWatched('batch', full, JSON.stringify(commands), watch);
-    if (timedOut) throw new AgentBrowserTimeoutError('batch', watch.timeoutMs ?? this.timeoutMs);
+    const { stdout } = await this.execWatched('batch', full, JSON.stringify(commands), watch);
     // A batch exits non-zero when one of its commands failed, but the answer is still the list: read it either way.
     let list: unknown;
     try {
       list = JSON.parse(stdout);
     } catch {
-      throw new Error(`agent-browser produced unparseable output: ${stdout.slice(0, 500)}`);
+      throw new UnparseableOutputError(stdout.length);
     }
     if (!Array.isArray(list)) {
       const env = list as Partial<Envelope<unknown>> | null;
@@ -583,8 +648,7 @@ export class AgentBrowserCli implements CliRunner {
   async run<T = unknown>(args: string[]): Promise<T> {
     this.assertAllowed(args);
     const full = ['--json', '--session', this.session, ...args];
-    const { stdout, exitCode, timedOut } = await this.execWatched(args[0]!, full);
-    if (timedOut) throw new AgentBrowserTimeoutError(args[0]!, this.timeoutMs);
+    const { stdout, exitCode } = await this.execWatched(args[0]!, full);
     if (exitCode !== 0) {
       throw new Error(`agent-browser exited with exit code ${exitCode}: ${stdout.slice(0, 500)}`);
     }
@@ -592,7 +656,7 @@ export class AgentBrowserCli implements CliRunner {
     try {
       env = JSON.parse(stdout) as Envelope<T>;
     } catch {
-      throw new Error(`agent-browser produced unparseable output: ${stdout.slice(0, 500)}`);
+      throw new UnparseableOutputError(stdout.length);
     }
     if (!env.success) {
       throw new AgentBrowserError(env.error ?? 'unknown error');

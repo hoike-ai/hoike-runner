@@ -17,6 +17,7 @@ import type { SecretStore } from '../secrets/store.js';
 import { serve } from '../serve/serve.js';
 import { startRunner, UPDATED, type Served } from '../start/start.js';
 import { describeError } from '../serve/describe-error.js';
+import { logBehind } from '../serve/stopped-log.js';
 import { appDirOf, installApp, installedParts, launchOf, stagedCopy, switchToStaged } from '../setup/app.js';
 import { claudeCode } from '../setup/claude.js';
 import { allProducts, configDirOf, foldOldProductsWaiting, noteClaim, readKeyFile, runnerLogOf } from '../setup/files.js';
@@ -32,7 +33,7 @@ import { autoUpdateOf, manualUpdateOf, runUpdate, setupDirOf, startInPlace } fro
 import { installedReleaseOf, installedSourceOf, installUpdate, npmStage, refusedOffer, type UpdateOutcome } from '../update/update.js';
 import { moveToOneRunner, oldRunnersOf } from '../setup/migrate.js';
 import { runnerProcess, stopFrom, type Started } from '../setup/process.js';
-import { launchdServices, runCommand, SERVICE_MARK, serviceRunner, systemdServices, type Exec } from '../setup/service.js';
+import { FULL_SPEED_AFTER_MS, ONE, launchdServices, runCommand, SERVICE_MARK, serviceRunner, systemdServices, toFullSpeed, type Exec } from '../setup/service.js';
 import { runSetup, runStatus, runStop, servedOf, SETUP_USAGE } from '../setup/setup.js';
 import { runUninstall } from '../setup/uninstall.js';
 
@@ -375,7 +376,7 @@ async function runStart(argv: string[]): Promise<number> {
     }),
   };
   const code = await startRunner({
-    argv, env: process.env, version: VERSION, build: BUILD, nodeVersion: process.versions.node, log: configMode ? log : say, signal: abort.signal, claimed,
+    argv, env: process.env, version: VERSION, build: BUILD, nodeVersion: process.versions.node, log: configMode ? log : say, ...(configMode ? { logFile: logBehind(runnerLogOf(one.dir)) } : {}), signal: abort.signal, claimed,
     ...(products !== undefined ? { products } : {}),
     ...(SOURCE !== undefined ? { source: SOURCE, release: RELEASE } : {}), ...(updates !== undefined ? { updates } : {}),
     // The one runner is asked, through files in its config folder, to serve what its config says now, and to start again as a new copy between jobs.
@@ -385,6 +386,11 @@ async function runStart(argv: string[]): Promise<number> {
       held: (jobs: HeldJob[]) => { try { writeJobs(one.dir, jobs); } catch { /* only for `update --now` */ } },
       restartWanted: () => stagedCopy(started, home),
       ...(switchLater ? { restartAtStart: true } : {}),
+      // A service from before its file asked for full speed: macOS slows it and its Chrome down. Registering it again stops this process.
+      ...(asService ? { upkeep: {
+        afterMs: FULL_SPEED_AFTER_MS, wanted: () => one.manager?.slowed?.(ONE) === true,
+        run: (signal: AbortSignal) => toFullSpeed({ manager: one.manager, logFile: runnerLogOf(one.dir), say: log, wait: pause, signal }),
+      } } : {}),
       // The lock is waited for a while without stopping the runner; held longer, it says so and the restart is tried again later.
       beforeRestart: async (signal: AbortSignal) => {
         try {
@@ -453,7 +459,7 @@ async function runServe(): Promise<number> {
       hoikeUrl: config.url,
       client,
       config, version: VERSION, platform: `${platform()}-${arch()}`, secretValues: () => secrets?.values() ?? {}, ...(SOURCE !== undefined ? { source: SOURCE } : {}),
-      execute: makeExecutor({ keyType: config.keyType, version: VERSION, settings, maxSessions: config.concurrency, ...(secrets !== undefined ? { secrets } : {}), ...(savedSessions !== undefined ? { savedSessions } : {}), ...(hostAccess !== undefined ? { hostAccess } : {}) }), signal: abort.signal, log,
+      execute: makeExecutor({ keyType: config.keyType, version: VERSION, settings, log, maxSessions: config.concurrency, ...(secrets !== undefined ? { secrets } : {}), ...(savedSessions !== undefined ? { savedSessions } : {}), ...(hostAccess !== undefined ? { hostAccess } : {}) }), signal: abort.signal, log,
     });
     return 0;
   } catch (err) {

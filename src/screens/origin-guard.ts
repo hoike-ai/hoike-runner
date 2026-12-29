@@ -1,4 +1,5 @@
 import type { BrowserDriver } from '../core/driver.js';
+import { RunnerSaid } from '../core/runner-said.js';
 import { forwardOptional } from '../medium/browser/forward.js';
 import { isAllowedUrl, rawAddressPositions, resolveNavigateTarget, resolveRawAddress } from '../net/origin.js';
 import { withoutQuery } from '../net/refused-address.js';
@@ -11,6 +12,12 @@ export class OutsideEnvironmentError extends Error {
     this.name = 'OutsideEnvironmentError';
   }
 }
+
+/** What the guard refused, in its own words. No address in them has a query. */
+export class GuardRefusedError extends Error {}
+
+/** Whether an error is this guard's refusal: words for a person, which quote nothing of the page. */
+export const isGuardRefusal = (err: unknown): boolean => err instanceof OutsideEnvironmentError || err instanceof GuardRefusedError || err instanceof BotCheckError;
 
 /** Options of the origin guard. */
 export interface OriginGuardOptions {
@@ -64,7 +71,7 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
   /** An address the adapter refuses outright (a protected account's pages), on top of the environment's origins. */
   const refused = (what: string, url: string): void => {
     const why = refuse?.(url);
-    if (why !== undefined) throw new Error(`${what} was refused: ${why}`);
+    if (why !== undefined) throw new GuardRefusedError(`${what} was refused: ${why}`);
   };
   // The step executor reads where a link goes before it clicks (to say so in the outcome); the click that follows must not read it a
   // second time (each read is a browser command). The answer is kept for that one click, for a few seconds, and dropped by any command
@@ -116,7 +123,7 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
       if (why !== undefined) {
         forget();
         await inner.open(baseUrl).catch(() => undefined);
-        throw new Error(`the page the browser is on (${withoutQuery(snap.url).slice(0, 120)}) was refused: ${why}; the browser was sent back to ${baseUrl}`);
+        throw new GuardRefusedError(`the page the browser is on (${withoutQuery(snap.url).slice(0, 120)}) was refused: ${why}; the browser was sent back to ${baseUrl}`);
       }
       return snap;
     },
@@ -138,7 +145,7 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
           if (href !== undefined) refused('the click, whose link leads to ' + `"${withoutQuery(href).slice(0, 120)}",`, href);
         }
         const link = await linkLeavesEnvironment(remembered(event.target.ref), event.target.ref, allowedOrigins);
-        if (link.leaves) throw new Error(`the link leads outside this environment, so it was not clicked${link.why ? ` (${link.why})` : ''}`);
+        if (link.leaves) throw new GuardRefusedError(`the link leads outside this environment, so it was not clicked${link.why ? ` (${link.why})` : ''}`);
       }
       forget();
       return inner.dispatch(event);
@@ -203,7 +210,7 @@ async function guardRawArgs(inner: BrowserDriver, argv: string[], allowedOrigins
   }
   if ((verb === 'click' || verb === 'dblclick') && argv[1] !== undefined && !argv[1].startsWith('-')) {
     const link = await linkLeavesEnvironment(inner, argv[1], allowedOrigins);
-    if (link.leaves) throw new Error(`the link leads outside this environment, so it was not clicked${link.why ? ` (${link.why})` : ''}`);
+    if (link.leaves) throw new GuardRefusedError(`the link leads outside this environment, so it was not clicked${link.why ? ` (${link.why})` : ''}`);
   }
   return out;
 }
@@ -217,8 +224,8 @@ async function guardRawArgs(inner: BrowserDriver, argv: string[], allowedOrigins
 async function enforceEnvironment(inner: BrowserDriver, allowedOrigins: readonly string[], baseUrl: string): Promise<void> {
   const closed = await closeStrayTabs(inner, allowedOrigins);
   const sentBack = await returnIfOutside(inner, allowedOrigins, baseUrl);
-  if (closed > 0) throw new Error(`the command opened ${closed === 1 ? 'a page' : `${String(closed)} pages`} outside this environment, so ${closed === 1 ? 'it was' : 'they were'} closed${sentBack ? ' and the browser was sent back to the start page' : ''}`);
-  if (sentBack) throw new Error('the command left this environment, so the browser was sent back to the start page');
+  if (closed > 0) throw new RunnerSaid(`the command opened ${closed === 1 ? 'a page' : `${String(closed)} pages`} outside this environment, so ${closed === 1 ? 'it was' : 'they were'} closed${sentBack ? ' and the browser was sent back to the start page' : ''}`);
+  if (sentBack) throw new RunnerSaid('the command left this environment, so the browser was sent back to the start page');
 }
 
 /** Closes every tab that is off the environment (never the last one) and returns how many. Without `tabs` it closes none. */

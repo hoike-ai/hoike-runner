@@ -410,13 +410,13 @@ export interface BrowserDriver {
    * Optional capability: close the browser from outside, whatever it is doing: abort the commands in flight, run `close`, and kill the
    * browser's process tree when `close` does not answer. Afterwards the driver runs no command. Every driver wrapper must forward it.
    */
-  forceClose?(reason?: 'cancelled_by_close' | 'native_dialog_unhandled'): Promise<{ how: 'closed' | 'killed' | 'gone' | 'not_killed'; detail?: string }>;
+  forceClose?(reason?: ClosedReason): Promise<{ how: 'closed' | 'killed' | 'gone' | 'not_killed'; detail?: string }>;
   /**
    * Optional capability: whether this browser was closed from outside (the watchdog's kill, or `close_session` pre-empting a call), why, and how it ended (`how` is absent
    * while the close still runs; `not_killed` means something of the browser is still running). The owner of the browser reads it: a browser that was lost is closed through the
    * lost-browser path and keeps its slot while it may still be running. Every driver wrapper must forward it.
    */
-  closedReason?(): { reason: 'cancelled_by_close' | 'native_dialog_unhandled'; how?: 'closed' | 'killed' | 'gone' | 'not_killed' } | undefined;
+  closedReason?(): { reason: ClosedReason; how?: 'closed' | 'killed' | 'gone' | 'not_killed' } | undefined;
   /** Optional capability: whether the page shows a bot check (a challenge the person would have to solve). Reads only. */
   detectBotCheck?(): Promise<BotCheckResult>;
   /**
@@ -427,6 +427,12 @@ export interface BrowserDriver {
    */
   reviewBatch?(commands: readonly ReviewCommand[], opts?: ReviewBatchOptions): Promise<ReviewCommandResult[]>;
 }
+
+/**
+ * Why a browser was closed from outside: `close_session` pre-empted a call, or the watchdog gave up on a page that did not answer. `native_dialog_unhandled` is said only of a page
+ * the runner saw a dialog of.
+ */
+export type ClosedReason = 'cancelled_by_close' | 'native_dialog_unhandled' | 'page_not_answering';
 
 /** One command of a review batch. `eval` runs a page program and answers its JSON result (up to what the program itself bounds: the bundle's 256 KiB). */
 export type ReviewCommand =

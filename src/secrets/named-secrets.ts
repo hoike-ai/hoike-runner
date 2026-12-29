@@ -3,6 +3,7 @@ import { TEXT_REFUSED } from '../contract/safety.js';
 import { redactSecrets } from '../session/redact.js';
 import { secretNameIn } from '../control/step-schema.js';
 import type { BrowserDriver } from '../core/driver.js';
+import { RunnerSaid } from '../core/runner-said.js';
 import { forwardOptional } from '../medium/browser/forward.js';
 import { rawNature } from '../session/script-fence.js';
 import type { SecretStore } from './store.js';
@@ -68,22 +69,22 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
   let programRan = false;
 
   const type = async (event: Parameters<BrowserDriver['dispatch']>[0], name: string): Promise<void> => {
-    if (typing !== undefined && !typing()) throw new Error(`the secret ${name} was not typed: on Hoʻike's own runner a secret is typed only by the sign-in, and the sign-in is over`);
+    if (typing !== undefined && !typing()) throw new RunnerSaid(`the secret ${name} was not typed: on Hoʻike's own runner a secret is typed only by the sign-in, and the sign-in is over`);
     const secret = secrets.get(name);
-    if (secret === undefined) throw new Error(noSuchSecret(name));
-    if (programRan) throw new Error(`the secret ${name} was not typed: a script or a raw command ran in this browser, and could be listening. Close it, open it again, and type the secret first`);
+    if (secret === undefined) throw new RunnerSaid(noSuchSecret(name));
+    if (programRan) throw new RunnerSaid(`the secret ${name} was not typed: a script or a raw command ran in this browser, and could be listening. Close it, open it again, and type the secret first`);
     // Read afresh, never a recent read: a page may have moved since. The browser checks once more in the same command as the typing (`typePrivately`'s guard).
     const snap = await inner.snapshot();
     const origin = originOf(snap.url) ?? 'this page';
     const its = secret.origins ?? [...siteless(), ...(secret.sites ?? [])];
     if (!its.includes(origin) || !allowedOrigins().includes(origin)) {
-      throw new Error(`the secret ${name} is not typed on ${origin}${secret.origins !== undefined ? `: it is only for ${secret.origins.join(', ')}` : `. If that site is yours to sign in on, allow it on this computer: hoike-runner secrets set ${name} --site ${origin}`}`);
+      throw new RunnerSaid(`the secret ${name} is not typed on ${origin}${secret.origins !== undefined ? `: it is only for ${secret.origins.join(', ')}` : `. If that site is yours to sign in on, allow it on this computer: hoike-runner secrets set ${name} --site ${origin}`}`);
     }
     // A field inside a frame is in the frame's document, whose origin the page's address does not tell.
     const ref = event.target?.ref;
     const field = ref !== undefined ? snap.elements.find((e) => sameRef(e.ref, ref)) : undefined;
     const inFrame = field?.region?.some((r) => r.role === 'iframe') === true;
-    if (inFrame && inner.typePrivately === undefined) throw new Error(`the secret ${name} was not typed: the field is inside a frame, and this browser cannot check which site the frame is on`);
+    if (inFrame && inner.typePrivately === undefined) throw new RunnerSaid(`the secret ${name} was not typed: the field is inside a frame, and this browser cannot check which site the frame is on`);
     typed = true;
     const real = { ...event, payload: secret.value };
     const origins = its.filter((o) => allowedOrigins().includes(o));
@@ -105,7 +106,7 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
     if (!typed) return;
     const snap = await inner.snapshot();
     const shown = snap.elements.some((e) => e.value !== undefined && clean(e.value) !== e.value);
-    if (shown) throw new Error('sensitive_field: a field on this page shows a named secret, so no script and no raw read runs on it. Finish or leave the form first');
+    if (shown) throw new RunnerSaid('sensitive_field: a field on this page shows a named secret, so no script and no raw read runs on it. Finish or leave the form first');
   };
 
   const all = forwardOptional(inner) as Record<string, unknown>;
@@ -121,7 +122,7 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
     ...(wrapped as Partial<BrowserDriver>),
     typesNamedSecrets: true,
     refusesText: (text: string, into?: string) => refusesText(text, into),
-    open: (url) => guarded(async () => { if (holdsValue(url)) throw new Error(TEXT_REFUSED); return inner.open(url); }),
+    open: (url) => guarded(async () => { if (holdsValue(url)) throw new RunnerSaid(TEXT_REFUSED); return inner.open(url); }),
     applyAuth: (state) => guarded(() => inner.applyAuth(state)),
     snapshot: (o) => guarded(() => inner.snapshot(o)),
     close: () => inner.close(),
@@ -129,13 +130,13 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
     dispatch: (event) => guarded(async () => {
       const name = secretNameIn(event);
       if (name !== undefined) return type(event, name);
-      for (const t of textsOf(event.payload)) if (await refusesText(t, event.kind === 'type' ? event.target?.ref : undefined)) throw new Error(TEXT_REFUSED);
+      for (const t of textsOf(event.payload)) if (await refusesText(t, event.kind === 'type' ? event.target?.ref : undefined)) throw new RunnerSaid(TEXT_REFUSED);
       await inner.dispatch(event);
     }),
-    ...(inner.evalScript !== undefined ? { evalScript: (js: string) => guarded(async () => { if (holdsValue(js)) throw new Error(TEXT_REFUSED); await notInView(); programRan = true; return inner.evalScript!(js); }) } : {}),
+    ...(inner.evalScript !== undefined ? { evalScript: (js: string) => guarded(async () => { if (holdsValue(js)) throw new RunnerSaid(TEXT_REFUSED); await notInView(); programRan = true; return inner.evalScript!(js); }) } : {}),
     ...(inner.raw !== undefined ? {
       raw: (argv: string[]) => guarded(async () => {
-        if (argv.some(holdsValue)) throw new Error(TEXT_REFUSED);
+        if (argv.some(holdsValue)) throw new RunnerSaid(TEXT_REFUSED);
         const nature = rawNature(argv);
         if (nature !== 'hand') await notInView();
         if (nature === 'program') programRan = true;

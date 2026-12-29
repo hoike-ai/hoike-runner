@@ -13,7 +13,10 @@ import { CUSTOM_DEVICE_LIMITS, NAMED_DEVICES } from '../../control/devices.js';
 import type { EngineEvent } from '../../core/types.js';
 import type { InitScriptEvent } from './init-script-part.js';
 import type { BrowserAuthState } from '../../core/auth.js';
-import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, DEFAULT_COMMAND_TIMEOUT_MS, NativeDialogUnhandledError, SessionControl, VIEWPORT_PROBE, originProbe,WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
+import { RunnerSaid } from '../../core/runner-said.js';
+import type { ClosedReason } from '../../core/driver.js';
+import { loadNow, type Load } from '../../core/load.js';
+import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, DEFAULT_COMMAND_TIMEOUT_MS, SessionControl, VIEWPORT_PROBE, originProbe,WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
 import { closeAndKill, type CloseAndKillResult } from './session-kill.js';
 import { BOT_CHECK_SCRIPT, parseBotCheck, type BotCheckResult } from '../../screens/bot-check.js';
 import { viewportScript } from './box-probe.js';
@@ -40,6 +43,9 @@ import type { ReplayLogEntry } from '../../replay/types.js';
 /** How many commands are kept between two reads, so a session that never reads them stays bounded. */
 const COMMAND_LOG_ENTRIES = 400;
 
+/** What a script's or a raw command's failure is told as: without secrets, and still of its type when its words are the runner's own. */
+const scrubbed = (err: unknown): Error => (err instanceof AgentBrowserTimeoutError || err instanceof BrowserClosedError ? err : new Error(scrubMessage(err instanceof Error ? err.message : String(err))));
+
 /** Every agent-browser command of this driver, scrubbed as it is noted: the raw step log of a journey run. */
 class CommandLog {
   private entries: ReplayLogEntry[] = [];
@@ -57,7 +63,7 @@ class CommandLog {
 
   /** The same command line, noting what it sends. A command its policy refused was never sent, so it is not noted. */
   wrap(cli: CliRunner): CliRunner {
-    const exitOf = (err: unknown): number => (err instanceof AgentBrowserTimeoutError || err instanceof BrowserClosedError || err instanceof NativeDialogUnhandledError ? -1 : 1);
+    const exitOf = (err: unknown): number => (err instanceof AgentBrowserTimeoutError || err instanceof BrowserClosedError ? -1 : 1);
     const many = (send: (commands: string[][]) => Promise<BatchItem[]>) => async (commands: string[][]): Promise<BatchItem[]> => {
       const at = Date.now();
       try {
@@ -112,6 +118,8 @@ export class AgentBrowserDriver implements BrowserDriver {
    * while that count is the same and it is young enough. A page that changes by itself is covered by the age alone.
    */
   private changes = 0;
+  /** `changes` when a step's end last read a native dialog of the page. */
+  private dialogAt: number | undefined;
   private lastRead: { snap: A11ySnapshot; at: number; changes: number } | undefined;
 
   /** Runs after the browser closes: removes the init script's file. */
@@ -123,14 +131,14 @@ export class AgentBrowserDriver implements BrowserDriver {
   /** Shared by this driver's command lines: set once the browser was closed on purpose, after which no command runs. */
   private readonly control: SessionControl | undefined;
   /** Closes the browser from outside: `close`, then a kill of its process tree. Absent: `forceClose` is not offered. */
-  private readonly killer: ((reason: 'cancelled_by_close' | 'native_dialog_unhandled') => Promise<CloseAndKillResult>) | undefined;
+  private readonly killer: ((reason: ClosedReason) => Promise<CloseAndKillResult>) | undefined;
   private forced: Promise<CloseAndKillResult> | undefined;
   /** How the last forced close ended, once it has: the owner reads it through `closedReason`. */
   private forcedHow: CloseAndKillResult['how'] | undefined;
 
   constructor(opts: {
     cli: CliRunner; rawCli?: CliRunner; guardCli?: CliRunner; onClosed?: () => Promise<void>;
-    initScript?: AssembledInitScript; control?: SessionControl; killer?: (reason: 'cancelled_by_close' | 'native_dialog_unhandled') => Promise<CloseAndKillResult>;
+    initScript?: AssembledInitScript; control?: SessionControl; killer?: (reason: ClosedReason) => Promise<CloseAndKillResult>;
     /** Opens an address with headers, past the command line and so past its log and the process list. */
     headerOpener?: (url: string, headers: Readonly<Record<string, string>>) => Promise<void>;
   }) {
@@ -154,9 +162,9 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   /** Present only when the driver was given a way to kill its browser (`createAgentBrowserDriver` gives one). See BrowserDriver.forceClose. */
-  forceClose?: (reason?: 'cancelled_by_close' | 'native_dialog_unhandled') => Promise<{ how: 'closed' | 'killed' | 'gone' | 'not_killed'; detail?: string }>;
+  forceClose?: (reason?: ClosedReason) => Promise<{ how: 'closed' | 'killed' | 'gone' | 'not_killed'; detail?: string }>;
 
-  private forceCloseNow(reason: 'cancelled_by_close' | 'native_dialog_unhandled'): Promise<CloseAndKillResult> {
+  private forceCloseNow(reason: ClosedReason): Promise<CloseAndKillResult> {
     // Once, whoever asks first: the watchdog and `close_session` can both want it. A close that left something running (`not_killed`) is tried again when asked again.
     if (this.forced !== undefined && this.forcedHow !== 'not_killed') return this.forced;
     this.forcedHow = undefined;
@@ -182,10 +190,15 @@ export class AgentBrowserDriver implements BrowserDriver {
    * without having been told by a call: the session is then closed with nothing run in it, and its slot is kept while `how` is `not_killed`.
    * `how` is absent while the close is still running.
    */
-  closedReason(): { reason: 'cancelled_by_close' | 'native_dialog_unhandled'; how?: CloseAndKillResult['how'] } | undefined {
+  closedReason(): { reason: ClosedReason; how?: CloseAndKillResult['how'] } | undefined {
     const closed = this.control?.closed;
     if (closed === undefined) return undefined;
     return { reason: closed.reason, ...(this.forcedHow !== undefined ? { how: this.forcedHow } : {}) };
+  }
+
+  /** Whether the shim reported a native dialog of the page as it is now: nothing has changed the page since the report was read. */
+  sawDialog(): boolean {
+    return this.dialogAt === this.changes;
   }
 
   /** A command that can change the page has run: no earlier read may be reused. */
@@ -283,10 +296,10 @@ export class AgentBrowserDriver implements BrowserDriver {
     this.pageMayHaveChanged();
     try {
       const argv = eventToArgv(event);
-      if (this.unlogged.batch === undefined) throw new Error('this browser cannot type a secret');
+      if (this.unlogged.batch === undefined) throw new RunnerSaid('this browser cannot type a secret');
       if (guard !== undefined) {
         const [check, answer] = await this.unlogged.batch([['eval', originProbe(guard.origins, guard.inFrame)], argv], { bail: true });
-        if (check?.ok !== true) throw new Error(`the secret was not typed: the page moved to a site it is not for${guard.inFrame ? ', or the field is in a frame on another site' : ''}`);
+        if (check?.ok !== true) throw new RunnerSaid(`the secret was not typed: the page moved to a site it is not for${guard.inFrame ? ', or the field is in a frame on another site' : ''}`);
         if (answer?.ok !== true) throw new AgentBrowserError(answer?.ok === false ? answer.error : 'no answer');
         return;
       }
@@ -430,7 +443,7 @@ export class AgentBrowserDriver implements BrowserDriver {
     const snap = await this.snapshot();
     const want = (t.name ?? '').toLowerCase();
     const hit = snap.elements.find((e) => e.role === t.value && (want === '' || (t.exact === true ? (e.name ?? '').toLowerCase() === want : (e.name ?? '').toLowerCase().includes(want))));
-    if (!hit) throw new Error(`no ${t.value}${t.name !== undefined ? ` named "${t.name}"` : ''} on the page`);
+    if (!hit) throw new RunnerSaid(`no ${t.value}${t.name !== undefined ? ` named "${t.name}"` : ''} on the page`);
     return hit.ref;
   }
 
@@ -439,14 +452,14 @@ export class AgentBrowserDriver implements BrowserDriver {
    *. A page exception rejects with a scrubbed message.
    */
   async evalScript(js: string): Promise<ScrubbedResult> {
-    if (js.trim() === '') throw new Error('evalScript: the script is empty');
-    if (js.length > 100_000) throw new Error('evalScript: the script is longer than 100 000 characters');
+    if (js.trim() === '') throw new RunnerSaid('evalScript: the script is empty');
+    if (js.length > 100_000) throw new RunnerSaid('evalScript: the script is longer than 100 000 characters');
     this.pageMayHaveChanged();
     try {
       const data = await this.rawCli.run<{ result?: unknown } | null>(['eval', js]);
       return scrubValue(data?.result);
     } catch (err) {
-      throw new Error(scrubMessage(err instanceof Error ? err.message : String(err)));
+      throw scrubbed(err);
     }
   }
 
@@ -460,7 +473,7 @@ export class AgentBrowserDriver implements BrowserDriver {
     try {
       return scrubValue(await this.rawCli.run<unknown>(argv));
     } catch (err) {
-      throw new Error(scrubMessage(err instanceof Error ? err.message : String(err)));
+      throw scrubbed(err);
     } finally {
       if (!READ_ONLY_VERBS.has(argv[0] ?? '')) this.pageMayHaveChanged();
     }
@@ -943,6 +956,7 @@ export class AgentBrowserDriver implements BrowserDriver {
         other.push(e);
       }
     }
+    this.dialogAt = dialogs.length > 0 ? this.changes : undefined;
     // "No dialog was raised" is only known when the browser has the shim: without it the list is absent, not empty.
     const hasShim = this.init?.parts.some((p) => p.name === 'dialog-shim') === true;
     const info = scrubConsoleInfo(rest);
@@ -1091,9 +1105,13 @@ export interface AgentBrowserDriverOptions {
   /** Seams for tests: the environment the commands run in, and the watchdog's times. */
   env?: NodeJS.ProcessEnv;
   watchdog?: { stallMs?: number; graceMs?: number } | false;
+  /** How busy this computer is: a page gets longer to answer on a busy one. Default: the system's own numbers. */
+  load?: (() => Load) | undefined;
+  /** False: no error of this browser says those numbers. */
+  tellLoad?: boolean;
 }
 
-/** The watchdog's default times: 8 s of silence, then 5 s of grace, then the browser is closed. */
+/** The watchdog's default times: 8 s of silence, then 5 s of grace (up to 45 s on a busy computer, `graceFor`), then the browser is closed. */
 export const DEFAULT_WATCHDOG = { stallMs: 8_000, graceMs: 5_000 } as const;
 
 export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriverOptions = {}): AgentBrowserDriver {
@@ -1116,16 +1134,17 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
   registerSessionControl(session, control);
   // The browser that must be closed from outside. One killer for the whole driver: it marks the session closed (no later command runs, so none
   // can start a new daemon), kills what is in flight, runs `close` with a short limit, and kills the process tree when it does not answer.
-  const killer = (reason: 'cancelled_by_close' | 'native_dialog_unhandled'): Promise<CloseAndKillResult> => {
+  const killer = (reason: ClosedReason): Promise<CloseAndKillResult> => {
     control.shutDown(reason);
-    // The watchdog has waited 13 s already, so its `close` gets less time than a person's `close_session` does (5 s).
-    return closeAndKill({ session, binary: program, env: opts.env ?? process.env, closeTimeoutMs: reason === 'native_dialog_unhandled' ? 2_000 : 5_000 });
+    // The watchdog has waited 13 s or more already, so its `close` gets less time than a person's `close_session` does (5 s).
+    return closeAndKill({ session, binary: program, env: opts.env ?? process.env, closeTimeoutMs: reason === 'cancelled_by_close' ? 5_000 : 2_000 });
   };
   const wdTimes = opts.watchdog === false ? undefined : { ...DEFAULT_WATCHDOG, ...(opts.watchdog ?? {}) };
   let driver: AgentBrowserDriver | undefined;
   const watchdog: Watchdog | undefined = wdTimes === undefined ? undefined : {
     stallMs: wdTimes.stallMs, graceMs: wdTimes.graceMs, verbs: WATCHED_VERBS,
-    onStuck: async () => { await driver?.forceClose?.('native_dialog_unhandled'); },
+    load: opts.load ?? loadNow, ...(opts.tellLoad !== undefined ? { tellLoad: opts.tellLoad } : {}), sawDialog: () => driver?.sawDialog() === true,
+    onStuck: async ({ reason }) => { await driver?.forceClose?.(reason); },
   };
   // allowEval: false, so no step can reach page script (the one fixed viewport probe is still allowed).
   // The typed path (steps) cannot reach page script; the escape hatch go through a second CLI with the raw policy (no watchdog: a script or a `wait` may

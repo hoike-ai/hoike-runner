@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentBrowserCli, BrowserClosedError, NativeDialogUnhandledError, SessionControl, WATCHED_VERBS, batchAllowanceMs, registerSessionControl, releaseSessionControl, sessionControlFor, type ExecFn, type ExecOptions, type ExecResult } from './cli.js';
+import { AgentBrowserCli, BrowserClosedError, MAX_GRACE_MS, NativeDialogUnhandledError, PageNotAnsweringError, SessionControl, graceFor, WATCHED_VERBS, batchAllowanceMs, registerSessionControl, releaseSessionControl, sessionControlFor, type ExecFn, type ExecOptions, type ExecResult } from './cli.js';
 import { createAgentBrowserDriver } from './agent-browser-driver.js';
 
 // The session's shared control and the watchdog. Over a fake exec that, like the real one, kills its process when the
@@ -103,7 +103,7 @@ describe('the watchdog', () => {
     expect(x.calls[1]!.opts?.timeoutMs).toBeLessThanOrEqual(3_000);
     expect(stuck).toEqual([]);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(stuck).toEqual([{ verb: 'click', waitedMs: expect.any(Number) }]);
+    expect(stuck).toEqual([{ verb: 'click', waitedMs: expect.any(Number), reason: 'native_dialog_unhandled' }]); // the browser had a dialog to dismiss
     const err = await outcome;
     expect(err).toBeInstanceOf(NativeDialogUnhandledError);
     expect(err).toBeInstanceOf(BrowserClosedError);
@@ -139,8 +139,80 @@ describe('the watchdog', () => {
     const { cli, stuck } = setup();
     const outcome = cli.batch([['snapshot'], ['console', '--clear']]).then(() => undefined, (e: unknown) => e);
     await vi.advanceTimersByTimeAsync(13_100);
-    expect(stuck).toEqual([{ verb: 'batch', waitedMs: expect.any(Number) }]);
+    expect(stuck).toEqual([{ verb: 'batch', waitedMs: expect.any(Number), reason: 'native_dialog_unhandled' }]);
     expect(await outcome).toBeInstanceOf(NativeDialogUnhandledError);
+  });
+});
+
+describe('the watchdog on a busy computer, and what it says', () => {
+  /** What `dialog dismiss` says of a page with no dialog (0.27.0), and what the daemon says while something holds it: nothing. */
+  const NONE: ExecResult = { stdout: '{"success":false,"data":null,"error":"CDP error (Page.handleJavaScriptDialog): No dialog is showing"}', exitCode: 1 };
+  const SILENT: ExecResult = { stdout: '', exitCode: 1, timedOut: true };
+  const at = (load: number | undefined, o: { dismiss?: ExecResult; sawDialog?: boolean; tellLoad?: boolean; answersAt?: number } = {}) => {
+    vi.useFakeTimers();
+    const control = new SessionControl();
+    const stuck: string[] = [];
+    const calls: Array<{ args: string[]; opts: ExecOptions | undefined }> = [];
+    const exec: ExecFn = (_b, args, opts) => {
+      calls.push({ args, opts });
+      if (args.includes('dialog')) return Promise.resolve(o.dismiss ?? NONE);
+      return new Promise<ExecResult>((resolve) => {
+        opts?.signal?.addEventListener('abort', () => resolve({ stdout: '', exitCode: 1, aborted: true }));
+        setTimeout(() => resolve({ stdout: '', exitCode: 1, timedOut: true }), opts!.timeoutMs); // as the real one: its own limit ends it too
+        if (o.answersAt !== undefined) setTimeout(() => resolve(OK), o.answersAt);
+      });
+    };
+    const cli = new AgentBrowserCli({ session: 's', exec, control, watchdog: {
+      stallMs: 8_000, graceMs: 5_000, verbs: WATCHED_VERBS, onStuck: async (i) => { stuck.push(i.reason); control.shutDown(i.reason); },
+      ...(load !== undefined ? { load: () => ({ load, processors: 10 }) } : {}), ...(o.tellLoad !== undefined ? { tellLoad: o.tellLoad } : {}), sawDialog: () => o.sawDialog === true,
+    } });
+    return { stuck, calls, outcome: cli.run(['snapshot']).then((v) => v, (e: unknown) => e) };
+  };
+
+  it('gives the page longer the more waits for each processor, and never more than 45 s', () => {
+    expect([1, 10, 20, 50, 100, 315].map((load) => graceFor(5_000, { load, processors: 10 }))).toEqual([5_000, 5_000, 10_000, 25_000, MAX_GRACE_MS, MAX_GRACE_MS]);
+    expect(graceFor(60_000, { load: 20, processors: 10 })).toBe(60_000); // never less than was asked for
+  });
+
+  it('a page that answers after 50 s on a very busy computer passes; the command’s own 30 s limit does not cut it short', async () => {
+    const { outcome, stuck } = at(296, { answersAt: 50_000 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await outcome).toEqual({ url: 'https://x.test/' });
+    expect(stuck).toEqual([]);
+  });
+
+  it('one that never answers there is closed at 53 s, and the reason says so with the load, and no dialog', async () => {
+    const { outcome, stuck } = at(296);
+    await vi.advanceTimersByTimeAsync(52_900);
+    expect(stuck).toEqual([]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(stuck).toEqual(['page_not_answering']);
+    const err = await outcome;
+    expect(err).toBeInstanceOf(PageNotAnsweringError);
+    expect((err as Error).message).toBe("page_not_answering: 'snapshot' did not answer in 53 s: the page stopped answering, so the browser was closed. That computer was very busy: load 296 on 10 processors.");
+  });
+
+  it('on a computer that is not busy it is closed at 13 s as before, with no numbers, and still no dialog nobody saw', async () => {
+    const { outcome } = at(9, { dismiss: SILENT });
+    await vi.advanceTimersByTimeAsync(13_100);
+    expect(((await outcome) as Error).message).toBe("page_not_answering: 'snapshot' did not answer in 13 s: the page stopped answering, so the browser was closed");
+  });
+
+  it('says a native dialog when the shim reported one, or the browser had one to dismiss', async () => {
+    for (const o of [{ sawDialog: true }, { dismiss: OK }]) {
+      const { outcome, stuck } = at(9, o);
+      await vi.advanceTimersByTimeAsync(13_100);
+      expect(await outcome).toBeInstanceOf(NativeDialogUnhandledError);
+      expect(stuck).toEqual(['native_dialog_unhandled']);
+    }
+  });
+
+  it('keeps the numbers to itself where they may not be told, and still waits longer', async () => {
+    const { outcome, stuck } = at(296, { tellLoad: false });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(stuck).toEqual([]);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(((await outcome) as Error).message).not.toMatch(/busy|load/);
   });
 });
 
@@ -246,7 +318,7 @@ describe('a review batch is allowed what its commands need (the watchdog\'s API 
     await vi.advanceTimersByTimeAsync(60_000);
     expect(stuck).toHaveLength(1);
     expect(stuck[0]).toBeGreaterThanOrEqual(8_000 + batchAllowanceMs(BATCH) + 5_000);
-    expect(await done).toBeInstanceOf(NativeDialogUnhandledError);
+    expect(await done).toBeInstanceOf(PageNotAnsweringError);
   });
 
   it('the capture can say its own number: a stall allowance and a time limit, and 0 leaves the batch unwatched', async () => {
@@ -288,7 +360,7 @@ else console.log(JSON.stringify({ success: true, data: verb === 'get' ? { url: '
     const f = fake();
     const session = `b1-${String(process.pid)}`;
     const env = { ...process.env, AGENT_BROWSER_SOCKET_DIR: f.dir, HOME: f.dir }; // an empty socket directory: there is no daemon to find
-    const driver = createAgentBrowserDriver(session, { binary: f.bin, env, watchdog: { stallMs: 150, graceMs: 150 } });
+    const driver = createAgentBrowserDriver(session, { binary: f.bin, env, watchdog: { stallMs: 150, graceMs: 150 }, load: () => ({ load: 1, processors: 10 }) });
     // The adapter's own command lines, as fixtures.ts, member-joiner.ts, member-cleanup.ts and interactive-auth.ts build them: a session name, nothing else.
     const adapter = new AgentBrowserCli({ session, binary: f.bin, env });
     try {

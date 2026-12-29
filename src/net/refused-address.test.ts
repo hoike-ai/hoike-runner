@@ -46,6 +46,7 @@ describe('a reason that was stored before, or that has a whole address in it', (
     expect(plainAddresses(`sign-in failed: the browser is still on ${SIGN_IN}.`)).toBe('sign-in failed: the browser is still on http://auth.localhost:8090/realms/a/protocol/openid-connect/auth.');
     expect(plainAddresses('opening "https://a.test/x?token=1" was refused: a protected page')).toBe('opening "https://a.test/x" was refused: a protected page');
     expect(plainAddresses('(https://u:p@a.test/x#id_token=1), then https://b.test?c=d')).toBe('(https://a.test/x), then https://b.test');
+    expect(plainAddresses('wss://a.test/live?ticket=abc123, ws://u:p@b.test/x#k and 9https://c.test/?t=1')).toBe('wss://a.test/live, ws://b.test/x and 9https://c.test/');
     expect(plainAddresses('Did it open? Yes.')).toBe('Did it open? Yes.');
   });
 });

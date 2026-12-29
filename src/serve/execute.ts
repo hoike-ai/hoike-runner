@@ -15,12 +15,14 @@ import { Unreachable, openSessionBrowser, type SessionBrowser, type SessionDrive
 import { PreviewProtected, cannotOpenPreview, sentence } from '../session/preview-access.js';
 import { redactSecrets } from '../session/redact.js';
 import { SessionService, type SessionEnd } from '../session/service.js';
+import { BrowserStopped, NotSent, browserStopped, loadNow, type Load, type Phase } from '../session/stopped.js';
 import { SignInFailed, cannotSignIn } from '../session/sign-in.js';
 import { secretsForJob } from '../secrets/named-secrets.js';
 import { LoginServicesError, cannotUseLoginService, loadLoginServices, loginServiceFor, type LoginService, type LoginServices } from '../session/login-service.js';
 import { cannotTypeStepSecrets, secretNamesOf } from '../secrets/step-secrets.js';
 import type { JobExecutor, JobRun } from './serve.js';
 import { serveSession, sessionEnds } from './session.js';
+import { KEEP_MS, errorInFull, keepFolder, keepTidy, resultHere, saidHere, type Here } from './stopped-log.js';
 
 // The runner's own job execution: check the job again (section 6: refused on both sides), open a fresh guarded browser, sign in, run the runner half, close the browser.
 // Journeys, sweeps, crawls and sign-in checks are done here, and a live session in `session.ts`.
@@ -36,6 +38,8 @@ export interface ExecutorDeps {
   /** Where live sessions' browsers are kept. Default: one of this executor's own. A seam for tests. */
   sessions?: (onEnd: (end: SessionEnd) => void) => SessionService;
   maxSessions?: number;
+  /** How busy this computer is. A seam for tests. */
+  load?: () => Load;
   /** This runner's own settings: which sites are live, which hosts are production. */
   settings?: RunnerSettings;
   /** The secrets a sign-in recipe or a step may name. A customer's runner only. */
@@ -50,6 +54,10 @@ export interface ExecutorDeps {
   hostAccess?: HostAccess;
   /** The products this computer's setup recorded (id and key), to match a sign-in file entry's `products`. Default: read from `env`'s config folder. A seam for tests. */
   products?: () => ReadonlyArray<{ id?: string | undefined; key: string }>;
+  /** This computer's log. A customer's runner writes there, in full, the errors a reason only names. Hoʻike's own runner never does: its log is Hoʻike's, and the words can be a customer's page. */
+  log?: ((line: string) => void) | undefined;
+  /** The file that log is, for a reason to point to. Absent: it is not in one (a runner in a terminal). */
+  logFile?: string | undefined;
 }
 
 /** The products setup recorded in this user's config folder. Only `env` says where it is, as for the sign-in file. */
@@ -105,9 +113,19 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
   const settings = deps.settings ?? DEFAULT_RUNNER_SETTINGS;
   const ownSecrets = deps.keyType === 'customer' ? deps.secrets : undefined;
   const ends = sessionEnds();
+  const here = (): Here => ({ load: (deps.load ?? loadNow)(), logFile: log !== undefined ? deps.logFile : undefined });
+  const log = deps.keyType === 'customer' ? deps.log : undefined;
+  const tidy = deps.keyType === 'customer' ? keepTidy() : () => undefined;
   const turn = siteTurns();
   const sessions = deps.sessions?.(ends.onEnd) ?? new SessionService({
-    keyType: deps.keyType, env, settings, secrets: ownSecrets, onEnd: ends.onEnd, ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
+    keyType: deps.keyType, env, settings, secrets: ownSecrets, onEnd: ends.onEnd,
+    ...(deps.keyType === 'customer' ? {
+      stopped: (jobId: string, err: unknown, values: Readonly<Record<string, string>>, message: string): string => {
+        log?.(`job ${jobId}: its session's browser failed: ${errorInFull(err, values)}`);
+        return saidHere(message, here());
+      },
+    } : {}),
+    ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
     ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}), ...(deps.maxSessions !== undefined ? { maxSessions: deps.maxSessions } : {}),
   });
   // Whatever a job says of an address leaves out the segments its environment calls secret.
@@ -172,8 +190,17 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       return;
     }
 
-    // A fresh browser and a fresh temporary folder for this job, and nothing of it left behind.
+    // A fresh browser and a fresh temporary folder for this job, and nothing of it left behind when it passes. A customer's runner keeps the folder of one that didn't for a day.
     const dir = mkdtempSync(join(tmpdir(), 'hoike-job-'));
+    /** The errors that say why this job did not pass, and its result as it was sent. */
+    const errors = new Set<unknown>();
+    const heard = (err: unknown): void => { if (!run.signal.aborted) errors.add(err); };
+    let result: FinishedEvent | undefined;
+    const send = (e: JobEvent): Promise<void> => {
+      if (e.type !== 'finished') return emit(e);
+      result = e;
+      return emit(deps.keyType === 'customer' && (errors.size > 0 || e.status === 'error') ? resultHere(e, { load: here().load, logFile: errors.size > 0 ? here().logFile : undefined }) : e);
+    };
     const limit = new AbortController();
     const beganAt = Date.now();
     const stopOnRun = (): void => limit.abort();
@@ -181,9 +208,16 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     if (run.signal.aborted) stopOnRun();
     const over = setTimeout(stopOnRun, job.maxSeconds * 1000);
     let browser: SessionBrowser | undefined;
+    let phase: Phase = 'open';
+    let since = Date.now();
+    /** Why the browser could not go on: while the job runs, about the page it is on, which need not be the job's address. */
+    const stoppedOn = (err: unknown): BrowserStopped => {
+      const at = phase === 'run' ? browser?.where(err) : undefined;
+      return browserStopped(err, { phase, since: at?.since ?? since, address: at?.address ?? job.target.baseUrl, action: at?.action, keyType: deps.keyType, waiting: browser?.fence.waiting(), load: deps.load });
+    };
     try {
       browser = await openSessionBrowser(job, {
-        settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, signInWritesOnce: deps.keyType === 'hosted', secretsFromHoike: deps.keyType === 'hosted',
+        settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, keyType: deps.keyType, load: deps.load, signInWritesOnce: deps.keyType === 'hosted', secretsFromHoike: deps.keyType === 'hosted',
         ...(deps.keyType === 'customer' && deps.savedSessions !== undefined ? { savedSessions: deps.savedSessions, reuseCheckMs: deps.reuseCheckMs } : {}),
         ...(loginService !== undefined ? { loginService, redactToo: (values: readonly string[]) => held?.redactToo(values) } : {}),
         ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
@@ -192,9 +226,12 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       const { driver, writePolicy, fence } = browser;
       // A reach job opens the address itself: whether it opens is its result.
       // A page that never settles is not the end of a crawl, which says so of each page that doesn't.
+      since = Date.now();
       if (job.kind !== 'reach') await driver.open(job.target.baseUrl).catch((err: unknown) => { if (job.kind !== 'crawl' || !(err instanceof PageUnsettledError)) throw err; });
+      phase = 'run';
+      since = Date.now();
       await runJob(job, {
-        driver, emit, runner: { version: deps.version, where: deps.keyType }, writePolicy,
+        driver, heard, emit: (e) => send(e).catch((err: unknown) => { throw new NotSent(err); }), waiting: () => fence.waiting(), load: deps.load, stopped: (err) => { heard(err); return stoppedOn(err).message; }, runner: { version: deps.version, where: deps.keyType }, writePolicy,
         // A crawl that runs out of time keeps what it found: it stops by itself, and only a cancel cuts it short.
         ...(job.kind === 'crawl' ? { signal: run.signal, beganAt } : { signal: job.kind === 'reach' ? run.signal : limit.signal }), refused: (url) => fence.hasRefused(url), takeRefused: () => fence.takeRefused(),
         screenChecks: true,
@@ -203,16 +240,24 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       });
     } catch (err) {
       if (run.lost) return;
+      heard(err);
       const [code, why] = err instanceof SignInFailed ? ['sign_in_failed', err.message] : err instanceof Unreachable ? ['app_unreachable', err.message]
         : err instanceof PreviewProtected ? ['preview_protected', err.message]
-        // Its message could hold a secret (a step types them): the name and the code alone.
-        : ['runner_error', `The browser stopped this job (${err instanceof Error ? [err.name, (err as NodeJS.ErrnoException).code].filter((w) => typeof w === 'string' && /^\w{1,60}$/.test(w)).join(', ') : 'error'}).`];
-      await emit(failed(job, code!, why!)).catch(() => undefined);
+        : ['runner_error', (err instanceof BrowserStopped || err instanceof NotSent ? err
+          : stoppedOn(err)).message];
+      await send(failed(job, code!, why!)).catch(() => undefined);
     } finally {
       clearTimeout(over);
       run.signal.removeEventListener('abort', stopOnRun);
       await browser?.close().catch(() => undefined);
-      rmSync(dir, { recursive: true, force: true });
+      const bad = deps.keyType === 'customer' && !run.lost && !run.signal.aborted && result !== undefined && result.status !== 'passed' && result.summary.cancelled !== true;
+      const kept = bad ? keepFolder(dir) : undefined;
+      if (!bad) rmSync(dir, { recursive: true, force: true });
+      if (kept !== undefined) tidy();
+      if (bad) {
+        const where = kept !== undefined ? `; its temporary folder is kept until ${new Date(Date.now() + KEEP_MS).toISOString()}: ${kept}` : '';
+        log?.(`job ${job.jobId}: ${result!.status === 'error' ? 'stopped' : 'failed'}${where}${[...errors].map((e) => `\n  ${errorInFull(e, held?.values() ?? {})}`).join('')}`);
+      }
       release();
     }
   }

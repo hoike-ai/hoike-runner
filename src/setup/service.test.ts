@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Runner } from './process.js';
-import { launchdServices, serviceRunner, systemdServices, unitOf, type Exec, type ServiceManager } from './service.js';
+import { FULL_SPEED_AFTER_MS, ONE, REGISTER_AGAIN, launchdServices, serviceRunner, systemdServices, toFullSpeed, unitOf, type Exec, type ServiceManager } from './service.js';
 
 const KEY = `hoike_rnk_${'service'}Key0123456789`; // made up; built here so no key-shaped text is in the file
 
@@ -106,6 +107,118 @@ describe('the runner as a LaunchAgent', () => {
     expect(c.loaded.size).toBe(0);
     expect(r.running()).toBeUndefined();
     expect(await r.stop()).toBe(false);
+  });
+
+  it('runs at an app’s full speed: with no process type, macOS slows the runner and its Chrome down whenever the computer is busy', async () => {
+    const { r } = oneRunner(make(launchctl()));
+    await r.start();
+    expect(readFileSync(join(home, 'Library', 'LaunchAgents', plists()[0]!), 'utf8')).toContain('<key>ProcessType</key><string>Interactive</string>');
+  });
+
+  it('gives a service registered before that its full speed once, from a process of its own, and keeps the rest of its file', async () => {
+    const c = launchctl();
+    const asked: string[][] = [];
+    const manager = launchdServices({ home, uid: 501, env: {}, exec: c.exec, sleep, detached: (cmd, args) => asked.push([cmd, ...args]) });
+    const { r } = oneRunner(manager);
+    await r.start();
+    const file = join(home, 'Library', 'LaunchAgents', 'ai.hoike.runner.plist');
+    const now = readFileSync(file, 'utf8');
+    writeFileSync(file, now.replace(/ *<key>ProcessType.*\n/, ''));
+    expect(manager.slowed!(ONE)).toBe(true);
+    expect(manager.unslow!(ONE, r.logFile)).toBe(true);
+    expect(manager.slowed!(ONE)).toBe(false);
+    expect(plists()).toEqual(['ai.hoike.runner.plist']);
+    expect(readFileSync(file, 'utf8')).toBe(now);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.slice(-3)).toEqual(['gui/501', 'ai.hoike.runner', file]);
+    expect(manager.unslow!(ONE, r.logFile)).toBe(false);
+    expect(manager.unslow!('not-there', r.logFile)).toBe(false);
+    expect(asked).toHaveLength(1);
+  });
+
+  /** An older release's command registers the runner with the file it knows, and that starts this release. */
+  const registeredByOld = async (c: ReturnType<typeof launchctl>, onSleep: (ms: number) => void = () => undefined) => {
+    const asked: string[][] = [];
+    const file = join(home, 'Library', 'LaunchAgents', 'ai.hoike.runner.plist');
+    const manager = launchdServices({ home, uid: 501, env: {}, exec: c.exec, sleep, detached: (cmd, args) => { asked.push([cmd, ...args]); c.loaded.clear(); } });
+    const old: ServiceManager = { ...manager, install: async (spec) => { const done = await manager.install(spec); writeFileSync(file, readFileSync(file, 'utf8').replace(/ *<key>ProcessType.*\n/, '')); return done; } };
+    const r = serviceRunner({
+      manager: old, detached: detachedRunner().runner, script: '/opt/hoike-runner.mjs', node: '/usr/bin/node', cwd: join(home, 'config'), dir: dir(), say: () => undefined, env: { PATH: '/usr/bin' },
+      sleep: async (ms) => { onSleep(ms); },
+    });
+    return { asked, file, manager, start: () => r.start() };
+  };
+
+  it('is still there when the command of an older release looks for it, 4 seconds after it started this one', async () => {
+    let looksAt = 0;
+    const t = await registeredByOld(launchctl(), (ms) => { looksAt += ms; });
+    expect(await t.start()).toEqual({ ok: true, pid: 4242 });
+    expect(looksAt).toBe(4000);
+    expect(FULL_SPEED_AFTER_MS).toBeGreaterThanOrEqual(5 * looksAt);
+    expect(t.manager.slowed!(ONE)).toBe(true); // left for the runner itself, later
+    expect(t.asked).toEqual([]);
+  });
+
+  it('goes on serving, with one line in its log and its file as it was, when the file can’t be written', async () => {
+    const t = await registeredByOld(launchctl());
+    await t.start();
+    const before = readFileSync(t.file, 'utf8');
+    const said: string[] = [];
+    const folder = join(home, 'Library', 'LaunchAgents');
+    chmodSync(folder, 0o500);
+    try {
+      await toFullSpeed({ manager: t.manager, logFile: join(dir(), 'log'), say: (l) => said.push(l), wait: sleep, signal: new AbortController().signal });
+    } finally { chmodSync(folder, 0o700); }
+    expect(said).toEqual([expect.stringMatching(/could not be registered again at full speed \(EACCES\), so the runner goes on as it is/)]);
+    expect(readFileSync(t.file, 'utf8')).toBe(before);
+    expect(plists()).toHaveLength(1);
+    expect(t.asked).toEqual([]);
+  });
+
+  it('says so and goes on when macOS did not stop it', async () => {
+    const t = await registeredByOld(launchctl());
+    await t.start();
+    const said: string[] = [];
+    await toFullSpeed({ manager: t.manager, logFile: join(dir(), 'log'), say: (l) => said.push(l), wait: sleep, signal: new AbortController().signal });
+    expect(t.asked).toHaveLength(1);
+    expect(said).toEqual([expect.stringContaining('It starts again in a few seconds'), expect.stringContaining('was not started again, so this runner goes on')]);
+  });
+
+  /** The helper itself, with a launchctl that refuses `refusals` times and a sleep that only counts. */
+  /** `backAfter`: something else has registered the service once this many tries were refused. `heldFor`: the first looks that still find it. */
+  const helper = (refusals: number, o: { fileGone?: boolean; backAfter?: number; heldFor?: number } = {}) => {
+    const bin = mkdtempSync(join(home, 'bin-'));
+    const file = join(bin, 'service.plist');
+    if (o.fileGone !== true) writeFileSync(file, '');
+    writeFileSync(join(bin, 'launchctl'), `#!/bin/sh\ncase "$1" in\nprint) echo x >> "${bin}/looks"; [ $(wc -l < "${bin}/looks") -gt ${String(o.heldFor ?? 0)} ] || exit 0; [ -e "${bin}/tries" ] && [ $(wc -l < "${bin}/tries") -ge ${String(o.backAfter ?? 9999)} ] && exit 0; exit 113;;\nbootstrap) echo x >> "${bin}/tries"; [ $(wc -l < "${bin}/tries") -gt ${String(refusals)} ] || { echo "Bootstrap failed: 5"; exit 5; };;\nesac\nexit 0\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'sleep'), `#!/bin/sh\necho "$1" >> "${bin}/slept"\n`, { mode: 0o755 });
+    const got = spawnSync('/bin/sh', ['-c', REGISTER_AGAIN, 'sh', 'gui/501', 'test.label', file], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } });
+    const lines = (name: string): string[] => (existsSync(join(bin, name)) ? readFileSync(join(bin, name), 'utf8').trim().split('\n') : []);
+    return { code: got.status, out: got.stdout.trim().split('\n'), tries: lines('tries').length, slept: lines('slept').reduce((n, s) => n + Number(s), 0) };
+  };
+
+  it('keeps trying to bring it back for ten minutes, and logs each new refusal once', () => {
+    const late = helper(40);
+    expect(late).toMatchObject({ code: 0, tries: 41 });
+    expect(late.out).toEqual([expect.stringContaining('macOS refused, and it is tried again: Bootstrap failed: 5'), expect.stringMatching(/again: done$/)]);
+    const never = helper(1000);
+    expect(never).toMatchObject({ code: 1, slept: 600 });
+    expect(never.out.at(-1)).toContain('given up after ten minutes. Run the runner\'s setup command again');
+  });
+
+  it('is done, and says so, once something else has registered it meanwhile', () => {
+    const back = helper(1000, { heldFor: 3, backAfter: 2 });
+    expect(back).toMatchObject({ code: 0, tries: 2, slept: 6 });
+    expect(back.out).toEqual([expect.stringContaining('macOS refused'), expect.stringMatching(/again: it is registered already, so there is nothing left to do$/)]);
+  });
+
+  it('says that macOS never let go of it only when that is so', () => {
+    const held = helper(0, { heldFor: 1000 });
+    expect(held).toMatchObject({ code: 1, tries: 0, slept: 600, out: [expect.stringContaining('it was never let go of')] });
+  });
+
+  it('leaves it stopped when it was taken off the computer meanwhile', () => {
+    expect(helper(0, { fileGone: true })).toMatchObject({ code: 0, tries: 0, out: [expect.stringContaining('its file is gone')] });
   });
 
   it('unregisters one that stops at once, and says what it said', async () => {

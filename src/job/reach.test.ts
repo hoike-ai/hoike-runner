@@ -21,7 +21,7 @@ function browserAt(url: string, status = 200): FixtureDriver {
 
 async function run(driver: FixtureDriver): Promise<{ events: JobEvent[]; finished: FinishedEvent }> {
   const events: JobEvent[] = [];
-  const execute = makeExecutor({ keyType: 'customer', version: '1.0.0', env: {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }], createDriver: () => driver });
+  const execute = makeExecutor({ keyType: 'customer', version: '1.0.0', env: {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }], createDriver: () => driver, load: () => ({ load: 1, processors: 10 }) });
   await execute(job(), { emit: async (e) => { events.push(e); }, signal: new AbortController().signal, lost: false, exchange: async () => ({ state: 'lost', commands: [] }) });
   return { events, finished: events.at(-1) as FinishedEvent };
 }

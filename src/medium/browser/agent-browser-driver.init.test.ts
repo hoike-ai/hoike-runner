@@ -100,6 +100,18 @@ describe('the dialog policy and the init script check', () => {
     await new AgentBrowserDriver({ cli: new Cli() }).setDialogPolicy('accept'); // no trusted command line: nothing is sent, nothing throws
   });
 
+  it('has seen a dialog when a step\'s end reported one, until something changes the page', async () => {
+    const quiet = new AgentBrowserDriver({ cli: observingCli([]), initScript: shimOnly });
+    await quiet.endObservation();
+    expect(quiet.sawDialog()).toBe(false);
+    const driver = new AgentBrowserDriver({ cli: observingCli([dialogLine({ t: 'confirm', m: 'Sure?', a: 'dismiss' })]), initScript: shimOnly });
+    expect(driver.sawDialog()).toBe(false);
+    await driver.endObservation();
+    expect(driver.sawDialog()).toBe(true);
+    await driver.dispatch({ kind: 'click', target: { ref: '@e1' } });
+    expect(driver.sawDialog()).toBe(false);
+  });
+
   it('verifyInitScript is applied only when the page\'s sentinel names the version this browser was started with', async () => {
     const sentinel = (version: string): string => JSON.stringify({ version, parts: assembled.parts.map((p) => `${p.name}@${p.version}`) });
     const ok = new Cli(() => ({ result: sentinel(assembled.version) }));

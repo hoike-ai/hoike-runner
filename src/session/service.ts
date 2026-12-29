@@ -12,6 +12,7 @@ import type { A11ySnapshot, BrowserDriver, EmulationSettings } from '../core/dri
 import { takePicture } from '../job/picture.js';
 import { pageOf, reported, visitTo } from '../job/journey.js';
 import { wordsOf } from '../map/index.js';
+import { PageUnsettledError } from '../medium/browser/settle.js';
 import { resolveNavigateTarget } from '../net/origin.js';
 import type { MapWords } from '../replay/scrub.js';
 import { createStepEngine, evaluateStory } from '../steps/engine.js';
@@ -26,6 +27,7 @@ import { resolveInspectTarget } from './inspect-target.js';
 import { secretsAt, type SecretStore } from '../secrets/store.js';
 import { redactSecrets } from './redact.js';
 import { SignInFailed, cannotSignIn } from './sign-in.js';
+import { browserStopped, ranOutOfTime, type Doing } from './stopped.js';
 import { proposeLayoutChecks, type TouchedTarget } from './suggest-checks.js';
 
 // Live sessions inside the runner: one browser for each session, driven by commands (`contract/session.ts`). It knows nothing of drafts, people or
@@ -40,6 +42,8 @@ export interface SessionServiceDeps extends Partial<Omit<OpenBrowserDeps, 'setti
   closeMs?: number;
   /** A session is over, for whatever reason (the job's `finished` event is the caller's to send). */
   onEnd?: (end: SessionEnd) => void;
+  /** Told a browser's error in full, for this computer's log, with the values to take out of it; answers `message` with how busy this computer is and where that log is. */
+  stopped?: (jobId: string, err: unknown, secrets: Readonly<Record<string, string>>, message: string) => string;
 }
 
 export interface SessionEnd { jobId: string; leaseId: string; reason: 'closed' | 'idle' | 'time_up' | 'lost'; browserSeconds: number }
@@ -82,7 +86,7 @@ type Queued = Exclude<SessionCommand, { kind: 'close' | 'stop' }>;
 
 /** A command that cannot be done, with the code its answer carries. */
 class Failure extends Error {
-  constructor(readonly code: SessionErrorCode, message: string) { super(message); }
+  constructor(readonly code: SessionErrorCode, message: string, cause?: unknown) { super(message, { cause }); }
 }
 
 const MAX_WAITING = 8;
@@ -94,6 +98,9 @@ const REUSE_MS = 5_000;
 const MEDIA_KEYS = ['colorScheme', 'reducedMotion', 'geolocation', 'offline'] as const;
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+/** Why an address did not open in a session. The guards' refusals are words for a person already; the browser's own errors never are, and one that stalled says what it waited for. */
+const openingFailed = (err: unknown, doing: Omit<Doing, 'phase'>): string =>
+  (ranOutOfTime(err) || err instanceof PageUnsettledError || /net::ERR_|^agent-browser /.test(messageOf(err)) ? browserStopped(err, { ...doing, phase: 'open' }).message : messageOf(err));
 const isBlank = (url: string): boolean => url === '' || url === 'about:blank';
 
 type Body<K extends SessionCommandKind> = Omit<SessionDone<K>, 'contract' | 'jobId' | 'commandId' | 'at' | 'ok' | 'kind'>;
@@ -278,7 +285,9 @@ export class SessionService {
       const body = await this.act(h, command);
       answer = { ...answered(command), ok: true, kind: command.kind, ...body } as SessionAnswer;
     } catch (err) {
-      answer = failed(command, err instanceof Failure ? err.code : 'browser_error', messageOf(err));
+      const code = err instanceof Failure ? err.code : 'browser_error';
+      const stopped = (code === 'browser_error' || code === 'open_failed') && h.end === undefined;
+      answer = failed(command, code, stopped ? this.deps.stopped?.(h.job.jobId, err, this.deps.secrets?.values() ?? {}, messageOf(err)) ?? messageOf(err) : messageOf(err));
     }
     // A browser that went away under the command: what it answered is of a page that no longer exists.
     if (h.browser?.lost() === true) await this.finish(h, 'lost');
@@ -320,7 +329,7 @@ export class SessionService {
         h.openedAt = Date.now();
         h.browser = await openSessionBrowser(h.job, { ...this.deps, secrets: h.secrets, env: this.env, settings: this.settings, engine: this.engine, signal: h.signal }, (b) => { h.opening = b; }, h.openWrites ? 'open' : h.job.safety.writes);
       } catch (err) {
-        throw new Failure('open_failed', messageOf(err));
+        throw new Failure('open_failed', messageOf(err), err);
       } finally {
         delete h.opening;
       }
@@ -334,10 +343,11 @@ export class SessionService {
       const r = await openSavePoint(open.browser.driver, c.at.savePoint, { baseUrl: target.baseUrl, allowedOrigins: open.browser.allowedOrigins, templates: h.templates });
       if (!r.ok) throw new Failure(r.error, r.message);
     } else {
+      const since = Date.now();
       try {
         await open.browser.driver.open(url);
       } catch (err) {
-        throw new Failure('open_failed', messageOf(err));
+        throw new Failure('open_failed', openingFailed(err, { address: url, since, waiting: open.browser.fence.waiting(), keyType: this.deps.keyType }), err);
       }
     }
     return this.look(open, {}, { picture: false, moved: true, opened: true });
@@ -442,7 +452,7 @@ export class SessionService {
     // To the step engine, open writes are scoped ones whose list is everything on the target (`writePolicyOf` in mode `open`): each is allowed, and each is in the outcome.
     return {
       driver: b.driver, baseUrl: h.job.target.baseUrl, allowedOrigins: b.allowedOrigins, templates: h.templates, writes: h.openWrites || h.job.safety.writes !== 'none' ? 'scoped' : 'none', writePolicy: b.writePolicy,
-      capture: h.job.capture === 'light' ? 'light' : 'full', ranSteps: new Set(h.ran), deadline: Date.now() + budgetMs, signal,
+      capture: h.job.capture === 'light' ? 'light' : 'full', ranSteps: new Set(h.ran), deadline: Date.now() + budgetMs, signal, browserWords: true,
     };
   }
 

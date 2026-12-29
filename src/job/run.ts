@@ -3,13 +3,13 @@ import type { FinishedEvent } from '../contract/result.js';
 import { runCrawlJob, type CrawlJobDeps } from './crawl.js';
 import { runJourneyJob, type JourneyJobDeps } from './journey.js';
 import { measuringOf } from './measure.js';
-import { runReachJob } from './reach.js';
+import { runReachJob, type ReachJobDeps } from './reach.js';
 import { runSignInCheckJob } from './sign-in-check.js';
 
 // One entry for a runner that has been handed a job it has accepted (`acceptJob`): which half runs it. The caller has opened the browser and signed in as the job's role; it closes it.
 
 /** What every kind of job needs; a kind takes what it reads. */
-export type RunJobDeps = JourneyJobDeps & CrawlJobDeps;
+export type RunJobDeps = JourneyJobDeps & CrawlJobDeps & Pick<ReachJobDeps, 'waiting' | 'load'>;
 
 /** A `session` is not run here: its commands arrive one at a time, not in a job. */
 export class NotRunHere extends Error {

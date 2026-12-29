@@ -1,6 +1,7 @@
 import type { PreviewAccess } from '../contract/job.js';
 import type { BrowserDriver, ScreenshotImage } from '../core/driver.js';
-import { HeadersUnsupportedError } from '../medium/browser/direct.js';
+import { RunnerSaid } from '../core/runner-said.js';
+import { DidNotOpenError, HeadersUnsupportedError } from '../medium/browser/direct.js';
 import { isLoginWall } from '../net/login-wall.js';
 import type { NamedSecret, SecretStore } from '../secrets/store.js';
 import { redactSecrets } from './redact.js';
@@ -53,7 +54,7 @@ export async function openProtectedPreview(raw: BrowserDriver, access: PreviewAc
   }
   const { url } = await raw.snapshot();
   // The browser's own error page: the preview, or the sign-in page it sent the browser to, did not open.
-  if (url.startsWith('chrome-error:')) throw new Error('the address did not open');
+  if (url.startsWith('chrome-error:')) throw new DidNotOpenError(undefined);
   const [status] = await raw.reviewBatch?.([{ kind: 'eval', script: STATUS }]).catch(() => []) ?? [];
   if (isLoginWall(url) || (status?.ok === true && status.value === 401)) {
     throw new PreviewProtected(`The preview still shows its sign-in page with the header ${access.header}. Check that the secret ${access.secret} on this runner’s computer is the project’s current one: hoike-runner secrets set ${access.secret}`);
@@ -84,7 +85,7 @@ export function withoutPicturesOf(raw: BrowserDriver, wall: BrowserDriver, value
       screenshot: async (): Promise<ScreenshotImage> => {
         const image = await raw.screenshot!();
         const why = await shown();
-        if (why !== undefined) throw new Error(why);
+        if (why !== undefined) throw new RunnerSaid(why);
         return image;
       },
     } : {}),

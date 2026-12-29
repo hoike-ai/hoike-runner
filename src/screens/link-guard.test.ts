@@ -18,7 +18,7 @@ describe('linkLeavesEnvironment', () => {
   it('blocks, with a clear reason, an output shape it does not recognise', async () => {
     const r = await linkLeavesEnvironment(agent({ weird: true }), '@e1', ALLOWED);
     expect(r.leaves).toBe(true);
-    expect(r.why).toMatch(/could not read where this link goes: .*unrecognised output/);
+    expect(r.why).toMatch(/could not read where this link goes \(UnrecognisedAttrOutputError\)/);
   });
 
   it('blocks an off-origin address and allows an on-origin one', async () => {

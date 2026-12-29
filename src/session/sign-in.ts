@@ -10,7 +10,9 @@ import { forwardOptional } from '../medium/browser/forward.js';
 import { signInScript } from '../medium/browser/request-guard.js';
 import { withSemanticSig } from '../medium/browser/semantic-sig.js';
 import { withSettleOnNavigate } from '../medium/browser/settle.js';
-import { withOriginGuard } from '../screens/origin-guard.js';
+import { plainAddresses } from '../net/refused-address.js';
+import { isGuardRefusal, withOriginGuard } from '../screens/origin-guard.js';
+import { ranOutOfTime } from './stopped.js';
 import { createStepEngine, evaluateStory } from '../steps/engine.js';
 import { stepBudgetMs } from '../steps/execute-step.js';
 import type { SecretStore } from '../secrets/store.js';
@@ -23,9 +25,14 @@ import { abortableSleep } from '../steps/wait.js';
 // through with the browser's own key, and left for good before the work starts (`request-guard.ts`).
 // On Hoʻike's own runner less is let through (`writesOnce`): a recipe is a customer's, and that runner writes nothing but the sign-in's own request.
 
-/** The sign-in did not work. The message is for a person, and holds no secret. */
+/** The sign-in did not work. The message is for a person, and holds no secret. `cause`: the browser's own error, for this computer's log alone. */
 export class SignInFailed extends Error {
-  constructor(message: string) { super(message); this.name = 'SignInFailed'; }
+  constructor(message: string, cause?: unknown) { super(message, { cause }); this.name = 'SignInFailed'; }
+}
+
+/** The browser could not go on at a step of the sign-in. `cause` is its error, whose words are never shown: `browserStopped` says what stalled. */
+export class SignInStepStopped extends Error {
+  constructor(readonly step: number, override readonly cause: unknown) { super(`the sign-in stopped at step ${String(step)}`); this.name = 'SignInStepStopped'; }
 }
 
 /**
@@ -175,10 +182,17 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
     if (sends) { for (const n of fresh) earned.add(n); typedNames.clear(); }
     await (sends ? letThrough() : holdToReads());
   };
+  /** An action the browser never answered. The step engine makes a failed step of it, in the error's own words. */
+  let stalled: { err: unknown } | undefined;
+  /** The last error of an action at this step, of any type. */
+  let actionError: unknown;
   // Just before each action: the document that is there then is the one that will send it.
   const acting: BrowserDriver = {
     open: (url) => raw.open(url), applyAuth: (s) => raw.applyAuth(s), snapshot: (o) => raw.snapshot(o), close: () => raw.close(), ...forwardOptional(raw),
-    dispatch: async (event) => { await beforeAction(event); await raw.dispatch(event); },
+    dispatch: async (event) => {
+      await beforeAction(event);
+      try { await raw.dispatch(event); } catch (err) { actionError = err; stalled ??= ranOutOfTime(err) ? { err } : undefined; throw err; }
+    },
   };
   const refuse = (url: string): string | undefined => {
     const v = addressVerdict(url, { allowedOrigins: origins, refusedHosts: deps.refusedHosts }, rules);
@@ -202,13 +216,17 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
     if (deps.signal?.aborted === true) throw new SignInFailed('The sign-in was stopped.');
     const step = s as JourneyStep;
     let o: StepOutcome;
+    stalled = undefined as typeof stalled;
+    actionError = undefined;
     try {
       o = await engine.execute(step, context(stepBudgetMs(step, undefined)));
     } catch (err) {
-      throw new SignInFailed(`The sign-in did not work at step ${String(i + 1)}: ${err instanceof Error ? err.message : 'no page'}`);
+      if (isGuardRefusal(err)) throw new SignInFailed(`The sign-in did not work at step ${String(i + 1)}: ${plainAddresses((err as Error).message)}`);
+      throw new SignInStepStopped(i + 1, err);
     }
+    if (o.status === 'fail' && stalled !== undefined) throw new SignInStepStopped(i + 1, stalled.err);
     for (const b of o.observation?.blockedWrites ?? []) refusedWrites.add(`${b.method} ${b.path}`);
-    if (o.status === 'fail') throw new SignInFailed(`The sign-in did not work at step ${String(i + 1)} of ${String(recipe.steps.length)} (${o.action}): ${o.reason ?? 'no reason given'}.${told()}`);
+    if (o.status === 'fail') throw new SignInFailed(`The sign-in did not work at step ${String(i + 1)} of ${String(recipe.steps.length)} (${o.action}): ${o.reason ?? 'no reason given'}.${told()}`, actionError);
     if (o.status !== 'skipped') for (const k of ranKeysOf(step.id, o)) ran.add(k);
     last = o;
   }

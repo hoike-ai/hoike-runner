@@ -171,7 +171,10 @@ export async function serve(opts: ServeOptions): Promise<Served> {
           if (isStage && res.state === 'lost') return;
           if (res.state === 'lost') { h.lost = true; abort.abort(); throw new Error('the lease is lost'); }
           if (res.state === 'cancel') abort.abort();
-          if (event.type === 'finished') sentFinished = true;
+          if (event.type === 'finished') {
+            sentFinished = true;
+            if (event.status === 'error' && event.summary.reason !== undefined) log(`job ${job.jobId}: ${event.summary.reason}`);
+          }
           return;
         } catch (err) {
           if (h.lost || err instanceof KeyRefused) { if (err instanceof KeyRefused) fatal = err; h.lost = true; abort.abort(); throw err; }
@@ -224,9 +227,12 @@ export async function serve(opts: ServeOptions): Promise<Served> {
     held.set(job.jobId, h);
     h.done = (async (): Promise<void> => {
       log(`job ${job.jobId}: ${job.kind} started`);
+      let why = 'it ended without a result';
       try {
         await opts.execute(job, run);
       } catch (err) {
+        // Its own words could hold a secret nobody registered: they are for this computer's log alone.
+        why = `an error of its own${err instanceof Error && err.name !== 'Error' ? ` (${errorName(err)})` : ''}`;
         log(`job ${job.jobId}: failed: ${describeError(err, { ...opts.secretValues?.(), ...leased?.values() })}`);
       }
       if (!sentFinished && !h.lost) {
@@ -234,7 +240,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
         const at = Date.now();
         const event: FinishedEvent = {
           contract: CONTRACT_VERSION, jobId: job.jobId, type: 'finished', at, status: 'error',
-          summary: { steps: job.kind === 'journey' || job.kind === 'sweep' ? job.work.steps.length : 0, error: 'runner_failed', reason: 'The runner stopped before it finished this job.' },
+          summary: { steps: job.kind === 'journey' || job.kind === 'sweep' ? job.work.steps.length : 0, error: 'runner_failed', reason: `The runner stopped before it finished this job: ${why}. Run it again; the runner’s log says more.` },
           usage: { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 },
         };
         await emit(event).catch(() => undefined);

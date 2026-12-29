@@ -47,6 +47,8 @@ export interface NetworkFence {
    * sent there may have arrived, a refusal before or after it or not (an egress proxy can answer 503 and then let the next one through).
    */
   hasRefused(url: string): boolean;
+  /** The addresses something was asked of that have not begun to answer yet, the longest wait first: what a page that does not finish opening is waiting for. Through a tunnel (https) nothing can be read, so any byte back counts: a server that greets the browser and then says no more is not listed. */
+  waiting(): Array<{ address: string; ms: number }>;
   close(): Promise<void>;
 }
 
@@ -91,6 +93,13 @@ export async function startNetworkFence(opts: NetworkFenceOptions): Promise<Netw
   const everRefused = new Set<string>();
   const reached = new Set<string>();
   const sockets = new Set<Duplex>();
+  const unanswered = new Set<{ address: string; since: number }>();
+  /** Notes that an address was asked; what it gives back is called when it has answered, or never will. */
+  const asked = (host: string, port: number, tunnel: boolean): (() => void) => {
+    const w = { address: written(host, port, tunnel).slice(0, 300), since: Date.now() };
+    unanswered.add(w);
+    return () => { unanswered.delete(w); };
+  };
   const agent = new http.Agent({ keepAlive: true });
   let frozen = false;
 
@@ -196,6 +205,8 @@ export async function startNetworkFence(opts: NetworkFenceOptions): Promise<Netw
       if (u.protocol !== 'http:') return answer(400, 'This proxy takes http addresses, and CONNECT for the rest.');
       const host = plainHost(u.hostname);
       const port = portOf(u);
+      const answered = asked(host, port, false);
+      res.once('close', answered);
       try {
         judge(host, port);
         const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
@@ -206,6 +217,7 @@ export async function startNetworkFence(opts: NetworkFenceOptions): Promise<Netw
           ? { host: ips.length === 1 ? ips[0]! : host, port, path: u.pathname + u.search, ...(ips.length > 1 ? { lookup: answering(ips) } : {}) }
           : { host: plainHost(upstream!.hostname), port: portOf(upstream!), path: u.href };
         const up = http.request({ ...to, method: req.method, headers, agent, maxHeaderSize: MAX_HEADER }, (r) => {
+          answered();
           const raw: string[] = [];
           for (let i = 0; i < r.rawHeaders.length; i += 2) if (!HOP.has(r.rawHeaders[i]!.toLowerCase())) raw.push(r.rawHeaders[i]!, r.rawHeaders[i + 1]!);
           res.writeHead(r.statusCode ?? 502, raw);
@@ -233,12 +245,21 @@ export async function startNetworkFence(opts: NetworkFenceOptions): Promise<Netw
       if (m === null) return void client.end('HTTP/1.1 400 Bad Request\r\n\r\n');
       const host = plainHost(m[1]!);
       const port = Number(m[2]);
+      const answered = asked(host, port, true);
       try {
         judge(host, port);
         const up: Duplex = direct(host) ? await dial(host, port) : await tunnelThrough(upstream!, host, port);
         reached.add(keyOf(host, port));
         if (client.destroyed) return void up.destroy();
         client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        // An open tunnel is no answer: the first byte back is. Only once something was asked, because the browser opens tunnels it may never use.
+        const sent = (): void => {
+          const heard = asked(host, port, true);
+          up.once('data', heard);
+          up.once('close', heard);
+          client.once('end', heard); // the browser no longer waits for it
+        };
+        if (head.length > 0) sent(); else client.once('data', sent);
         if (head.length > 0) up.write(head);
         client.once('close', () => up.destroy());
         up.once('close', () => client.destroy());
@@ -246,6 +267,8 @@ export async function startNetworkFence(opts: NetworkFenceOptions): Promise<Netw
       } catch (err) {
         if (err instanceof Refused) note(host, port, true, err.message);
         client.end(`HTTP/1.1 ${err instanceof Refused ? '403 Forbidden' : '502 Bad Gateway'}\r\n\r\n`);
+      } finally {
+        answered();
       }
     })();
   });
@@ -258,6 +281,7 @@ export async function startNetworkFence(opts: NetworkFenceOptions): Promise<Netw
     get frozen() { return frozen; },
     takeRefused: () => { const out = [...refused.values()]; refused.clear(); return out; },
     hasRefused: (url) => { const u = new URL(url); const key = keyOf(u.hostname, portOf(u)); return everRefused.has(key) && !reached.has(key); },
+    waiting: () => { const now = Date.now(); return [...unanswered].map((w) => ({ address: w.address, ms: now - w.since })).sort((a, b) => b.ms - a.ms); },
     close: async () => {
       agent.destroy();
       const closed = new Promise<void>((done) => server.close(() => done()));

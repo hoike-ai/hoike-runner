@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { RunnerKeyType } from '../contract/index.js';
 import { jobSecrets, type Job, type JobOf } from '../contract/job.js';
 import type { BrowserEnding } from '../contract/session.js';
 import { addressVerdict, guardSpecOf, liveHosts, writePolicyOf, type ContractWriteMode, type RunnerSettings } from '../contract/safety.js';
@@ -25,10 +26,12 @@ import { readFileSync } from 'node:fs';
 import { writePrivateFile } from '../setup/files.js';
 import type { StepEngine } from '../steps/types.js';
 import { startNetworkFence, type NetworkFence } from './network-fence.js';
+import { NotHeld, browserStopped, watched, type Load, type Phase, type Where } from './stopped.js';
+import { DidNotOpenError } from '../medium/browser/direct.js';
 import { withScriptFence } from './script-fence.js';
 import { withoutSecretEntries } from './redact.js';
 import { PreviewProtected, cannotOpenPreview, openProtectedPreview, sentence, withoutPicturesOf } from './preview-access.js';
-import { SignInFailed, newSignInKey, signInSites, signInWithRecipe, signedInAlready } from './sign-in.js';
+import { SignInFailed, SignInStepStopped, newSignInKey, signInSites, signInWithRecipe, signedInAlready } from './sign-in.js';
 import { putSession, secretsOfLoginService, sessionFromLoginService, type LoginService } from './login-service.js';
 
 /** How long a session from the login service has to show it is signed in. */
@@ -78,6 +81,10 @@ export interface OpenBrowserDeps {
   initParts?: readonly InitScriptPart[] | undefined;
   env: NodeJS.ProcessEnv;
   lookup?: LookupAll | undefined;
+  /** Whose runner this is, for the words of a browser that did not open. */
+  keyType?: RunnerKeyType | undefined;
+  /** How busy this computer is. A seam for tests. */
+  load?: (() => Load) | undefined;
 }
 
 export interface SessionBrowser {
@@ -91,6 +98,8 @@ export interface SessionBrowser {
   kill(): Promise<BrowserEnding>;
   /** The browser went away and nobody here closed it. */
   lost(): boolean;
+  /** Where the browser was when this error came, or is now: for the reason of a job that stops. */
+  where(err?: unknown): Where;
 }
 
 /**
@@ -146,11 +155,9 @@ function sessionReuse(job: Job, raw: BrowserDriver, sessions: SavedSessions | un
   };
 }
 
-const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
-
 /** The app does not answer from here. The message says what to do about it. */
 export class Unreachable extends Error {
-  constructor(message: string) { super(message); this.name = 'Unreachable'; }
+  constructor(message: string, cause?: unknown) { super(message, { cause }); this.name = 'Unreachable'; }
 }
 
 function initContext(job: Job, mode: ContractWriteMode): InitScriptContext {
@@ -202,12 +209,16 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     } finally { await fence.close(); }
   };
 
+  let phase: Phase = 'start';
+  let since = Date.now();
+  let address = target.baseUrl;
+  const now = (p: Phase): void => { phase = p; since = Date.now(); };
   try {
     const requestGuard = guardSpecOf(rules, mode);
     const signInKey = signIn.how === 'recipe' ? newSignInKey() : undefined;
     const initScript = assembleInitScript(builtinInitParts({ requestGuard, signInKey, extra: deps.initParts }), initContext(job, mode));
     const env = { ...withoutSecrets(deps.env), HOIKE_EGRESS_PROXY: fence.url, ...(browser.userAgent !== undefined ? { AGENT_BROWSER_USER_AGENT: browser.userAgent } : {}) };
-    const make: SessionDriverFactory = deps.createDriver ?? ((name, o) => createAgentBrowserDriver(name, { env: o.env, initScript: o.initScript, requestGuard: o.requestGuard }));
+    const make: SessionDriverFactory = deps.createDriver ?? ((name, o) => createAgentBrowserDriver(name, { env: o.env, initScript: o.initScript, requestGuard: o.requestGuard, load: deps.load, tellLoad: deps.keyType !== 'hosted' }));
     raw = make(`hks-${randomBytes(8).toString('hex')}`, { env, initScript, requestGuard });
     // On Hoʻike's own runner the values are for the sign-in alone: after it they only redact (a picture must never show one).
     let typingOpen = true;
@@ -220,23 +231,24 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
 
     // agent-browser reads the init script and the proxy when the browser STARTS, which is this first command.
     await d.open('about:blank');
+    now('setup');
     // Desktop too: the browser's own window is shorter than the 1280x800 Hoʻike asks for, and the pictures kept for comparison are looked up by that size.
     if (d.setDevice === undefined) {
-      if (browser.device !== 'Desktop') throw new Error('this browser cannot emulate a device');
+      if (browser.device !== 'Desktop') throw new NotHeld('this browser cannot emulate a device');
     } else await d.setDevice(browser.device);
     const blockRoutes = async (): Promise<void> => {
-      if (rules.blockedRoutes.length > 0 && (await d.blockRoutes?.([...rules.blockedRoutes]))?.applied !== true) throw new Error('the addresses that email people or cost money could not be blocked');
+      if (rules.blockedRoutes.length > 0 && (await d.blockRoutes?.([...rules.blockedRoutes]))?.applied !== true) throw new NotHeld('the addresses that email people or cost money could not be blocked');
     };
     if (access !== undefined) {
       // Before the sign-in, which opens pages of the preview. The app itself opens here, so what it may never call is blocked first.
       await blockRoutes();
-      try {
-        await openProtectedPreview(raw, access, deps.secrets!);
-      } catch (err) {
-        throw err instanceof PreviewProtected ? err : new Unreachable(`The preview ${access.origin} did not open.`);
-      }
+      now('open');
+      address = access.origin;
+      await openProtectedPreview(raw, access, deps.secrets!);
+      address = target.baseUrl;
     }
     if (signInKey !== undefined) {
+      now('sign_in');
       const own = deps.signInWritesOnce !== true && deps.secretsFromHoike !== true;
       const service = own ? deps.loginService : undefined;
       const reuse = own ? sessionReuse(job, raw, deps.savedSessions, deps.secrets!, service, deps.redactToo) : undefined;
@@ -258,22 +270,29 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
       here = allowedOrigins;
       if (deps.signInWritesOnce === true) typingOpen = false;
     }
+    now('setup');
     if (access === undefined) await blockRoutes();
-    if ((await d.guardRequests?.(requestGuard))?.applied !== true) throw new Error('the guard that stops writes could not be installed');
-    if (d.verifyInitScript !== undefined && !(await d.verifyInitScript()).applied) throw new Error('the guards did not run in the page');
+    if ((await d.guardRequests?.(requestGuard))?.applied !== true) throw new NotHeld('the guard that stops writes could not be installed');
+    if (d.verifyInitScript !== undefined && !(await d.verifyInitScript()).applied) throw new NotHeld('the guards did not run in the page');
 
     const refuse = (url: string): string | undefined => {
       const v = addressVerdict(url, { allowedOrigins, refusedHosts }, rules);
       return v.ok || v.rule === 'stay_on_allowed_origins' ? undefined : v.why; // the origin guard has its own words for an address outside
     };
+    const watch = watched(d);
     const driver = withScriptFence(
-      withOriginGuard(withSemanticSig(withSettleOnNavigate(d)), allowedOrigins, target.baseUrl, refuse, { identityOrigins: rules.identityOrigins }),
+      withOriginGuard(withSemanticSig(withSettleOnNavigate(watch.driver)), allowedOrigins, target.baseUrl, refuse, { identityOrigins: rules.identityOrigins }),
       { beforeProgram: () => fence.freeze() },
     );
-    return { driver, fence, allowedOrigins, writePolicy: writePolicyOf(rules, mode), close, kill, lost: () => !ours && d.closedReason?.() !== undefined };
+    return { driver, fence, allowedOrigins, writePolicy: writePolicyOf(rules, mode), close, kill, lost: () => !ours && d.closedReason?.() !== undefined, where: watch.where };
   } catch (err) {
+    const waiting = fence.waiting(); // before the proxy closes
+    const [why, step] = err instanceof SignInStepStopped ? [err.cause, err.step] : [err, undefined];
+    const stopped = browserStopped(why, { phase, since, address, role: signIn.role, step, keyType: deps.keyType, waiting, load: deps.load });
     await kill().catch(() => undefined);
     if (err instanceof SignInFailed || err instanceof PreviewProtected || err instanceof Unreachable) throw err;
-    throw new Error(`the browser was not opened: ${messageOf(err)}`);
+    // The preview itself did not open: that is said of the app, not of the runner.
+    if (err instanceof DidNotOpenError) throw new Unreachable(err.code !== undefined ? stopped.message : `The preview ${address} did not open.`, err);
+    throw stopped;
   }
 }

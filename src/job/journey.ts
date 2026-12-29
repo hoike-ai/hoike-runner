@@ -23,6 +23,7 @@ import { isAllowedUrl } from '../net/origin.js';
 import { pathOfUrl } from '../steps/util.js';
 import { classifyWrites } from '../steps/write-guard.js';
 import { ranKeysOf } from '../steps/ran.js';
+import { pageLost } from '../steps/plain-error.js';
 import { nearestSavePoint, openSavePoint } from '../steps/resume.js';
 import { resolveConditionTemplates } from '../steps/templates.js';
 import type { CheckOutcome, StepContext, StepEngine, StepOutcome } from '../steps/types.js';
@@ -98,6 +99,8 @@ export interface JourneyJobDeps {
   /** The clock the `{{gen.date}}` tokens count from. */
   now?: () => Date;
   signal?: AbortSignal;
+  /** Told each error of the browser's whose words the events leave out, for this computer's log. It must not throw. */
+  heard?: (err: unknown) => void;
   /** In-process only, until the measurements are put in the contract: called for every recorded step of a `review` job, skipped ones too. It must not throw. */
   review?: (step: ReviewedStep) => Promise<void>;
   /**
@@ -175,6 +178,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     driver, templates, writes, capture: full ? 'full' : 'light', ranSteps, deadline: Date.now() + stepBudgetMs(step, guards), ...at,
     ...(writePolicy !== undefined ? { writePolicy } : {}),
     ...(signal !== undefined ? { signal } : {}),
+    ...(deps.heard !== undefined ? { heard: deps.heard } : {}),
     ...(guards !== undefined ? { guards } : {}),
     ...(work.dialogPolicy !== undefined ? { dialogPolicy: work.dialogPolicy } : {}), // the journey's default answer to a native dialog
   });
@@ -213,7 +217,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
   if (recordFrom > 0) {
     const sp = nearestSavePoint(steps, recordFrom - 1);
     if (sp) {
-      const opened = await openSavePoint(driver, sp.savePoint, { ...at, templates });
+      const opened = await openSavePoint(driver, sp.savePoint, { ...at, templates, ...(deps.heard !== undefined ? { heard: deps.heard } : {}) });
       if (!opened.ok) return finish('error', { steps: total, ...range, error: opened.error, savePointAt: sp.index, reason: opened.message });
       startAt = sp.index + 1;
       for (let k = 0; k <= sp.index; k++) { const id = steps[k]!.id; if (id !== undefined) ranSteps.add(id); }
@@ -242,7 +246,8 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
       outcome = await engine.execute(asRun, { ...ctxFor(step), ...(judged ? { onStage } : {}) });
     } catch (err) {
       // No usable page: the run ends here, and this and every later step fails without a page.
-      ended = messageOf(err);
+      deps.heard?.(err);
+      ended = pageLost(err);
       failedSteps.push(i);
       for (let j = i; j <= last; j++) {
         const now = Date.now();
@@ -525,6 +530,7 @@ async function replayStep(engine: StepEngine, step: JourneyStep, ctx: StepContex
     // A dispatch error reads as the error itself, as it always has.
     return (outcome.reason ?? 'the step failed').replace(/^step could not be performed: /, '');
   } catch (err) {
-    return messageOf(err);
+    ctx.heard?.(err);
+    return pageLost(err);
   }
 }

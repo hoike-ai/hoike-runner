@@ -1,5 +1,6 @@
 import type { A11ySnapshot, Box, BrowserDriver, ScreenshotImage } from '../core/driver.js';
 import { identify } from '../screens/identity.js';
+import { plainError } from '../steps/plain-error.js';
 
 export interface PictureBoxes {
   byIdentity: Record<string, Box>;
@@ -19,7 +20,7 @@ export async function takePicture(driver: BrowserDriver, snapshot: A11ySnapshot,
     const boxes = opts.boxes ? await readBoxes(driver, snapshot) : undefined;
     return { image, ...(boxes ? { boxes } : {}) };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { error: plainError(err) };
   }
 }
 

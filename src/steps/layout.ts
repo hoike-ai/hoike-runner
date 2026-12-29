@@ -2,6 +2,7 @@ import type { Condition, LayoutBetweenKind, LayoutCondition, Predicate, SizeCond
 import type { A11ySnapshot, Box, BrowserDriver, LayoutFact, LayoutProbeTarget, Landmark } from '../core/driver.js';
 import { identify, type IdentifiedElement } from '../screens/identity.js';
 import { locateAll, locateOne } from './locate.js';
+import { plainError } from './plain-error.js';
 import { landmarkLabel } from './util.js';
 
 // Layout checks (LC-1): `layout` (where A sits against B) and `size` (how big the target is, how many lines its label wraps to). Geometry comes from ONE page call per step
@@ -88,7 +89,7 @@ export async function readGeometry(driver: BrowserDriver, conditions: ReadonlyAr
     const facts = await driver.layoutFacts(wanted.map((w) => w.target));
     return { byRef: new Map(wanted.map((w, i) => [w.ref, facts[i] ?? { found: false }])), ...(namedCount(conditions, snapshot) > wanted.length ? { capped: true as const } : {}) };
   } catch (err) {
-    return { byRef: new Map(), unavailable: `the page could not be measured: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200) };
+    return { byRef: new Map(), unavailable: `the page could not be measured: ${plainError(err)}`.slice(0, 200) };
   }
 }
 

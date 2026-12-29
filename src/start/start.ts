@@ -27,6 +27,8 @@ export interface StartDeps {
   build?: string;
   nodeVersion: string;
   log: (line: string) => void;
+  /** The file `log` writes to, when it is one. */
+  logFile?: string | undefined;
   signal: AbortSignal;
   /** Seams for tests. */
   machine?: Machine;
@@ -62,6 +64,8 @@ export interface StartDeps {
   restartRetryMs?: number;
   /** A new copy is waiting that the start couldn't put in place: once it serves, it restarts as if asked to, with the same retries. */
   restartAtStart?: boolean;
+  /** Something to do to the runner itself, once: when it has been up for `afterMs` and it is still `wanted`, `run` gets the runner with no job held, and none is taken meanwhile. */
+  upkeep?: { afterMs: number; wanted: () => boolean; run: (signal: AbortSignal) => Promise<void> };
   /** Told the jobs held now, at each change (`hoike-runner update --now` says which it cuts off). */
   held?: (jobs: HeldJob[]) => void;
 }
@@ -158,7 +162,7 @@ export async function startRunner(deps: StartDeps): Promise<number> {
   const pool = new Pool(concurrency);
   const savedSessions = deps.savedSessions ?? savedSessionsOf(env);
   // One executor for every product: a job sees only its own product's secrets (`secretsAt`, in the executor), whichever loop claimed it.
-  const execute = deps.execute ?? makeExecutor({ keyType: 'customer', version: deps.version, env, settings: loaded.settings, secrets, maxSessions: concurrency, ...(savedSessions !== undefined ? { savedSessions } : {}), ...deps.executor });
+  const execute = deps.execute ?? makeExecutor({ keyType: 'customer', version: deps.version, env, settings: loaded.settings, secrets, log, logFile: deps.logFile, maxSessions: concurrency, ...(savedSessions !== undefined ? { savedSessions } : {}), ...deps.executor });
   if (secrets.names().length > 0) log(`secrets by name: ${secrets.names().join(', ')}`);
   if (deps.products !== undefined) log(`Hoʻike runner ${deps.build ?? deps.version}. Serving ${products.map((p) => `${p.name} (${p.options.app.origin})`).join(', ')} in ${chrome.path}.`);
 
@@ -285,7 +289,17 @@ export async function startRunner(deps: StartDeps): Promise<number> {
   }
   if (deps.restartAtStart === true) void restart();
 
+  const { upkeep } = deps;
+  const keptUp = upkeep === undefined ? undefined : setTimeout(() => {
+    void (async () => {
+      if (all.signal.aborted || !upkeep.wanted()) return;
+      await pool.alone(async () => { if (!all.signal.aborted) await upkeep.run(all.signal); });
+    })().catch((err: unknown) => { log(`The runner goes on as it is: ${describeError(err)}`); });
+  }, upkeep.afterMs);
+  keptUp?.unref();
+
   await settled;
+  clearTimeout(keptUp);
   clearInterval(looking);
   clearTimeout(retry);
   deps.signal.removeEventListener('abort', stopAll);

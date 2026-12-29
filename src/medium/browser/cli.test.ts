@@ -44,7 +44,7 @@ describe('AgentBrowserCli', () => {
   it('throws on unparseable output', async () => {
     const exec: ExecFn = async () => ({ stdout: 'not json', exitCode: 0 });
     const cli = new AgentBrowserCli({ session: 's', exec });
-    await expect(cli.run(['get', 'url'])).rejects.toThrow(/unparseable/); // a real verb: 'x' is now refused by the allowlist
+    await expect(cli.run(['get', 'url'])).rejects.toThrow(/unparseable output \(8 characters\)$/); // never the output: it can be the page's own text. And a real verb: 'x' is now refused by the allowlist
   });
 });
 

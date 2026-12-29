@@ -2,14 +2,15 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createAgentBrowserDriver } from './agent-browser-driver.js';
-import { AgentBrowserCli, BrowserClosedError, NativeDialogUnhandledError } from './cli.js';
+import { AgentBrowserCli, BrowserClosedError, BrowserStuckError } from './cli.js';
 import { AB_BIN, closeBrowser, privateAgentBrowserEnv, probeServer, sleep, type ProbeServer } from './real-chrome.testkit.js';
 import { processRunning } from './session-kill.js';
 
 // I17, opt-in: a dialog the shim never saw is not left to hold the browser. A confirm in a cross-site iframe is one (measured on Chrome 158 with agent-browser
 // 0.27.0: the init script runs in the page and its same-site frames, not in an out-of-process frame), and it holds the daemon inside its command. The daemon
 // answers nothing meanwhile (not `dialog dismiss`, not `close`), so the watchdog ends it: after 8 s of silence it tries a dismiss from outside, after 5 s more it
-// closes the browser (close, then a kill of the process tree) and the command fails with `native_dialog_unhandled`.
+// closes the browser (close, then a kill of the process tree) and the command fails. Nobody saw the dialog,
+// so the reason is `page_not_answering`, unless the dismiss from outside found one.
 //   HOIKE_AB_BIN=/path/to/agent-browser pnpm vitest run src/medium/browser/dialog-watchdog.integration.test.ts
 
 // A killed daemon that nobody has collected is a zombie, and signal 0 still finds it: ask whether it RUNS.
@@ -30,9 +31,9 @@ describe.skipIf(!AB_BIN)('the dialog watchdog in a real browser', () => {
     priv.cleanup();
   });
 
-  it('closes the browser and ends the step native_dialog_unhandled, and nothing is left running (opt-in)', async () => {
+  it('closes the browser and ends the step, and nothing is left running (opt-in)', async () => {
     const session = `wd-${String(process.pid)}`;
-    const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: priv.env });
+    const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: priv.env, load: () => ({ load: 1, processors: 10 }) });
     try {
       await driver.open(`${outer.origin}/plain`); // starts the browser
       const pid = Number(readFileSync(join(priv.dir, `${session}.pid`), 'utf8').trim());
@@ -44,8 +45,8 @@ describe.skipIf(!AB_BIN)('the dialog watchdog in a real browser', () => {
       const took = Date.now() - started;
       // Either the snapshot answered (the daemon was free after its own timeout) or the watchdog ended it; if it ended it, it did so in 8 s + 5 s.
       if (failure !== undefined) {
-        expect(failure).toBeInstanceOf(NativeDialogUnhandledError);
-        expect((failure as Error).message).toMatch(/^native_dialog_unhandled:/);
+        expect(failure).toBeInstanceOf(BrowserStuckError);
+        expect((failure as Error).message).toMatch(/^(page_not_answering|native_dialog_unhandled):/);
         expect(took).toBeGreaterThan(7_000);
         expect(took).toBeLessThan(16_000);
         // No later command runs: `close` for a session with no daemon would start one.

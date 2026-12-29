@@ -3,7 +3,7 @@ import net from 'node:net';
 import { arch, platform } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { defaultExec, type ExecFn, type ExecOptions, type ExecResult } from './cli.js';
+import { AgentBrowserTimeoutError, defaultExec, type ExecFn, type ExecOptions, type ExecResult } from './cli.js';
 import { socketDirOf } from './session-kill.js';
 
 // The quick way to an agent-browser that is already running. Its command line starts a process for every command and that process waits about 150 ms before it says anything,
@@ -146,14 +146,24 @@ export async function openWithHeaders(o: { session: string; env: NodeJS.ProcessE
   const socket = platform() === 'win32' ? undefined : socketOf(o.session, o.env);
   if (socket === undefined) throw new HeadersUnsupportedError();
   let answer: Answer;
+  const began = Date.now();
   try {
     answer = await ask(socket, { action: 'navigate', url: o.url, headers: o.headers }, Date.now() + o.timeoutMs, o.signal);
   } catch (err) {
     if (err instanceof NotThere) throw new HeadersUnsupportedError();
-    throw new Error('the address did not open');
+    if (err instanceof Stopped && err.how === 'timedOut') throw new AgentBrowserTimeoutError('open', o.timeoutMs);
+    throw new Error('the browser did not answer');
   }
-  // The browser's own words are not passed on: what they hold is not known.
-  if (!answer.success) throw new Error('the address did not open');
+  if (answer.success) return;
+  // The browser's own words are not passed on: what they hold is not known. Only the code of a network error is, and that it gave up waiting (its words for that are fixed).
+  if (/Operation timed out/i.test(answer.error ?? '')) throw new AgentBrowserTimeoutError('open', Date.now() - began);
+  const net = /net::ERR_[A-Z_]+/.exec(answer.error ?? '')?.[0];
+  throw new DidNotOpenError(net);
+}
+
+/** The browser answered that an address did not open. `code`: the network error, when there was one. */
+export class DidNotOpenError extends Error {
+  constructor(readonly code: string | undefined) { super(`the address did not open${code !== undefined ? `: ${code}` : ''}`); this.name = 'DidNotOpenError'; }
 }
 
 /** This browser can't be given a header without showing it to other programs. */

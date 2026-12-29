@@ -199,7 +199,13 @@ describe.skipIf(process.platform === 'win32')('directExec', () => {
       expect(d.received).toEqual([{ id: expect.any(String), action: 'navigate', url: 'https://preview.test/', headers: { 'x-open': value } }]);
       // What the browser says of a failure may repeat what it was sent, so it is not passed on.
       answer = { success: false, error: `could not open with ${value}` };
-      expect(await said()).toBe('Error');
+      expect(await said()).toBe('DidNotOpenError');
+      // Only the code of a network error is, and that the browser gave up waiting.
+      const words = () => go().catch((e: Error) => e.message);
+      answer = { success: false, error: `Navigation failed: net::ERR_CONNECTION_REFUSED with ${value}` };
+      expect(await words()).toBe('the address did not open: net::ERR_CONNECTION_REFUSED');
+      answer = { success: false, error: `Operation timed out. ${value}` };
+      expect(await said()).toBe('AgentBrowserTimeoutError');
       expect(fallbackCalls).toEqual([]);
     } finally { await d.close(); }
   });

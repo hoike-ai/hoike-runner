@@ -6,6 +6,7 @@ import type { StepContext } from './types.js';
 import { isAllowedUrl } from '../net/origin.js';
 import { withoutQuery } from '../net/refused-address.js';
 import { routeMatches } from './conditions.js';
+import { plainError } from './plain-error.js';
 import { resolveText } from './templates.js';
 
 // Save points: a recorded step can mark a stable screen a fresh run can open. A run, a step rerun or a session that starts at step n opens the nearest save point at or before n - 1 instead of replaying from step 0.
@@ -32,7 +33,7 @@ export type OpenSavePoint = { ok: true; url: string } | { ok: false; error: 'sav
  * Open a save point's address (its tokens resolved) and check that the browser landed on its route. A route that
  * does not match, an address off the environment, or a page that will not load is `save_point_unreachable`.
  */
-export async function openSavePoint(driver: BrowserDriver, sp: SavePoint, opts: Pick<StepContext, 'baseUrl' | 'allowedOrigins' | 'templates'>): Promise<OpenSavePoint> {
+export async function openSavePoint(driver: BrowserDriver, sp: SavePoint, opts: Pick<StepContext, 'baseUrl' | 'allowedOrigins' | 'templates' | 'heard'>): Promise<OpenSavePoint> {
   const unreachable = (message: string): OpenSavePoint => ({ ok: false, error: 'save_point_unreachable', message });
   let target: string;
   try {
@@ -51,7 +52,8 @@ export async function openSavePoint(driver: BrowserDriver, sp: SavePoint, opts: 
     }
     return { ok: true, url: snap.url };
   } catch (err) {
-    return unreachable(`the save point could not be opened: ${err instanceof Error ? err.message : String(err)}`);
+    opts.heard?.(err);
+    return unreachable(`the save point could not be opened: ${plainError(err)}`);
   }
 }
 

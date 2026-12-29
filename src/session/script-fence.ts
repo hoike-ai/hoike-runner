@@ -1,4 +1,5 @@
 import type { BrowserDriver } from '../core/driver.js';
+import { RunnerSaid } from '../core/runner-said.js';
 import { forwardOptional } from '../medium/browser/forward.js';
 import { checkRaw } from '../steps/raw.js';
 import { SECRET_AUTOCOMPLETE } from '../steps/secret-field.js';
@@ -76,13 +77,13 @@ export function withScriptFence(inner: BrowserDriver, opts: { beforeProgram: () 
   };
   const fenced = async <T>(program: boolean, run: () => Promise<T>): Promise<T> => {
     const before = await look();
-    if (before !== 'empty') throw new Error(before === 'filled' ? `${NOT_RUN}.` : `${CANNOT_TELL}, so nothing was run.`);
+    if (before !== 'empty') throw new RunnerSaid(before === 'filled' ? `${NOT_RUN}.` : `${CANNOT_TELL}, so nothing was run.`);
     if (program) opts.beforeProgram();
     let answer: { value: T } | { error: unknown };
     try { answer = { value: await run() }; } catch (error) { answer = { error }; }
     // The field may have been filled while it ran, so what it says is kept only if the page is still free of one. An error is an answer too.
     const after = await look();
-    if (after !== 'empty') throw new Error(after === 'filled' ? 'sensitive_field: a password or code field was filled in while this ran, so its answer was withheld.' : `${CANNOT_TELL} after this ran, so its answer was withheld.`);
+    if (after !== 'empty') throw new RunnerSaid(after === 'filled' ? 'sensitive_field: a password or code field was filled in while this ran, so its answer was withheld.' : `${CANNOT_TELL} after this ran, so its answer was withheld.`);
     if ('error' in answer) throw answer.error;
     return answer.value;
   };

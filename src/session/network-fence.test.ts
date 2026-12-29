@@ -119,6 +119,47 @@ describe('the network of a session', () => {
     expect(f.takeRefused()).toEqual([{ address: 'https://shop.test', why: 'the egress proxy refused it' }]);
   });
 
+  it('says which addresses it still waits for, the longest wait first, and no path', async () => {
+    const silent = http.createServer(() => undefined);
+    await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r));
+    closers.push(async () => { silent.closeAllConnections(); await new Promise<void>((r) => silent.close(() => r())); });
+    const a = await site();
+    const origin = `http://slow.test:${String((silent.address() as AddressInfo).port)}`;
+    const f = await fence({ origins: [origin, `http://app.test:${String(a.port)}`] });
+    await ask(f, `http://app.test:${String(a.port)}/`);
+    expect(f.waiting()).toEqual([]);
+    void ask(f, `${origin}/x?token=abc`).catch(() => undefined);
+    await expect.poll(() => f.waiting()).toEqual([{ address: origin, ms: expect.any(Number) }]);
+  });
+
+  it('waits for the first byte back through a tunnel: one that only opened has not answered, and one that was asked nothing is not waited for', async () => {
+    const got: net.Socket[] = [];
+    const quiet = net.createServer((s) => { got.push(s); s.on('error', () => undefined); });
+    await new Promise<void>((r) => quiet.listen(0, '127.0.0.1', r));
+    closers.push(async () => { for (const s of got) s.destroy(); await new Promise<void>((r) => quiet.close(() => r())); });
+    const authority = `quiet.test:${String((quiet.address() as AddressInfo).port)}`;
+    const f = await fence({ origins: [`https://${authority}`] });
+    const p = new URL(f.url);
+    const open = (more = ''): Promise<net.Socket> => new Promise((done, fail) => {
+      const s = net.connect(Number(p.port), p.hostname, () => s.write(`CONNECT ${authority} HTTP/1.1\r\nhost: ${authority}\r\n\r\n${more}`));
+      closers.push(async () => { s.destroy(); });
+      s.once('data', () => done(s)).on('error', fail);
+    });
+    const a = await open();
+    expect(f.waiting()).toEqual([]);
+    a.write('hello');
+    await expect.poll(() => f.waiting()).toEqual([{ address: authority, ms: expect.any(Number) }]);
+    const back = new Promise<string>((r) => a.once('data', (d) => r(d.toString())));
+    got[0]!.write('hi');
+    expect(await back).toBe('hi');
+    expect(f.waiting()).toEqual([]);
+    // Asked together with the CONNECT, and left before it answered.
+    const b = await open('hello');
+    await expect.poll(() => f.waiting()).toHaveLength(1);
+    b.destroy();
+    await expect.poll(() => f.waiting()).toEqual([]);
+  });
+
   it('is a proxy and nothing else', async () => {
     expect((await ask(await fence(), '/')).status).toBe(400);
   });

@@ -260,7 +260,7 @@ describe('words, probe targets and one read', () => {
   it('says so when the browser cannot measure or the read fails', async () => {
     expect((await readGeometry({} as never, [layout('above')], WEB))?.unavailable).toBe('this browser cannot measure the page');
     const boom = await readGeometry({ layoutFacts: async () => { throw new Error('eval timed out'); } } as never, [layout('above')], WEB);
-    expect(boom?.unavailable).toBe('the page could not be measured: eval timed out');
+    expect(boom?.unavailable).toBe('the page could not be measured: an error the runner did not expect');
   });
 
   it('is part of the one condition evaluator', () => {

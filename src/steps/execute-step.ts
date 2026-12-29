@@ -16,6 +16,7 @@ import { describeConditionClause, skipReason } from './describe-condition.js';
 import { summarizeChanges } from './changes.js';
 import { GuardLedger, isStrict, resolveGuard, type Violation } from './guards.js';
 import { readGeometry } from './layout.js';
+import { plainError } from './plain-error.js';
 import { minimalLocator, refind, refindDateField } from './locate.js';
 import { sameSegments, segmentsText } from './date-value.js';
 import { checkRaw, isStringArray } from './raw.js';
@@ -560,6 +561,8 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
 
   if (r.ok && diffs.length === 0 && !blocked) ctx.onStage?.('target_found');
 
+  const errorWords = (err: unknown): string => (ctx.browserWords === true ? (err instanceof Error ? err.message : String(err)) : plainError(err));
+
   // ---- the dialog answer ----
   // The page's native dialogs are answered by Hoʻike's shim, never by the page's own blocking call. Dismiss is the shim's default (and costs no command); a step's
   // `dialog`, or the session's or journey's, is set for the document the step acts in, and put back after it when it was the step's own.
@@ -570,7 +573,7 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
       await driver.setDialogPolicy(dialogAnswer);
       dialogSet = true;
     } catch (err) {
-      ledger.warnings.push(`the step's dialog answer could not be set, so a native dialog is dismissed: ${plain(err instanceof Error ? err.message : String(err), 200)}`);
+      ledger.warnings.push(`the step's dialog answer could not be set, so a native dialog is dismissed: ${plain(errorWords(err), 200)}`);
     }
   }
 
@@ -591,9 +594,10 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
       }
       dispatched = true;
     } catch (err) {
+      ctx.heard?.(err);
       diffs.push({
         kind: 'ui-mismatch', expected: action, actual: 'step could not be performed',
-        message: `step could not be performed: ${err instanceof Error ? err.message : String(err)}`,
+        message: `step could not be performed: ${errorWords(err)}`,
       });
     }
   }
