@@ -39,6 +39,6 @@ out=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"pr
 printf '%s' "$out" | grep -q '"name":"hoike-runner"' && ok "mcp answers over stdio" || bad "mcp did not answer: $(printf '%s' "$out" | head -c 200)"
 # 6. Chromium and the pinned agent-browser are there.
 v=$(docker run --rm --entrypoint agent-browser "$IMAGE" --version 2>&1 | head -1)
-case "$v" in *0.27.0*) ok "agent-browser $v";; *) bad "agent-browser version: $v";; esac
+case "$v" in *0.45.1*) ok "agent-browser $v";; *) bad "agent-browser version: $v";; esac
 docker run --rm --entrypoint chromium "$IMAGE" --version >/dev/null 2>&1 && ok "chromium present" || bad "chromium missing"
 exit $fail

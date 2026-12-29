@@ -3,19 +3,26 @@ import type { BlockedWrite, RequestGuardSpec } from '../../core/driver.js';
 import { SAFE_METHODS } from '../../contract/safety.js';
 import { connectCdp, type CdpMessage, type CdpParams } from './cdp.js';
 import { knownRead } from './known-reads.js';
-import { READ_ONLY, TELL, blockedKey, closeNowScript, parseBlockedLine, type KnownReadLine } from './request-guard.js';
+import { READ_ONLY, TELL, blockedKey, parseBlockedLine, type KnownReadLine } from './request-guard.js';
 
 // The wall behind the in-page guard (`request-guard.ts`), at the browser's network layer. A script in a page judges only what that page's own script sends: not a worker's calls, a
 // link's `ping`, a form in a shadow root, or a tab that opened a moment ago. So the runner keeps a second DevTools connection to its own browser (`agent-browser get cdp-url`), beside
 // agent-browser's. The browser stops every new tab, frame and worker before its first line runs until this side has set it up, and in a read-only browser it holds every request
-// to the app's origins until this side has judged it. It does two things:
-//   - every new tab and frame gets the browser's init script. agent-browser 0.27.0 gives it only to the tab it started with, so a second tab had no guard at all;
+// to the app's origins until this side has judged it. agent-browser (0.45.1) can stop a request by its address, and no route of it knows a method, so this connection stays. Two connections that hold the
+// same request get along: each is asked, in either order, and it leaves only when both have let it go (measured, with routes, headers and 60 requests at once). It does two things:
+//   - every new tab and frame gets the browser's init script. agent-browser (0.45.1) gives it to the tabs it opens itself, and not to
+//     one that a page opens, which would have no guard at all;
 //   - from `arm` on (after the sign-in, whose own writes the in-page guard counts), no call that may write reaches the app, whatever sent it, and no worker starts.
-//   - a page's own `window.close()` waits until no command runs (`request-guard.ts` says why).
 // It fails closed. A tab that could not be set up stays stopped. When the connection is lost, the browser's process is ended at once, before anything else is
 // done: chosen over taking the network away through agent-browser's connection, which is one more command to wait for. Chrome lets go what was held when the connection ends, so
 // for the few milliseconds until then only the in-page guard stops a write.
-// WebSocket messages are not judged: the browser does not offer them here.
+// A WebSocket can't be refused here: Chrome (159) neither holds one back (`Fetch.enable`) nor refuses one by its address (`Network.setBlockedURLs`, `Network.emulateNetworkConditionsByRule`), and only
+// says that it was made. The guard in the page refuses it (`request-guard.ts`). For that it must be in a frame before the frame's first line:
+//   - a frame with a process of its own (another site's, a sandboxed one's) is stopped until every connection that watches lets it go, agent-browser's and this one, so its being quicker does no harm.
+//     The script is taken only where `Page.enable` was sent first;
+//   - a sandboxed frame written in its `srcdoc` would start without being stopped, so the browser is started in a way that gives it no process of its own (`CHROME_ARGS` in `cli.ts`);
+//   - a worker this side holds is told to close itself: left stopped, it would still run its script when its page is left.
+// And nothing is taken for granted: a frame that was not stopped and has no guard, and a socket to the app that was made all the same, are said (`gaps`), and the step fails for it.
 
 /** Headers some servers take the method from, in place of the request's own. */
 const OVERRIDE_HEADERS: ReadonlySet<string> = new Set(['x-http-method-override', 'x-http-method', 'x-method-override']);
@@ -80,17 +87,26 @@ export function judgeRequest(spec: RequestGuardSpec, r: SentRequest): Judgement 
 }
 
 /** What was judged since the last `take`. `sent`: the refused requests as the page made them, for the network record, which lists them too. */
-export interface Judged { blocked: BlockedWrite[]; reads: KnownReadLine[]; sent: Array<{ method: string; url: string }> }
+/** `gaps`: what this side could not prevent, or can't rule out, each in plain words. */
+export interface Judged { blocked: BlockedWrite[]; reads: KnownReadLine[]; sent: Array<{ method: string; url: string }>; gaps: string[] }
+
+/** May a read-only browser open this WebSocket? As in the page: other sites are not judged, nor a path that is never the app's data, nor one a person listed as a call that only reads. */
+export function socketMayOpen(spec: RequestGuardSpec, url: string): boolean {
+  let u: URL;
+  try { u = new URL(url); } catch { return true; }
+  if (!spec.blockUnsafe || !spec.origins.includes(u.origin.replace(/^ws/, 'http'))) return true;
+  const matches = (source: string): boolean => { try { return new RegExp(source).test(u.pathname); } catch { return false; } };
+  if (spec.blockEveryPath !== true && u.pathname !== '/api' && !u.pathname.startsWith('/api/')) return true;
+  return spec.allowUnsafePaths.some(matches) || (spec.readCalls ?? []).some((c) => matches(c.path));
+}
 
 export interface NetworkGuard {
   /** From here on the browser is held to `spec`. False: it could not be, and must not be used. */
   arm(spec: RequestGuardSpec): Promise<boolean>;
   readonly armed: boolean;
   take(): Judged;
-  /** Resolves once the browser has answered: whatever it sent before, its own end included, has been heard by then, and no tab is on its way out. */
+  /** Resolves once the browser has answered: whatever it sent before, its own end included, has been heard by then. */
   answers(): Promise<void>;
-  /** Lets the tabs whose page asked to close do so. Called when no command runs. */
-  closeTabs(): Promise<void>;
   /**
    * The browser is being closed on purpose, and its end is no loss. One that is held to a rule is ended here, at once, and this resolves when it is gone: Chrome that closes in its own
    * time lets go of its watchers before its pages, and a page writes in between.
@@ -101,14 +117,11 @@ export interface NetworkGuard {
 }
 
 type Params = CdpParams;
-interface Attached { type: string; ready: Promise<void> }
+interface Attached { type: string; ready: Promise<void>; /** It ran already when it was met. */ late: boolean }
 
 const patternsOf = (spec: RequestGuardSpec): Array<{ urlPattern: string }> => spec.origins.map((origin) => ({ urlPattern: `${origin}/*` }));
 
 const KEPT = 500;
-/** How long a tab that asked to close is waited for, and agent-browser to hear of it. */
-const CLOSING_MS = 500;
-const HEARD_MS = 50;
 /** How long a browser that was ended is waited for. */
 const ENDING_MS = 2_000;
 
@@ -117,17 +130,14 @@ export interface NetworkGuardOptions {
   initScript: string;
   /** The connection ended and nobody released it. The browser's process has been ended by then, if there still was one. `died`: there was not. */
   onLost: (died: boolean) => void;
-  /** Whether no command runs in the browser now, so a tab may close. Absent: never known, and a page's own close waits its few seconds. */
-  idle?: () => boolean;
 }
 
 export async function startNetworkGuard(o: NetworkGuardOptions): Promise<NetworkGuard> {
   const targets = new Map<string, Attached>();
   let spec: RequestGuardSpec | undefined;
-  let judged: Judged = { blocked: [], reads: [], sent: [] };
+  const nothing = (): Judged => ({ blocked: [], reads: [], sent: [], gaps: [] });
+  let judged = nothing();
   let pid: number | undefined;
-  let asked: string[] = [];
-  let closing: Promise<void> = Promise.resolve();
   let expected = false;
 
   const cdp = await connectCdp(o.cdpUrl, {
@@ -143,32 +153,19 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
     if (judged.blocked.length < KEPT && !judged.blocked.some((x) => blockedKey(x) === blockedKey(b))) judged.blocked.push(b);
   };
 
-  /** Lets the tabs that asked to close do so. The browser has answered for each before the next command is sent. */
-  const closeTabs = (): Promise<void> => {
-    const ids = asked;
-    asked = [];
-    if (ids.length === 0) return closing;
-    return closing = closing.then(async () => {
-      for (const id of ids) void send('Runtime.evaluate', { expression: closeNowScript() }, id).catch(() => undefined);
-      for (const until = Date.now() + CLOSING_MS; !cdp.over && Date.now() < until && ids.some((id) => targets.has(id));) await sleep(5);
-      await sleep(HEARD_MS);
-    });
-  };
-
   /** What the guard in a page says (`TELL`). */
-  const told = (text: string, sessionId: string): void => {
-    if (text === '{"close":1}') {
-      asked.push(sessionId);
-      if (o.idle?.() === true) void closeTabs();
-      return;
-    }
+  const told = (text: string): void => {
     const b = spec?.blockUnsafe === true ? parseBlockedLine(text) : undefined;
     if (b !== undefined) note(b);
   };
 
+  const gap = (words: string): void => { if (judged.gaps.length < 20 && !judged.gaps.includes(words)) judged.gaps.push(words); };
+
   /** Holds a target's requests to the app until they are judged. A page's own worker has no such switch: its calls come through the page. */
   const hold = async (sessionId: string, type: string): Promise<void> => {
-    if (spec?.blockUnsafe !== true || type === 'worker') return;
+    if (spec?.blockUnsafe !== true) return;
+    void send('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }, sessionId).catch(() => undefined); // it says which sockets are made
+    if (type === 'worker') return;
     await send('Fetch.enable', { patterns: patternsOf(spec) }, sessionId);
   };
 
@@ -182,19 +179,33 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
     await hold(sessionId, type);
     if (!own) await watched;
     if (type === 'page' || type === 'iframe') {
+      void send('Page.enable', {}, sessionId).catch(() => undefined); // without it the script is taken and never run
       void send('Runtime.enable', {}, sessionId).catch(() => undefined); // without it nothing is told
       void send('Runtime.addBinding', { name: TELL }, sessionId).catch(() => undefined);
     }
     if (type === 'page' || type === 'iframe') void send('Page.addScriptToEvaluateOnNewDocument', { source: o.initScript }, sessionId).catch(() => undefined);
     // A worker is let start by nobody in a read-only browser, as a service worker isn't. The page's own guard has told the page so already, where it has one.
-    if (spec?.blockUnsafe === true && (type === 'worker' || type === 'shared_worker')) return;
+    if (spec?.blockUnsafe === true && (type === 'worker' || type === 'shared_worker')) {
+      void send('Runtime.evaluate', { expression: 'self.close()' }, sessionId).catch(() => undefined);
+      return;
+    }
     void send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => undefined);
   };
 
-  const attach = (sessionId: string, type: string, own: boolean): void => {
-    const ready = setUp(sessionId, type, own);
+  /**
+   * A frame that runs already. One the browser kept and shows again has had its guard since it was first opened; any other may have done something before it could be watched. Not the browser's
+   * own error page, which stands where a site, or the page's rules, did not let the frame be shown: nothing of the frame's runs there, and no page can give itself that address.
+   */
+  const wasGuarded = async (sessionId: string): Promise<void> => {
+    const has = await send('Runtime.evaluate', { expression: 'location.protocol === "chrome-error:" || typeof window.__hoikeGuard === "object"', returnByValue: true }, sessionId).then((m) => (m.result?.['result'] as { value?: unknown } | undefined)?.value === true, () => false);
+    if (!has) gap('a frame of this page started before Hoʻike could guard it, so a live connection (WebSocket) it opened could not be stopped. This browser is read-only, so the step fails');
+  };
+
+  const attach = (sessionId: string, type: string, own: boolean, stopped: boolean): void => {
+    const watched = !stopped && !own && type === 'iframe' && spec?.blockUnsafe === true ? wasGuarded(sessionId) : undefined;
+    const ready = setUp(sessionId, type, own).then(() => watched);
     ready.catch(() => undefined); // it is gone, or it stays stopped
-    targets.set(sessionId, { type, ready });
+    targets.set(sessionId, { type, ready, late: watched !== undefined });
   };
 
   const paused = (p: Params, sessionId: string | undefined): void => {
@@ -220,10 +231,14 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
       const id = String(m.params!['sessionId']);
       // Chrome's own extensions are no part of the app, and come and go as they like.
       if (url?.startsWith('chrome-extension://') === true) void send('Runtime.runIfWaitingForDebugger', {}, id).catch(() => undefined);
-      else attach(id, type, /^chrome(-untrusted)?:/.test(url ?? ''));
+      else attach(id, type, /^chrome(-untrusted)?:/.test(url ?? ''), m.params!['waitingForDebugger'] === true);
     } else if (m.method === 'Target.detachedFromTarget') targets.delete(String(m.params!['sessionId']));
     else if (m.method === 'Fetch.requestPaused') paused(m.params!, m.sessionId);
-    else if (m.method === 'Runtime.bindingCalled' && m.params!['name'] === TELL && m.sessionId !== undefined) told(String(m.params!['payload']), m.sessionId);
+    else if (m.method === 'Network.webSocketCreated') {
+      const address = String(m.params!['url']);
+      if (spec !== undefined && !socketMayOpen(spec, address)) gap(`the page opened a live connection (WebSocket) to ${new URL(address).pathname.slice(0, 200)} that this read-only browser could not stop, so something may have been changed through it`);
+    }
+    else if (m.method === 'Runtime.bindingCalled' && m.params!['name'] === TELL) told(String(m.params!['payload']));
   };
 
   /** Every target there is, set up. One that closed meanwhile needs nothing. */
@@ -253,7 +268,7 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
       return settled(async (id, t) => { await t.ready; await hold(id, t.type); });
     },
     get armed() { return spec?.blockUnsafe === true && !cdp.over; },
-    take: () => { const out = judged; judged = { blocked: [], reads: [], sent: [] }; return out; },
+    take: () => { const out = judged; judged = nothing(); return out; },
     ending: async () => {
       expected = true;
       if (spec?.blockUnsafe !== true || cdp.over || pid === undefined) return;
@@ -261,7 +276,9 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
       for (const until = Date.now() + ENDING_MS; !cdp.over && Date.now() < until;) await sleep(5);
     },
     release: () => cdp.end(),
-    answers: async () => { await send('Browser.getVersion').catch(() => undefined); await closing; },
-    closeTabs,
+    answers: async () => {
+      await send('Browser.getVersion').catch(() => undefined);
+      await Promise.all([...targets.values()].map((t) => t.late ? t.ready.catch(() => undefined) : undefined));
+    },
   };
 }

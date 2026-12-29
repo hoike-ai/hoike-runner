@@ -8,7 +8,7 @@ import { SessionService } from './service.js';
 import { done, send, sessionJob } from './session.testkit.js';
 
 // From the third security review. What gets out while a read-only session is closed on purpose; a user name that is not an email address; a page that keeps asking to close.
-//   HOIKE_AB_BIN=<agent-browser 0.27.0> npx vitest run src/session/close-on-purpose.integration.test.ts --maxWorkers=1
+//   HOIKE_AB_BIN=<agent-browser 0.45.1> npx vitest run src/session/close-on-purpose.integration.test.ts --maxWorkers=1
 describe.skipIf(!AB_BIN)('a session that closes, a user name on the page, a page that asks to close', () => {
   const priv = privateAgentBrowserEnv();
   const made: Array<{ session: string; driver: ReturnType<typeof createAgentBrowserDriver> }> = [];

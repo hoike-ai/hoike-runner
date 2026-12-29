@@ -35,6 +35,9 @@ import { callsOf } from '../contract/calls.js';
 import { SignInFailed, SignInStepStopped, newSignInKey, signInSites, signInWithRecipe, signedInAlready, splitSignInSites } from './sign-in.js';
 import { putSession, secretsOfLoginService, sessionFromLoginService, type LoginService } from './login-service.js';
 
+/** A browser that hears no command for this long ends by itself: its runner is gone. Longer than any quiet wait of a job, and than a live session may stay quiet (15 minutes, or that and 5 more). */
+export const quietLimitMs = (job: Job): number => Math.max(15 * 60_000, job.kind === 'session' ? job.work.idleSeconds * 1000 + 5 * 60_000 : 0);
+
 /** How long a session from the login service has to show it is signed in. */
 const LOGIN_SERVICE_CHECK_MS = 15_000;
 
@@ -222,7 +225,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     };
     const signInKey = signIn.how === 'recipe' ? newSignInKey() : undefined;
     const initScript = assembleInitScript(builtinInitParts({ requestGuard, signInKey, extra: deps.initParts }), initContext(job, mode));
-    const env = { ...withoutSecrets(deps.env), HOIKE_EGRESS_PROXY: fence.url, ...(browser.userAgent !== undefined ? { AGENT_BROWSER_USER_AGENT: browser.userAgent } : {}) };
+    const env = { AGENT_BROWSER_IDLE_TIMEOUT_MS: String(quietLimitMs(job)), ...withoutSecrets(deps.env), HOIKE_EGRESS_PROXY: fence.url, ...(browser.userAgent !== undefined ? { AGENT_BROWSER_USER_AGENT: browser.userAgent } : {}) };
     const make: SessionDriverFactory = deps.createDriver ?? ((name, o) => createAgentBrowserDriver(name, { env: o.env, initScript: o.initScript, requestGuard: o.requestGuard, load: deps.load, tellLoad: deps.keyType !== 'hosted' }));
     raw = make(`hks-${randomBytes(8).toString('hex')}`, { env, initScript, requestGuard });
     // On Hoʻike's own runner, and in a live session on any, the values are for the sign-in alone: after it they only redact. Whoever sends a session's commands chooses the field,

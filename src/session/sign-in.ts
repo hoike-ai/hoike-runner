@@ -8,7 +8,7 @@ import { secretNameIn } from '../control/step-schema.js';
 import type { DeviceSpec, JourneyStep } from '../control/types.js';
 import type { BrowserDriver } from '../core/driver.js';
 import { forwardOptional } from '../medium/browser/forward.js';
-import { PROVIDER, READ_ONLY, SIGN_IN_COOKIE, refusedScript, releaseScript, signInCallsMarker, signInMarker, signInScript, signInWhereScript } from '../medium/browser/request-guard.js';
+import { PROVIDER, READ_ONLY, SIGN_IN_COOKIE, SOCKET, refusedScript, releaseScript, signInCallsMarker, signInMarker, signInScript, signInWhereScript } from '../medium/browser/request-guard.js';
 import { withSemanticSig } from '../medium/browser/semantic-sig.js';
 import { withSettleOnNavigate } from '../medium/browser/settle.js';
 import { plainAddresses } from '../net/refused-address.js';
@@ -163,7 +163,7 @@ export async function signedInAlready(job: Pick<Job, 'target' | 'signIn' | 'safe
 
 /** How the page was shown: a phone's size in Chrome is not that phone's own browser, and the reason must not read as if it were. */
 const sizeInChrome = (device: DeviceSpec | undefined): string =>
-  (device === undefined || device === 'Desktop' ? '' : ` (${typeof device === 'string' ? device : `${String(device.width)} by ${String(device.height)}`} size in Chrome)`);
+  (device === undefined || device === 'Desktop' ? '' : ` (${typeof device === 'string' ? `${device} size in Chrome, with touch` : `${String(device.width)} by ${String(device.height)} size in Chrome`})`);
 
 /**
  * A click after which the page is still as it was, and why that may be: where its element is now. Empty when the page did change, or when there is no telling.
@@ -319,7 +319,7 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
       throw new SignInStepStopped(i + 1, err);
     }
     if (o.status === 'fail' && stalled !== undefined) throw new SignInStepStopped(i + 1, stalled.err);
-    for (const b of o.observation?.blockedWrites ?? []) (b.why === READ_ONLY ? stoppedCalls : refusedWrites).add(`${b.method} ${b.path}`);
+    for (const b of o.observation?.blockedWrites ?? []) if (b.method !== SOCKET) (b.why === READ_ONLY ? stoppedCalls : refusedWrites).add(`${b.method} ${b.path}`);
     if (o.event?.kind === 'click' && o.status !== 'skipped') clicked = o;
     if (o.status === 'fail') {
       const unanswered = await unansweredClick(clicked === o && actionError === undefined ? o : undefined, o.after, raw, deps.device);

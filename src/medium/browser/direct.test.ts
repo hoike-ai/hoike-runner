@@ -75,7 +75,7 @@ describe.skipIf(process.platform === 'win32')('directExec', () => {
   afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
   it('asks a daemon of the known version directly, and answers as the command line does', async () => {
-    version('0.27.0\n');
+    version('0.45.1\n');
     const d = await daemon(join(dir, 's1.sock'));
     try {
       const res = await directExec(fallback)('agent-browser', ['--json', '--session', 's1', 'click', '@e2'], opts());
@@ -104,7 +104,7 @@ describe.skipIf(process.platform === 'win32')('directExec', () => {
   });
 
   it('goes to the command line when the daemon died and left its files (the command line starts a new one, with the init script and the proxy of its environment)', async () => {
-    version('0.27.0');
+    version('0.45.1');
     writeFileSync(join(dir, 's1.sock'), ''); // a socket file nothing listens on
     const env2 = { ...env, AGENT_BROWSER_INIT_SCRIPTS: '/x/init.js' };
     const res = await directExec(fallback)('agent-browser', ['--json', '--session', 's1', 'click', '@e2'], { timeoutMs: 5_000, env: env2 });
@@ -114,7 +114,7 @@ describe.skipIf(process.platform === 'win32')('directExec', () => {
   });
 
   it('sends a command it does not know to the command line, and anything with a flag, and any session name it would have to build a path from', async () => {
-    version('0.27.0');
+    version('0.45.1');
     const d = await daemon(join(dir, 's1.sock'));
     try {
       const x = directExec(fallback);
@@ -130,7 +130,7 @@ describe.skipIf(process.platform === 'win32')('directExec', () => {
   });
 
   it('never sends a command twice: an answer lost after sending is a failure, not a retry on the command line', async () => {
-    version('0.27.0');
+    version('0.45.1');
     let n = 0;
     const server = net.createServer((c) => { c.on('data', () => { n++; c.destroy(); }); });
     await new Promise<void>((resolve) => server.listen(join(dir, 's1.sock'), resolve));
@@ -144,7 +144,7 @@ describe.skipIf(process.platform === 'win32')('directExec', () => {
   });
 
   it('runs a batch one message at a time, answers in the command line’s batch shape, and stops at the first failure with --bail', async () => {
-    version('0.27.0');
+    version('0.45.1');
     const d = await daemon(join(dir, 's1.sock'), (m) => (m['action'] === 'click' ? { success: false, data: null, error: 'no element' } : { success: true, data: m['action'] }));
     try {
       const commands = [['get', 'url'], ['click', '@e9'], ['get', 'title']];
@@ -159,7 +159,7 @@ describe.skipIf(process.platform === 'win32')('directExec', () => {
   });
 
   it('sends a whole batch to the command line when one of its commands is not known', async () => {
-    version('0.27.0');
+    version('0.45.1');
     const d = await daemon(join(dir, 's1.sock'));
     try {
       await directExec(fallback)('agent-browser', ['--json', '--session', 's1', 'batch'], opts({ input: JSON.stringify([['get', 'url'], ['scroll', 'down', '--smooth']]) }));
@@ -169,7 +169,7 @@ describe.skipIf(process.platform === 'win32')('directExec', () => {
   });
 
   it('stops at its time limit and when aborted, as the command line’s process would', async () => {
-    version('0.27.0');
+    version('0.45.1');
     const d = await daemon(join(dir, 's1.sock'), () => undefined);
     try {
       const x = directExec(fallback);
@@ -194,7 +194,7 @@ describe.skipIf(process.platform === 'win32')('directExec', () => {
       version('0.29.1');
       expect(await said()).toBe('HeadersUnsupportedError');
       expect(d.received).toEqual([]);
-      version('0.27.0');
+      version('0.45.1');
       expect(await said()).toBe('opened');
       expect(d.received).toEqual([{ id: expect.any(String), action: 'navigate', url: 'https://preview.test/', headers: { 'x-open': value } }]);
       // What the browser says of a failure may repeat what it was sent, so it is not passed on.
@@ -211,7 +211,7 @@ describe.skipIf(process.platform === 'win32')('directExec', () => {
   });
 
   it('leaves the page a moment after something changed it before the next read, as the command line’s own wait did', async () => {
-    version('0.27.0');
+    version('0.45.1');
     const d = await daemon(join(dir, 's1.sock'));
     try {
       const x = directExec(fallback);

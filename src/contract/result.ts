@@ -76,7 +76,7 @@ const request = objectOf<ReplayRequest>()({
   method: z.string(), url: z.string(), status: z.number().int().optional(), type: z.string().optional(), startMs: z.number(), durationMs: z.number().optional(), failed: z.boolean(),
 });
 /** What the step engine reads from the browser and does not report: refused writes are in `writes`, dialogs in `nativeDialogs`, and the rest is never kept. */
-export type ReportedObservation = Omit<StepObservation, 'blockedWrites' | 'knownReads' | 'dialogs' | 'initEvents' | 'networkUnavailable'>;
+export type ReportedObservation = Omit<StepObservation, 'blockedWrites' | 'knownReads' | 'dialogs' | 'initEvents' | 'networkUnavailable' | 'guardGaps'>;
 const observation = objectOf<ReportedObservation>()({
   console: z.array(consoleLine), network: z.array(request), info: z.array(consoleLine).optional(), client: client.optional(), startedMs: z.number().optional(),
 });

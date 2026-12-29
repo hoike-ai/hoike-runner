@@ -12,7 +12,7 @@ import type { CliRunner } from './cli.js';
 const fx = (n: string): string => readFileSync(new URL(`../../replay/fixtures/${n}.json`, import.meta.url), 'utf8');
 const SECRETS = ['TOPSECRET', 'hunter2', 'abc123', 'SECRET123', 'pw0rd'];
 
-/** A CLI that answers like agent-browser 0.27.0 (shapes verified against real Chrome), writing the HAR where asked. */
+/** A CLI that answers like agent-browser (shapes verified against real Chrome), writing the HAR where asked. */
 function fakeCli(opts: { failHarStart?: boolean; failHarStop?: boolean; failConsole?: boolean } = {}) {
   const calls: string[][] = [];
   let harDir = '';
@@ -28,7 +28,7 @@ function fakeCli(opts: { failHarStart?: boolean; failHarStop?: boolean; failCons
         return { path: args[3], requestCount: 4 } as T;
       }
       if (args[0] === 'console') { if (opts.failConsole) throw new Error('console failed'); return (args.includes('--clear') ? { cleared: true } : JSON.parse(fx('probe-console')).messages !== undefined ? JSON.parse(fx('probe-console')) : {}) as T; }
-      if (args[0] === 'errors') return (args.includes('--clear') ? JSON.parse(fx('probe-errors')) : {}) as T;
+      if (args[0] === 'errors') return (args.includes('--clear') ? { cleared: true } : JSON.parse(fx('probe-errors'))) as T;
       return null as T;
     },
   };
@@ -41,7 +41,7 @@ describe('AgentBrowserDriver observation', () => {
     const d = new AgentBrowserDriver({ cli });
     await d.beginObservation();
     // The page is read in the same go (the step's first read of it then costs nothing), then the buffers are drained.
-    expect(calls.slice(0, 3)).toEqual([['snapshot'], ['console', '--clear'], ['errors']]);
+    expect(calls.slice(0, 3)).toEqual([['snapshot'], ['console', '--clear'], ['errors', '--clear']]);
     expect(calls[3]).toEqual(['network', 'har', 'start']);
     const obs = await d.endObservation();
     expect(calls.find((c) => c[1] === 'har' && c[2] === 'stop')![3]).toMatch(/hoike-har-.*step\.har$/);
@@ -51,7 +51,7 @@ describe('AgentBrowserDriver observation', () => {
     expect(obs.networkUnavailable).toBeUndefined();
     expect(existsSync(harDir())).toBe(false); // the HAR is gone
     // the last two calls drain again so nothing leaks into the next step
-    expect(calls.at(-1)).toEqual(['console', '--clear']);
+    expect(calls.slice(-2)).toEqual([['console', '--clear'], ['errors', '--clear']]);
   });
 
   it('the HAR directory is created 0700 and removed when the HAR cannot be read', async () => {
@@ -95,31 +95,23 @@ describe('AgentBrowserDriver observation', () => {
   });
 });
 
-describe('page errors that errors --clear does not clear (0.27.0)', () => {
-  const err = (text: string) => ({ text, line: 1, column: 2, url: null });
-  function cliWithErrors(buffer: Array<ReturnType<typeof err>>): CliRunner {
-    return { async run<T>(args: string[]): Promise<T> {
-      if (args[0] === 'errors') return { errors: buffer } as T; // the buffer is never drained
+describe('page errors, whose `errors --clear` answers only that it cleared (0.45.1)', () => {
+  it('a step reports the errors it adds, not the ones before it, and leaves none to the next', async () => {
+    const err = (text: string) => ({ text, line: 1, column: 2, url: null });
+    let buffer = [err('old error')];
+    const cli: CliRunner = { async run<T>(args: string[]): Promise<T> {
+      if (args[0] === 'errors' && args.includes('--clear')) { buffer = []; return { cleared: true } as T; }
+      if (args[0] === 'errors') return { errors: buffer } as T;
       if (args[0] === 'console') return (args.includes('--clear') ? { cleared: true } : { messages: [] }) as T;
       if (args.join(' ') === 'network har stop') return {} as T;
       return null as T;
     } };
-  }
-  it('reports only the errors a step adds, not the ones already in the buffer', async () => {
-    const buffer = [err('old error')];
-    const d = new AgentBrowserDriver({ cli: cliWithErrors(buffer) });
+    const d = new AgentBrowserDriver({ cli });
     await d.beginObservation();
     buffer.push(err('new error'));
     expect((await d.endObservation()).console.map((c) => c.text)).toEqual(['new error']);
     await d.beginObservation();
-    expect((await d.endObservation()).console).toEqual([]); // the next, quiet step sees none of them
-  });
-  it('the same error thrown again in a later step still counts (each seen one is used up once)', async () => {
-    const buffer = [err('boom')];
-    const d = new AgentBrowserDriver({ cli: cliWithErrors(buffer) });
-    await d.beginObservation();
-    buffer.push(err('boom'));
-    expect((await d.endObservation()).console).toHaveLength(1);
+    expect((await d.endObservation()).console).toEqual([]);
   });
 });
 

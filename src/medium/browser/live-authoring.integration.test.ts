@@ -8,12 +8,13 @@ import { AgentBrowserDriver } from './agent-browser-driver.js';
 import { AgentBrowserCli } from './cli.js';
 import { parseSnapshot, type AgentSnapshotData } from './snapshot.js';
 import { dateSegmentValues, type BrowserDriver } from '../../core/driver.js';
+import { NAMED_DEVICES } from '../../control/devices.js';
 import { createAgentBrowserDriver } from './agent-browser-driver.js';
 import { withOriginGuard } from '../../screens/origin-guard.js';
 import { withSettleOnNavigate } from './settle.js';
 import { selectorTarget } from './target-ref.js';
 
-// Opt-in: a real agent-browser (0.27.0) and Chrome against test/fixtures/live-authoring/*.html and a local HTTP server.
+// Opt-in: a real agent-browser (0.45.1) and Chrome against test/fixtures/live-authoring/*.html and a local HTTP server.
 //   HOIKE_AB_BIN=/path/to/agent-browser pnpm vitest run src/medium/browser/live-authoring.integration.test.ts
 // It never touches a network outside 127.0.0.1.
 const BIN = process.env['HOIKE_AB_BIN'];
@@ -110,10 +111,9 @@ describe.skipIf(!BIN)('live authoring against a real browser', () => {
     expect(filled.elements.find((e) => e.name === 'Cadence')!.value).toBe('Biweekly');
     expect(filled.elements.find((e) => e.name === 'Cadence')!.options).toEqual([{ label: 'Weekly', selected: false }, { label: 'Biweekly', selected: true }]);
 
-    // `select` of an option that does not exist reports success in agent-browser itself, and may even move the
-    // selection (here back to the first option): why the executor validates the option before dispatch and re-reads after.
-    await expect(driver.dispatch({ kind: 'select', target: { ref: cadence.ref }, payload: 'Monthly' })).resolves.toBeUndefined();
-    expect(['Weekly', 'Biweekly']).toContain((await driver.snapshot()).elements.find((e) => e.name === 'Cadence')!.value);
+    // `select` of an option that does not exist is an error (0.45.1), and the field keeps its value. The executor looks for the option before dispatch all the same, to say it in its own words.
+    await expect(driver.dispatch({ kind: 'select', target: { ref: cadence.ref }, payload: 'Monthly' })).rejects.toThrow(/option_not_found/);
+    expect((await driver.snapshot()).elements.find((e) => e.name === 'Cadence')!.value).toBe('Biweekly');
     await driver.dispatch({ kind: 'select', target: { ref: cadence.ref }, payload: 'Biweekly' });
 
     // States, check/uncheck and a dialog.
@@ -136,14 +136,13 @@ describe.skipIf(!BIN)('live authoring against a real browser', () => {
     expect(withDialog.text).toEqual([{ text: 'Are you sure?', region: [{ role: 'dialog', name: 'Confirm plan' }] }]);
   }, 180_000);
 
-  it('real Chrome: the plain snapshot keeps page text that the compact one drops, with the same refs and sig (opt-in)', async () => {
+  it('real Chrome: the plain snapshot and the compact one have the same refs and sig, and the plain one the page text (opt-in)', async () => {
     await driver.open(page('misc.html'));
     const plain = await probe.run<AgentSnapshotData>(['snapshot']);
     const compact = await probe.run<AgentSnapshotData>(['snapshot', '-c']);
     expect(compact.refs).toEqual(plain.refs);
     expect(parseSnapshot(compact, 'u').sig).toBe(parseSnapshot(plain, 'u').sig);
     expect(parseSnapshot(plain, 'u').text!.map((t) => t.text)).toContain('Mixed bold and plain text.');
-    expect(parseSnapshot(compact, 'u').text!.map((t) => t.text)).not.toContain('Mixed bold and plain text.');
     const snap = await driver.snapshot();
     expect(snap.elements.find((e) => e.name === 'Password')!.value).toBe('[hidden]');
     expect(snap.elements.find((e) => e.name === 'Notes')!.value).toBe('line one\nline two');
@@ -324,6 +323,13 @@ describe.skipIf(!BIN)('live authoring escape hatches against a real browser', ()
 
   it('real Chrome: device, colour scheme, reduced motion, geolocation and offline change mid-session', async () => {
     await guarded.open(`${base}/selectors.html`);
+    // Every device Hoʻike suggests: its size, and a touch screen as the page finds it.
+    const asked = "[innerWidth, innerHeight, devicePixelRatio, navigator.maxTouchPoints > 0, 'ontouchstart' in window, matchMedia('(pointer: coarse)').matches, matchMedia('(hover: none)').matches, /Mobile|iPhone|iPad|Android/.test(navigator.userAgent)]";
+    for (const [name, p] of Object.entries(NAMED_DEVICES).filter(([, x]) => x.emulated)) {
+      expect(await guarded.setDevice!(name)).toMatchObject({ width: p.width, height: p.height, mobile: true });
+      await guarded.open(`${base}/selectors.html`);
+      expect([name, ...(await guarded.evalScript!(asked)).value as unknown[]]).toEqual([name, p.width, p.height, p.scale, true, true, true, true, true]);
+    }
     expect(await guarded.setDevice!('Pixel 9')).toMatchObject({ width: 412, height: 923, mobile: true });
     expect((await guarded.evalScript!('innerWidth')).value).toBe(412);
     expect(await guarded.setDevice!('iPad')).toMatchObject({ width: 820, height: 1180 });
@@ -332,6 +338,7 @@ describe.skipIf(!BIN)('live authoring escape hatches against a real browser', ()
     expect(custom).toMatchObject({ width: 500, height: 700, scale: 1, mobile: false });
     expect(custom.notes!.join(' ')).toMatch(/named device/);
     expect((await guarded.evalScript!('innerWidth')).value).toBe(500);
+    expect((await guarded.evalScript!('navigator.maxTouchPoints')).value).toBe(0); // a size of one's own has no touch
     await expect(guarded.setDevice!('No Such Device')).rejects.toThrow(/Unknown device/);
 
     expect(await guarded.setEmulation!({ colorScheme: 'dark' })).toEqual({ applied: ['colorScheme=dark'], unsupported: [] });

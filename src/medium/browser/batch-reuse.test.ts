@@ -138,13 +138,13 @@ describe('a step\'s commands share processes', () => {
     const { cli, processes } = countingCli({ snapshot: PAGE('https://x.test/a'), errors: { errors: [] }, console: { messages: [] }, 'network har stop': { requestCount: 0 } });
     const d = new AgentBrowserDriver({ cli });
     await d.beginObservation();
-    expect(processes).toEqual(['[snapshot | console --clear | errors | network har start]']);
+    expect(processes).toEqual(['[snapshot | console --clear | errors --clear | network har start]']);
     const page = await d.snapshot({ maxAgeMs: 2000 });
     expect(page.url).toBe('https://x.test/a');
     expect(processes).toHaveLength(1);
     await d.endObservation();
     expect(processes).toHaveLength(2);
-    expect(processes[1]).toMatch(/^\[network har stop \S+step\.har \| console \| errors --clear \| console --clear\]$/);
+    expect(processes[1]).toMatch(/^\[network har stop \S+step\.har \| console \| errors \| console --clear \| errors --clear\]$/);
   });
 
   it('a date is set in ONE process, and a failing key press says so', async () => {

@@ -8,7 +8,7 @@ import { SessionService } from './service.js';
 import { done, sessionJob } from './session.testkit.js';
 
 // Every road a write can take out of a real Chrome, in a read-only session. Each page writes by itself when it opens. Nothing may reach the app, and the step must say so.
-//   HOIKE_AB_BIN=<agent-browser 0.27.0> npx vitest run src/session/read-only-roads.integration.test.ts
+//   HOIKE_AB_BIN=<agent-browser 0.45.1> npx vitest run src/session/read-only-roads.integration.test.ts
 const W = (s: string): string => `<script>window.addEventListener('load',()=>{${s}})</script>`;
 const NOT_STARTED = new Set(['worker', 'sharedworker']);
 const LISTED = W(`fetch('/w/search',{method:'POST'})`);

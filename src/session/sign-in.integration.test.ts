@@ -188,6 +188,6 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
     expect(leaked(said.join('\n'))).toEqual([]);
     expect(leaked(logged())).toEqual([]);
     const result = kept.find((f) => f.endsWith('result.json'))!;
-    expect(JSON.parse(readFileSync(result, 'utf8')).writes).toEqual([{ method: 'POST', path: '/session' }, { step: 1, method: 'POST', path: '/api/books', status: 201 }]);
+    expect(JSON.parse(readFileSync(result, 'utf8')).writes).toEqual([{ method: 'POST', path: '/session', status: 303 }, { step: 1, method: 'POST', path: '/api/books', status: 201 }]);
   }, 240_000);
 });

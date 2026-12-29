@@ -139,7 +139,7 @@ describe('a job that signs in', () => {
       return signInWithRecipe(job, { driver: withNamedSecrets(driver, { secrets, allowedOrigins: () => [SITE] }), key: 'k', refusedHosts: [], engine, device }).then(() => 'it signed in', (e: Error) => e.message);
     };
     const box = { x: 20, y: 300, width: 100, height: 40 };
-    const said = 'The click on "Sign in" changed nothing on the page (iPhone 15 size in Chrome)';
+    const said = 'The click on "Sign in" changed nothing on the page (iPhone 15 size in Chrome, with touch)';
     expect(await reason({ box })).toContain(`${said}: it is on the screen, enabled, and nothing covers it.`);
     expect(await reason({ box }, true)).toContain(`${said}: something on the page covers it.`);
     expect(await reason({ box: { ...box, y: 1200 } }, true)).toContain(`${said}: it is off the screen.`);

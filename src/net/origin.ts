@@ -46,11 +46,11 @@ export function resolveNavigateTarget(payload: unknown, base: string | undefined
 // ---- raw commands ----
 //
 // A raw agent-browser command can load an address without a scheme: `open` documents "auto-prepends https:// if no protocol
-// given", and `tab new`, `window new`, `diff url` and `vitals` take addresses too. So every address argument of those verbs is
+// given", and `tab new`, `window new`, `diff url`, `vitals` and `a11y` take addresses too. So every address argument of those verbs is
 // resolved here, the way the browser would load it, and only then compared with the environment's origins.
 
 /** Flags of the address verbs that take a value, so the value is not mistaken for an address. */
-const FLAGS_WITH_VALUE: ReadonlySet<string> = new Set(['--label', '--wait-until', '--selector', '--enable', '--headers', '-t', '--threshold', '--timeout', '--depth']);
+const FLAGS_WITH_VALUE: ReadonlySet<string> = new Set(['--label', '--wait-until', '--selector', '-s', '--enable', '--headers', '-t', '--threshold', '--timeout', '--depth', '-d', '--tags']);
 
 /**
  * The positions in a raw command (`argv[0]` is the verb) whose value is an address the browser will load. A flag's value is
@@ -60,7 +60,7 @@ export function rawAddressPositions(argv: readonly string[]): number[] {
   const verb = argv[0];
   let first: number;
   switch (verb) {
-    case 'open': case 'goto': case 'navigate': case 'pushstate': case 'vitals':
+    case 'open': case 'goto': case 'navigate': case 'pushstate': case 'vitals': case 'web-vitals': case 'a11y':
       first = 1;
       break;
     case 'tab': case 'window':

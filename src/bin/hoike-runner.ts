@@ -11,6 +11,7 @@ import { DEFAULT_RUNNER_SETTINGS } from '../contract/safety.js';
 import { loadSettings, settingsPathOf } from '../local/settings.js';
 import { hostPortsOf, inContainer, startHostForwarder, type HostAccess } from '../net/host-forwarder.js';
 import { askHidden, askShown, dropRetiredSessions, runSecretsCommand, warnMissingSecrets } from '../secrets/command.js';
+import { ownBrowsers } from '../medium/browser/own-browsers.js';
 import { savedSessionsOf } from '../secrets/saved-sessions.js';
 import { liveSecrets } from '../secrets/live.js';
 import type { SecretStore } from '../secrets/store.js';
@@ -295,13 +296,13 @@ async function runStart(argv: string[]): Promise<number> {
   // The one runner's output goes to its log, which only grows: cut down here, at each start.
   if (configMode || asService) capLog(runnerLogOf(one.dir));
   const abort = new AbortController();
-  for (const sig of ['SIGTERM', 'SIGINT'] as const) {
-    process.once(sig, () => {
-      // Asked to stop: it winds down as asked, and being killed before its jobs are over is no crash of this release.
-      if (dir !== undefined) try { stopAsked(dir, SOURCE); } catch { /* only for going back after a bad update */ }
-      abort.abort();
-    });
-  }
+  const stop = (): void => {
+    if (abort.signal.aborted) return;
+    // Asked to stop: it winds down as asked, and being killed before its jobs are over is no crash of this release.
+    if (dir !== undefined) try { stopAsked(dir, SOURCE); } catch { /* only for going back after a bad update */ }
+    abort.abort();
+  };
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, stop);
 
   // A runner from before one runner served every product, started by its own service: it moves this computer to the one runner, which serves its product too. Taking its own
   // service away ends this process. When the one runner doesn't start, it goes on as it was.
@@ -374,6 +375,8 @@ async function runStart(argv: string[]): Promise<number> {
       skipped: (source) => skippedWhy(installs, source), floor: () => Math.max(RELEASE, numberOf(installedReleaseOf(started, home)())),
     }),
   };
+  // Not before here: a runner that only starts another in its place has no browsers, and the signals are that one's.
+  const browsers = await ownBrowsers({ env: process.env, stop, log: configMode ? log : say });
   const code = await startRunner({
     argv, env: process.env, version: VERSION, build: BUILD, nodeVersion: process.versions.node, log: configMode ? log : say, ...(configMode ? { logFile: logBehind(runnerLogOf(one.dir)) } : {}), signal: abort.signal, claimed,
     ...(products !== undefined ? { products } : {}),
@@ -401,7 +404,7 @@ async function runStart(argv: string[]): Promise<number> {
         }
       },
     } : {}),
-  });
+  }).finally(() => browsers.end());
   clearTimeout(worksTimer);
   if (configMode) try { writeJobs(one.dir, []); } catch { /* only for `update --now` */ }
   // How this run ended, for a release not yet known to work: a crash counts towards going back to the release before it (installs.ts).
@@ -446,7 +449,7 @@ async function runServe(): Promise<number> {
     if (hostAccess !== undefined) log(`localhost ports passed on to this computer: ${[...hostAccess.ports].join(', ')}`);
   }
   const abort = new AbortController();
-  for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { log(`${sig}: stopping`); abort.abort(); });
+  const browsers = await ownBrowsers({ env: process.env, stop: () => { log('stopping'); abort.abort(); }, log });
   log(`hoike-runner ${BUILD} serving ${config.url} as a ${config.keyType} runner`);
   const client = new RunnerClient({ baseUrl: config.url, key: config.key, behindProxy: config.egressProxy !== undefined, ...(config.egressProxy !== undefined ? { egressProxy: config.egressProxy } : {}) });
   // A customer's runner signs in once per role and site, and keeps the session beside its secrets (PW1).
@@ -466,6 +469,7 @@ async function runServe(): Promise<number> {
     log(`stopped: ${describeError(err, secrets?.values())}`);
     return 1;
   } finally {
+    await browsers.end();
     await hostAccess?.close();
   }
 }

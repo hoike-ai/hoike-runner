@@ -28,7 +28,7 @@ import { selectorTarget } from '../medium/browser/target-ref.js';
 import { restoreStepTemplates, restoreText, resolveStepTemplates, TemplateError } from './templates.js';
 import { HIDDEN, collapse, isSensitiveName, pageStateOf, plain, safeValue, valueOfElement } from './util.js';
 import { DEFAULT_WAIT_MS, pollUntil, type Sleep } from './wait.js';
-import { classifyWrites, failedRequestViolation, writeViolations, type StepFlags } from './write-guard.js';
+import { classifyWrites, failedRequestViolation, socketWarning, writeViolations, type StepFlags } from './write-guard.js';
 
 // The one step executor. It is the only code that turns a journey step into browser actions,
 // waits, checks and guards. Live sessions and journey runs both call it, so a step that passed while authoring passes by
@@ -251,6 +251,8 @@ class Watch {
    * is not the same as "no writes", so the step says so instead of passing silently.
    */
   lost = false;
+  /** What the read-only browser could not prevent. */
+  gaps: string[] = [];
 
   constructor(private readonly driver: BrowserDriver) {}
 
@@ -268,7 +270,8 @@ class Watch {
     if (!this.began || this.ended || !this.driver.endObservation) return undefined;
     this.ended = true;
     try {
-      const { networkUnavailable, ...seen } = await this.driver.endObservation();
+      const { networkUnavailable, guardGaps, ...seen } = await this.driver.endObservation();
+      this.gaps = guardGaps ?? [];
       if (networkUnavailable === true) this.lost = true;
       return seen;
     } catch {
@@ -655,7 +658,9 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
   }
 
   // ---- changes and guards ----
-  const { writes, whyNot } = classifyWrites(observation, ctx.writes, ctx.writePolicy, { before: before.url, after: after.url });
+  const { writes, whyNot, sockets } = classifyWrites(observation, ctx.writes, ctx.writePolicy, { before: before.url, after: after.url });
+  const notOpened = socketWarning(sockets);
+  if (notOpened !== undefined) ledger.warnings.push(notOpened);
   const { none, summary } = summarizeChanges(before, after, writes);
   if (watch.lost && performed && diffs.length === 0) noteLostEvidence();
 
@@ -724,6 +729,11 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
       if (outcome.status === 'not-applicable') ledger.warnings.push(plain(`${outcome.label} was not checked: ${outcome.actual ?? 'the page was not measured'}`, 400));
       explicit.push(outcome);
     });
+  }
+  // Never a matter of the step's guard modes: a read-only browser that may have changed something is no read-only browser.
+  for (const words of watch.gaps) diffs.push(uiMismatch('read_only', words, 'a browser that changes nothing'));
+  if (after.snapshot.covered !== undefined) {
+    ledger.warnings.push(`A dialog covers the page. ${after.snapshot.covered === 'read' ? 'The text and elements behind it were read too, though a person can’t see or reach all of them' : 'What is behind it could not be read, so a check that a text is there, or is not, saw only the dialog'}`);
   }
   const checks = [...ledger.checks, ...explicit];
   // Which branch of each `any` (or `anyOf`) held, by where it was: the wait, or the check's id (item 8b). A later `matched` condition tests it.

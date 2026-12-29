@@ -12,7 +12,7 @@ function setup(over: Partial<StartDeps> = {}) {
   const deps: StartDeps = {
     argv, env, version: '0.1.0', nodeVersion: '22.1.0',
     log: (l) => said.push(l), signal: new AbortController().signal,
-    machine: { platform: 'darwin', env, home: '/h', isProgram: (p) => p.includes('Google Chrome'), versionOf: async () => 'agent-browser 0.27.0' },
+    machine: { platform: 'darwin', env, home: '/h', isProgram: (p) => p.includes('Google Chrome'), versionOf: async () => 'agent-browser 0.45.1' },
     check: async () => { order.push('check'); return { ok: true }; },
     sleep: async () => undefined,
     client: () => ({
@@ -184,7 +184,7 @@ describe('hoike-runner start', () => {
 
   it('no Chrome: exit 78, and Hoʻike is never called', async () => {
     const client = vi.fn();
-    const t = setup({ client, machine: { platform: 'darwin', env: {}, home: '/h', isProgram: () => false, versionOf: async () => 'agent-browser 0.27.0' } });
+    const t = setup({ client, machine: { platform: 'darwin', env: {}, home: '/h', isProgram: () => false, versionOf: async () => 'agent-browser 0.45.1' } });
     expect(await t.run()).toBe(78);
     expect(t.said.join('\n')).toMatch(/Chrome isn’t installed/);
     expect(client).not.toHaveBeenCalled();

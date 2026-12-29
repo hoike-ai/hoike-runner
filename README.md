@@ -15,7 +15,7 @@ License: Apache-2.0 (see `LICENSE`). Third-party notices: `NOTICE`. Security rep
 You need Node 22 or newer, git, and Google Chrome (or Chromium); Claude Code too, for the agent part. Hoʻike's Welcome page gives you this command with your product filled in. Run it in a terminal on macOS or Linux, in your project's folder:
 
 ```sh
-npx -y -p agent-browser@0.27.0 -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main \
+npx -y -p agent-browser@0.45.1 -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main \
   hoike-runner setup \
   --hoike 'https://app.hoike.ai' \
   --product 'your-product'
@@ -60,7 +60,7 @@ You need Node 22 or newer, git, Google Chrome (or Chromium), and your app runnin
 
 ```sh
 HOIKE_RUNNER_KEY='hoike_rnk_your_key' \
-npx -y -p agent-browser@0.27.0 -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main \
+npx -y -p agent-browser@0.45.1 -p https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/main \
   hoike-runner start \
   --hoike 'https://your-hoike-address' \
   --app 'http://localhost:3000'
@@ -77,7 +77,7 @@ For `mcp`, `serve` or development. Requires Node 22 or newer and a Chromium or C
 ```sh
 pnpm install          # pnpm 12.29.0, minimumReleaseAge 1440 (set in pnpm-workspace.yaml)
 pnpm bundle           # bin/: the program a customer installs, in a few plain JavaScript files (`pnpm build` writes dist/ for type output)
-npm install -g agent-browser@0.27.0     # the browser layer; the parser is verified against this version
+npm install -g agent-browser@0.45.1     # the browser layer; the parser is verified against this version
 export CHROME_PATH=/path/to/chromium AGENT_BROWSER_EXECUTABLE_PATH=/path/to/chromium
 node bin/hoike-runner.mjs --help
 ```

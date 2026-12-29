@@ -92,6 +92,8 @@ export interface A11ySnapshot {
   dialogs?: Landmark[];
   /** Composite date and time fields with their segment refs. */
   dateFields?: DateField[];
+  /** A modal dialog covers the page. `read`: what is behind it is in this snapshot too. `unread`: the browser does not show it (a `<dialog>` opened with `showModal`, or a page hidden behind an `aria-modal` box). */
+  covered?: 'read' | 'unread';
 }
 
 // ---- Escape hatches and diagnostics (all optional driver capabilities) ----
@@ -205,7 +207,7 @@ export interface StorageRead {
 export interface EmulationSettings {
   colorScheme?: 'light' | 'dark';
   reducedMotion?: boolean;
-  /** `null` is not supported by agent-browser 0.27.0 (no way to clear), and is reported as unsupported. */
+  /** `null` is not supported by agent-browser (0.45.1 has no way to clear it), and is reported as unsupported. */
   geolocation?: { latitude: number; longitude: number } | null;
   offline?: boolean;
 }

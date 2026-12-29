@@ -116,7 +116,7 @@ describe('the process tree', () => {
 });
 
 describe('closeAndKill', () => {
-  const run = async (o: { answer: 'ok' | 'hangs' | 'fails'; withPid?: boolean; pidOf?: number; sim?: Sim; daemonSession?: string | undefined; closeLeaves?: boolean }) => {
+  const run = async (o: { answer: 'ok' | 'hangs' | 'fails'; withPid?: boolean; pidOf?: number; sim?: Sim; daemonSession?: string | undefined; closeLeaves?: boolean; atOnce?: boolean }) => {
     const dir = socketDir();
     const world = o.sim ?? sim(baseTable());
     if (o.withPid !== false) writeFileSync(join(dir, 's1.pid'), String(o.pidOf ?? 500));
@@ -129,7 +129,7 @@ describe('closeAndKill', () => {
     const result = await closeAndKill({
       session: 's1', binary: 'agent-browser', env: { AGENT_BROWSER_SOCKET_DIR: dir }, closeTimeoutMs: 50, settleMs: 30,
       exec, listProcesses: world.list, kill: world.kill, alive: world.alive, removeDir: async (p) => { removed.push(p); },
-      daemonSession: async () => o.daemonSession, sleep: async () => undefined,
+      daemonSession: async () => o.daemonSession, sleep: async () => undefined, ...(o.atOnce === true ? { atOnce: true } : {}),
     });
     return { result, world, removed, calls: e.calls, dir };
   };
@@ -145,12 +145,20 @@ describe('closeAndKill', () => {
     const r = await run({ answer: 'ok' });
     expect(r.result).toMatchObject({ how: 'killed', killed: [500, 501, 502, 503] });
     // Everything is stopped before anything is killed, and the daemon and Chrome go before their helpers: no parent is alive to start a replacement.
-    expect(r.world.events).toEqual(['STOP 500', 'STOP 501', 'STOP 502', 'STOP 503', 'KILL 500', 'KILL 501', 'KILL 502', 'KILL 503']);
+    expect(r.world.events).toEqual(['STOP 500', 'STOP 500', 'STOP 501', 'STOP 502', 'STOP 503', 'KILL 500', 'KILL 501', 'KILL 502', 'KILL 503']);
     expect(r.removed).toEqual([PROFILE]);
     expect(existsSync(join(r.dir, 's1.pid'))).toBe(false);
     expect(existsSync(join(r.dir, 's1.sock'))).toBe(false);
     expect(existsSync(join(r.dir, 'other.pid'))).toBe(true); // another session's files are never touched
     expect(r.world.table.get(600)!.alive && r.world.table.get(601)!.alive).toBe(true); // nor its processes
+  });
+
+  it('at once: the daemon is stopped before anything is looked at, and never asked to close (a command that waits in it could start another Chrome)', async () => {
+    const world = sim(baseTable());
+    const r = await run({ answer: 'ok', sim: world, atOnce: true });
+    expect(r.result).toMatchObject({ how: 'killed', killed: [500, 501, 502, 503] });
+    expect(world.events[0]).toBe('STOP 500');
+    expect(r.calls).toEqual([]);
   });
 
   it('Chrome does not get to replace a helper that dies: nothing is left running, and it says so only after looking again', async () => {

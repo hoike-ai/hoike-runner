@@ -25,8 +25,8 @@ FROM node:22-bookworm-slim AS browser
 RUN apt-get update \
     && apt-get install -y --no-install-recommends chromium ca-certificates tini \
     && rm -rf /var/lib/apt/lists/*
-# Pinned: the snapshot parser reads output verified against 0.27.0. Bump deliberately, with the parser tests.
-RUN npm install -g agent-browser@0.27.0
+# Pinned: the snapshot parser reads output verified against 0.45.1. Bump deliberately, with the parser tests.
+RUN npm install -g agent-browser@0.45.1
 ENV CHROME_PATH=/usr/bin/chromium
 
 FROM ${BROWSER_IMAGE} AS runtime

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RequestGuardSpec } from '../../core/driver.js';
-import { judgeRequest, overridesOf, startNetworkGuard, type SentRequest } from './network-guard.js';
+import { judgeRequest, overridesOf, socketMayOpen, startNetworkGuard, type SentRequest } from './network-guard.js';
 
 const APP = 'https://app.test';
 const spec = (over: Partial<RequestGuardSpec> = {}): RequestGuardSpec => ({
@@ -48,4 +48,11 @@ describe('what a read-only browser may send', () => {
 
 it('connects only to a browser on this computer', async () => {
   await expect(startNetworkGuard({ cdpUrl: 'ws://203.0.113.5:9222/devtools/browser/x', initScript: '', onLost: () => undefined })).rejects.toThrow(/this computer/);
+});
+
+it('knows a socket the page’s guard should have refused', () => {
+  const s = { origins: ['https://app.test'], blockUnsafe: true, allowUnsafePaths: ['^/api/ping'], deniedProcedures: [], deniedPaths: [], readCalls: [{ method: 'POST', path: '^/api/live$' }] };
+  expect(['wss://app.test/api/x', 'wss://app.test/api/live', 'wss://app.test/api/ping', 'wss://app.test/other', 'wss://else.test/api/x'].map((u) => socketMayOpen(s, u))).toEqual([false, true, true, true, true]);
+  expect(socketMayOpen({ ...s, blockEveryPath: true }, 'wss://app.test/other')).toBe(false);
+  expect(socketMayOpen({ ...s, blockUnsafe: false }, 'wss://app.test/api/x')).toBe(true);
 });

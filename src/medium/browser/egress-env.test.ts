@@ -13,7 +13,7 @@ describe('egressLaunchEnv', () => {
     expect(egressLaunchEnv({ HOIKE_EGRESS_PROXY: 'http://egress:4750' })).toEqual({
       AGENT_BROWSER_PROXY: 'http://egress:4750',
       AGENT_BROWSER_PROXY_BYPASS: '<-loopback>',
-      AGENT_BROWSER_ARGS: '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+      AGENT_BROWSER_ARGS: '--disable-features=Translate,IsolateSandboxedIframes\n--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
     });
   });
 
@@ -39,7 +39,7 @@ describe('AgentBrowserCli with HOIKE_EGRESS_PROXY', () => {
     for (const env of seen) {
       expect(env['AGENT_BROWSER_PROXY']).toBe('http://egress:4750');
       expect(env['AGENT_BROWSER_PROXY_BYPASS']).toBe('<-loopback>');
-      expect(env['AGENT_BROWSER_ARGS']).toBe('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
+      expect(env['AGENT_BROWSER_ARGS']).toBe('--disable-features=Translate,IsolateSandboxedIframes\n--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
     }
   });
 
@@ -50,6 +50,6 @@ describe('AgentBrowserCli with HOIKE_EGRESS_PROXY', () => {
       return { stdout: JSON.stringify({ success: true, data: {} }), exitCode: 0 };
     };
     await new AgentBrowserCli({ session: 's', exec, env: { PATH: '/bin' } }).run(['snapshot']);
-    expect(seen[0]).toEqual({ PATH: '/bin' });
+    expect(seen[0]).toEqual({ PATH: '/bin', AGENT_BROWSER_NO_VERSION_CHECK: '1', AGENT_BROWSER_NO_WEBMCP: '1', AGENT_BROWSER_ARGS: '--disable-features=Translate,IsolateSandboxedIframes' });
   });
 });

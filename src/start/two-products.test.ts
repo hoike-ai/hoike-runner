@@ -77,7 +77,7 @@ describe('one runner, two products', () => {
     const env: NodeJS.ProcessEnv = { PATH: '/bin', HOIKE_SECRETS_FILE: secretsFile, HOME: home, XDG_CONFIG_HOME: join(home, 'config'), HOIKE_RUNNER_CONCURRENCY: '2' };
     const deps: StartDeps = {
       argv: [], env, version: '0.1.0', nodeVersion: '22.1.0', products, log: (l) => said.push(l), signal: abort.signal,
-      machine: { platform: 'darwin', env, home, isProgram: (p) => p.includes('Google Chrome'), versionOf: async () => 'agent-browser 0.27.0' },
+      machine: { platform: 'darwin', env, home, isProgram: (p) => p.includes('Google Chrome'), versionOf: async () => 'agent-browser 0.45.1' },
       check: async () => ({ ok: true }), sleep: tick,
       executor: {
         createDriver: () => { const d = new FixtureDriver(spec); const real = d.dispatch.bind(d); d.dispatch = async (e) => { typed.push(e); await real(e); }; return d; },
@@ -131,7 +131,7 @@ describe('one runner, two products', () => {
     const env: NodeJS.ProcessEnv = { PATH: '/bin', HOME: home };
     const code = await startRunner({
       argv: [], env, version: '0.1.0', nodeVersion: '22.1.0', products, log: (l) => said.push(l), signal: abort.signal,
-      machine: { platform: 'darwin', env, home, isProgram: (p) => p.includes('Google Chrome'), versionOf: async () => 'agent-browser 0.27.0' },
+      machine: { platform: 'darwin', env, home, isProgram: (p) => p.includes('Google Chrome'), versionOf: async () => 'agent-browser 0.45.1' },
       check: async () => ({ ok: true }), sleep: tick,
       client: (options) => ({
         claim: async () => {
@@ -159,7 +159,7 @@ describe('one runner, two products', () => {
     const env: NodeJS.ProcessEnv = { PATH: '/bin', HOME: home };
     const code = await startRunner({
       argv: [], env, version: '0.1.0', nodeVersion: '22.1.0', products, log: (l) => said.push(l), signal: new AbortController().signal,
-      machine: { platform: 'darwin', env, home, isProgram: (p) => p.includes('Google Chrome'), versionOf: async () => 'agent-browser 0.27.0' },
+      machine: { platform: 'darwin', env, home, isProgram: (p) => p.includes('Google Chrome'), versionOf: async () => 'agent-browser 0.45.1' },
       check: async () => ({ ok: true }), sleep: async () => undefined,
       client: () => ({ claim: async () => { throw new KeyRefused(401); }, heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' as const }) }),
     });

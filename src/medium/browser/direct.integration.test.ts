@@ -7,7 +7,7 @@ import { directExec } from './direct.js';
 import { closeBrowser, privateAgentBrowserEnv, probeServer, sleep, type ProbeServer } from './real-chrome.testkit.js';
 import { descendantsOf, listProcesses, processRunning } from './session-kill.js';
 
-// Opt-in: a real agent-browser (0.27.0) and Chrome against a local HTTP server.
+// Opt-in: a real agent-browser (0.45.1) and Chrome against a local HTTP server.
 //   HOIKE_AB_BIN=/path/to/agent-browser pnpm vitest run src/medium/browser/direct.integration.test.ts
 // What it proves: the direct way answers what the command line answers, to the letter; and when Chrome, or the daemon with it, is killed mid-session, the browser that
 // takes its place still has the init script (the request guard) on every page.
@@ -35,6 +35,9 @@ describe.skipIf(!BIN)('the direct way to agent-browser, in a real browser (opt-i
     priv.cleanup();
   }, 60_000);
 
+  /** An answer without what differs from call to call. */
+  const said = (text: string): unknown => JSON.parse(text, (k, v: unknown) => (k === 'lifecycle' || k === 'targetId' ? undefined : v));
+
   it('answers every read a step makes exactly as the command line does', async () => {
     const direct = directExec(defaultExec);
     const reads = [['get', 'title'], ['get', 'url'], ['get', 'text', '#h'], ['get', 'value', '#name'], ['get', 'attr', '#a', 'href'], ['is', 'visible', '#h'], ['get', 'count', 'main'], ['get', 'text', '#missing']];
@@ -42,13 +45,13 @@ describe.skipIf(!BIN)('the direct way to agent-browser, in a real browser (opt-i
       const args = ['--json', '--session', session, ...r];
       const viaCli = await defaultExec(BIN!, args, { timeoutMs: 20_000, env: { ...priv.env, HOIKE_AGENT_BROWSER_DIRECT: '0' } });
       const viaSocket = await direct(BIN!, args, { timeoutMs: 20_000, env: priv.env });
-      expect({ r, exit: viaSocket.exitCode, out: JSON.parse(viaSocket.stdout) as unknown }).toEqual({ r, exit: viaCli.exitCode, out: JSON.parse(viaCli.stdout) as unknown });
+      expect({ r, exit: viaSocket.exitCode, out: said(viaSocket.stdout) }).toEqual({ r, exit: viaCli.exitCode, out: said(viaCli.stdout) });
     }
     const batch = JSON.stringify([['get', 'title'], ['get', 'text', '#missing'], ['get', 'url']]);
     const args = ['--json', '--session', session, 'batch'];
     const viaCli = await defaultExec(BIN!, args, { timeoutMs: 20_000, env: priv.env, input: batch });
     const viaSocket = await direct(BIN!, args, { timeoutMs: 20_000, env: priv.env, input: batch });
-    expect(JSON.parse(viaSocket.stdout)).toEqual(JSON.parse(viaCli.stdout));
+    expect(said(viaSocket.stdout)).toEqual(said(viaCli.stdout));
     expect(viaSocket.exitCode).toBe(viaCli.exitCode);
   }, 120_000);
 

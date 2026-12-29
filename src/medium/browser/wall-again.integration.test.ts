@@ -8,7 +8,7 @@ import { createAgentBrowserDriver } from './agent-browser-driver.js';
 import { AB_BIN, closeBrowser, privateAgentBrowserEnv, sleep } from './real-chrome.testkit.js';
 
 // A journey's browser whose Chrome dies: agent-browser starts another by itself, and the first page of the app opens there behind the wall, or not at all.
-//   HOIKE_AB_BIN=<agent-browser 0.27.0> npx vitest run src/medium/browser/wall-again.integration.test.ts
+//   HOIKE_AB_BIN=<agent-browser 0.45.1> npx vitest run src/medium/browser/wall-again.integration.test.ts
 describe.skipIf(!AB_BIN)('a Chrome that died', () => {
   const hits: string[] = [];
   let priv: ReturnType<typeof privateAgentBrowserEnv>; let session = ''; let driver: ReturnType<typeof createAgentBrowserDriver>; let server: http.Server; let app = '';

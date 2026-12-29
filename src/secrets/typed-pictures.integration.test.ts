@@ -8,7 +8,7 @@ import { withNamedSecrets } from './named-secrets.js';
 import { storeFor } from './test-kit.js';
 
 // A journey step that types a secret into a plain field, in a real Chrome. Two values of one length must give the same picture, to the byte: then the picture says nothing of either.
-//   HOIKE_AB_BIN=<agent-browser 0.27.0> npx vitest run src/secrets/typed-pictures.integration.test.ts
+//   HOIKE_AB_BIN=<agent-browser 0.45.1> npx vitest run src/secrets/typed-pictures.integration.test.ts
 const ONE = `${'hunter'}2-iiii`;
 const TWO = `${'WWWWWW'}9-mmmm`;
 const PAGE = (extra: string): string => `<!doctype html><title>t</title><style>input,textarea{font-size:32px;width:600px;caret-color:transparent}</style>

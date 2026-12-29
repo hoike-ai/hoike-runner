@@ -68,7 +68,7 @@ function world(initial: Served[]) {
   const env: NodeJS.ProcessEnv = { PATH: '/bin', HOME: home, HOIKE_RUNNER_CONCURRENCY: '3' };
   const deps: StartDeps = {
     argv: [], env, version: '0.1.0', nodeVersion: '22.1.0', products: config, log: (l) => said.push(l), signal: abort.signal,
-    machine: { platform: 'darwin', env, home, isProgram: (p) => p.includes('Google Chrome'), versionOf: async () => 'agent-browser 0.27.0' },
+    machine: { platform: 'darwin', env, home, isProgram: (p) => p.includes('Google Chrome'), versionOf: async () => 'agent-browser 0.45.1' },
     check: async () => ({ ok: true }), sleep: tick, execute,
     reread: () => config,
     requests: { take: () => { const got = { ...asked }; asked.reload = false; asked.restart = false; return got; }, everyMs: 5 },

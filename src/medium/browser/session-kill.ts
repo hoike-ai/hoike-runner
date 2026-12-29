@@ -67,6 +67,8 @@ export interface CloseAndKillOptions {
   env: NodeJS.ProcessEnv;
   /** How long `close` may take before the daemon is killed. Default 5 s. */
   closeTimeoutMs?: number;
+  /** Kills the daemon and its Chrome without asking the daemon to close: a command that waits in it could start another Chrome first. */
+  atOnce?: boolean;
   // Seams for tests.
   exec?: ExecFn;
   listProcesses?: () => Promise<ProcessInfo[]>;
@@ -100,7 +102,7 @@ export interface CloseAndKillResult {
   detail?: string;
 }
 
-/** Where agent-browser 0.27.0 keeps a session's `.pid` and `.sock` files: AGENT_BROWSER_SOCKET_DIR, else `$XDG_RUNTIME_DIR/agent-browser`, else `~/.agent-browser`. */
+/** Where agent-browser keeps a session's `.pid` and `.sock` files: AGENT_BROWSER_SOCKET_DIR, else `$XDG_RUNTIME_DIR/agent-browser`, else `~/.agent-browser`. */
 export function socketDirOf(env: NodeJS.ProcessEnv): string {
   const explicit = env['AGENT_BROWSER_SOCKET_DIR'];
   if (explicit !== undefined && explicit !== '') return explicit;
@@ -109,8 +111,8 @@ export function socketDirOf(env: NodeJS.ProcessEnv): string {
   return join(env['HOME'] ?? homedir(), '.agent-browser');
 }
 
-/** The files a daemon keeps for one session. */
-const SIDECARS = ['pid', 'sock', 'engine', 'stream', 'version'] as const;
+/** The files a daemon keeps for one session. Its `.lock` stays: agent-browser says it must never be removed while anything may wait for it. */
+const SIDECARS = ['pid', 'sock', 'engine', 'stream', 'version', 'config', 'provider', 'extensions', 'exempt', 'target', 'attach', 'settings'] as const;
 
 /** Every process on the machine with its parent and command line. /proc on Linux (the pod image has no `ps`), `ps` elsewhere. */
 export async function listProcesses(): Promise<ProcessInfo[]> {
@@ -262,7 +264,7 @@ export async function closeAndKill(opts: CloseAndKillOptions): Promise<CloseAndK
 
   // The command that closes it, as a separate process. A daemon that is not stuck answers in well under a second.
   let answered = false;
-  try {
+  if (opts.atOnce !== true) try {
     const r = await exec(opts.binary, ['--json', '--session', opts.session, 'close'], { timeoutMs: closeMs, env });
     answered = r.exitCode === 0 && r.timedOut !== true && r.aborted !== true;
   } catch {
@@ -276,6 +278,7 @@ export async function closeAndKill(opts: CloseAndKillOptions): Promise<CloseAndK
     if (!(await alive(pid))) return { how: 'closed', killed: [] };
   }
 
+  signal(pid, 'SIGSTOP'); // before the look: what it would start after it is not in the list
   const tree = treeTopDown(pid, await list());
   const profiles = chromeProfilesOf(tree);
   const killed = new Set<number>();

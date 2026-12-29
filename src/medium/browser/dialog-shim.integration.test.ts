@@ -3,7 +3,7 @@ import { createAgentBrowserDriver } from './agent-browser-driver.js';
 import { AB_BIN, closeBrowser, privateAgentBrowserEnv, probeServer, type ProbeServer } from './real-chrome.testkit.js';
 import type { BrowserDriver } from '../../core/driver.js';
 
-// I16, opt-in: a real agent-browser (0.27.0) and Chrome against a local server. A page that calls `confirm()` never blocks the browser: the default answer
+// I16, opt-in: a real agent-browser (0.45.1) and Chrome against a local server. A page that calls `confirm()` never blocks the browser: the default answer
 // is dismiss, `dialog: "accept"` accepts, the shim reports what it answered, and a dialog raised before any page script, in an iframe, or from a
 // beforeunload handler never holds the page either.
 //   HOIKE_AB_BIN=/path/to/agent-browser pnpm vitest run src/medium/browser/dialog-shim.integration.test.ts

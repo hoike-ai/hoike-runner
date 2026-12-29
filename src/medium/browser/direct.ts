@@ -3,11 +3,12 @@ import net from 'node:net';
 import { arch, platform } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { AGENT_BROWSER_VERSION } from '../../start/command.js';
 import { AgentBrowserTimeoutError, defaultExec, type ExecFn, type ExecOptions, type ExecResult } from './cli.js';
 import { socketDirOf } from './session-kill.js';
 
 // The quick way to an agent-browser that is already running. Its command line starts a process for every command and that process waits about 150 ms before it says anything,
-// so a command costs 165 to 230 ms of which the browser's daemon uses about 2 (measured on 0.27.0). The command line only turns its arguments into one line of JSON for the
+// so a command costs 165 to 230 ms of which the browser's daemon uses about 2 (measured on 0.27.0; 20 to 30 ms on 0.45.1). The command line only turns its arguments into one line of JSON for the
 // daemon's socket, so for the commands a step is made of this does the same by itself.
 //
 // It is an `ExecFn`, below everything that decides what may run: the verb and flag rules, the watchdog, the forced close and the command log are the same either way. What it does
@@ -15,7 +16,7 @@ import { socketDirOf } from './session-kill.js';
 // another version, and everything on Windows. It never starts a daemon. HOIKE_AGENT_BROWSER_DIRECT=0 turns it off.
 
 /** The only version whose socket messages this was checked against (`direct.integration.test.ts` compares the two ways on the real one). */
-const VERSION = '0.27.0';
+const VERSION = AGENT_BROWSER_VERSION;
 
 /**
  * How long a page is left alone after something was done to it, and between two reads that are compared. The command line's own wait used to see to it, and the steps count on it: a
@@ -229,6 +230,15 @@ export function directExec(fallback: ExecFn = defaultExec): ExecFn {
   };
 }
 
+function isProgram(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * agent-browser's own program, for the commands that do start a process: the `agent-browser` an npm install puts on the PATH is a Node script that starts the real one, which costs
  * another 60 ms each time. Undefined when it isn't where that script would look: the script is then used as it is.
@@ -243,9 +253,11 @@ export function nativeAgentBrowser(env: NodeJS.ProcessEnv): string | undefined {
       if (basename(real) !== 'agent-browser.js') return undefined;
       // The script picks another program where the C library is musl (Alpine): it is left to it.
       if (platform() === 'linux' && ['/lib/ld-musl-x86_64.so.1', '/lib/ld-musl-aarch64.so.1'].some((f) => existsSync(f))) return undefined;
-      const native = join(dirname(real), `agent-browser-${platform()}-${arch()}`);
-      accessSync(native, constants.X_OK);
-      return statSync(native).isFile() ? native : undefined;
+      // An npm install leaves the program beside the script, or in a package of its own for this type of computer where npm ran no install script.
+      const name = `agent-browser-${platform()}-${arch()}`;
+      const own = join('@agent-browser', `cli-${platform()}-${arch()}${platform() === 'linux' ? '-gnu' : ''}`, 'bin', 'agent-browser');
+      const pkg = dirname(dirname(real));
+      return [join(dirname(real), name), join(pkg, '..', own), join(pkg, 'node_modules', own)].find(isProgram);
     } catch { /* not this folder, or not a program yet: the script makes it one */ }
   }
   return undefined;

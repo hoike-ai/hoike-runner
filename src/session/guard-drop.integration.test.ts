@@ -13,7 +13,7 @@ const sockets: WebSocket[] = [];
 const Real = globalThis.WebSocket;
 globalThis.WebSocket = class extends Real { constructor(u: string | URL, p?: string | string[]) { super(u, p); if (String(u).includes('/devtools/browser/')) sockets.push(this); } } as typeof WebSocket;
 
-//   HOIKE_AB_BIN=<agent-browser 0.27.0> npx vitest run src/session/guard-drop.integration.test.ts
+//   HOIKE_AB_BIN=<agent-browser 0.45.1> npx vitest run src/session/guard-drop.integration.test.ts
 describe.skipIf(!AB_BIN)('guard connection and bodies', () => {
   const priv = privateAgentBrowserEnv();
   const made: Array<{ session: string; driver: ReturnType<typeof createAgentBrowserDriver> }> = [];

@@ -5,7 +5,7 @@ import type { StepObservation } from '../replay/scrub.js';
 import { ELLIPSIS, scrubUrl } from '../replay/scrub.js';
 import type { ReplayRequest } from '../replay/types.js';
 import { mayBeKnownRead } from '../medium/browser/known-reads.js';
-import { READ_ONLY } from '../medium/browser/request-guard.js';
+import { READ_ONLY, SOCKET } from '../medium/browser/request-guard.js';
 import { pathOfUrl, plain } from './util.js';
 
 // Detecting and judging the writes a step made. Hoʻike sees no request or response bodies, so
@@ -37,6 +37,8 @@ export interface ClassifiedWrites {
   writes: ClassifiedRequest[];
   /** Why each not-allowed write was refused, in the same order as the `not-allowed` entries of `writes`. */
   whyNot: string[];
+  /** The paths of the live connections (WebSocket) the browser did not open, because it is read-only. Each is said as a warning: opening one changes nothing by itself. */
+  sockets?: string[];
 }
 
 /**
@@ -78,8 +80,10 @@ export function classifyWrites(observation: StepObservation | undefined, mode: W
   }
   // What the in-page guard refused never reached the network, so the HAR does not list it: the driver reports it. It is a write the
   // step TRIED to make, judged like any other (a scoped one outside the allowlist is not-allowed), and marked blocked: it was never sent.
+  const sockets = new Set<string>();
   for (const b of observation.blockedWrites ?? []) {
     const path = scrubUrl(b.path);
+    if (b.method === SOCKET) { sockets.add(path); continue; }
     const operation = trpcOperation(path);
     let klass: ClassifiedRequest['class'] = 'unscoped';
     if (mode === 'scoped') {
@@ -88,7 +92,7 @@ export function classifyWrites(observation: StepObservation | undefined, mode: W
     }
     writes.push({ method: b.method.toUpperCase(), path, class: klass, ...(operation !== undefined ? { operation } : {}), blocked: true, why: b.why, ...(b.reason === 'denied' ? { denied: true as const } : {}), ...(b.onOpen === true ? { onOpen: true as const } : {}) });
   }
-  return { writes, whyNot };
+  return { writes, whyNot, ...(sockets.size > 0 ? { sockets: [...sockets] } : {}) };
 }
 
 /**
@@ -141,6 +145,13 @@ function readCallHint(writes: ClassifiedRequest[]): string {
   const calls = [...new Set(writes.filter((x) => x.method === 'POST' && x.blocked === true && x.why === READ_ONLY).flatMap((x) => asSetting(x) ?? []))].slice(0, 5);
   if (calls.length === 0) return '';
   return `. If ${calls.length === 1 ? 'it only reads' : 'they only read'}, an Admin adds ${calls.map((c) => `\`${c}\``).join(' and ')} in Settings › Runs and test data › Calls that only read (on Hoʻike’s runner, verify the domain too)`;
+}
+
+/** What a step says of a live connection the browser did not open, or undefined. The list a person keeps has no line for a socket, so a line with its path stands for it. */
+export function socketWarning(paths: readonly string[] | undefined): string | undefined {
+  if (paths === undefined || paths.length === 0) return undefined;
+  const lines = paths.slice(0, 5).flatMap((path) => asSetting({ method: 'POST', path, class: 'unscoped' }) ?? []);
+  return plain(`the page asked for ${paths.length === 1 ? 'a live connection (WebSocket)' : 'live connections (WebSocket)'} to ${paths.slice(0, 5).join(', ')}, and a read-only browser opens none${lines.length > 0 ? `. If the page needs ${paths.length === 1 ? 'it and it only reads' : 'them and they only read'}, an Admin adds ${lines.map((l) => `\`${l}\``).join(' and ')} in Settings › Runs and test data › Calls that only read` : ''}`, 400);
 }
 
 /** A page may create something by being opened, so what it sent by itself is refused too. Where the page is fine without it, the step can say so. */

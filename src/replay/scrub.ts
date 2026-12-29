@@ -495,4 +495,6 @@ export interface StepObservation {
    * The step executor acts on it and removes it; it is never stored.
    */
   networkUnavailable?: true;
+  /** What a read-only browser could not keep from happening, in plain words. The step executor fails the step for it and removes it; it is never stored. */
+  guardGaps?: string[];
 }

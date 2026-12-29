@@ -8,8 +8,8 @@ import type { DeviceName } from './devices.js';
 /** A named device from the verified allowlist (src/control/devices.ts), or a custom viewport. */
 /**
  * Any agent-browser device name (src/control/devices.ts lists the verified ones as suggestions), or an
- * explicit viewport. `scale` defaults to 1. `mobile`, `touch` and `userAgent` are best effort: agent-browser 0.27.0 sets
- * `mobile` and `userAgent` only through a named device, and touch not at all, so the driver reports the rest in `DeviceViewport.notes`.
+ * explicit viewport. `scale` defaults to 1. `mobile`, `touch` and `userAgent` are best effort: agent-browser sets
+ * them only through a named device (0.45.1), which is that phone's size in Chrome, with touch, so the driver reports the rest in `DeviceViewport.notes`.
  */
 export type DeviceSpec = DeviceName | (string & {}) | CustomDevice;
 

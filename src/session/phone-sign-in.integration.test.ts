@@ -76,7 +76,7 @@ describe.skipIf(!AB_BIN)('signing in on a phone, in a real browser', () => {
   }, 60_000);
 
   it('a button that something covers is said to be', async () => {
-    await expect(signIn('iPhone 15', 0, undefined, '&covered')).rejects.toThrow(/click on "Continue" changed nothing on the page \(iPhone 15 size in Chrome\): something on the page covers it/);
+    await expect(signIn('iPhone 15', 0, undefined, '&covered')).rejects.toThrow(/at step 3 of 3 \(Click "Continue"\).*something on the page covers the element/);
   }, 60_000);
 
   it('a session saved on Desktop signs a phone in, and the phone stays a phone', async () => {

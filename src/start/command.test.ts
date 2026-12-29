@@ -25,7 +25,7 @@ describe('the copied command block', () => {
   it('installs from the public repository with agent-browser pinned, and starts', () => {
     expect(paste(runnerStartCommand(input))).toEqual({
       key: KEY,
-      args: ['-y', '-p', 'agent-browser@0.27.0', '-p', RUNNER_PACKAGE, 'hoike-runner', 'start', '--hoike', 'https://hoike.example.com', '--app', 'http://localhost:3000'],
+      args: ['-y', '-p', 'agent-browser@0.45.1', '-p', RUNNER_PACKAGE, 'hoike-runner', 'start', '--hoike', 'https://hoike.example.com', '--app', 'http://localhost:3000'],
     });
   });
 
@@ -78,7 +78,7 @@ describe('the setup command block (Welcome)', () => {
     const block = runnerSetupCommand({ hoikeUrl: 'https://hoike.example.com/', product: 'shop' });
     expect(block).not.toContain('hoike_rnk_');
     for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh'].filter((s) => existsSync(s))) {
-      expect(paste(block, shell)).toEqual(['-y', '-p', 'agent-browser@0.27.0', '-p', RUNNER_PACKAGE, 'hoike-runner', 'setup', '--hoike', 'https://hoike.example.com', '--product', 'shop']);
+      expect(paste(block, shell)).toEqual(['-y', '-p', 'agent-browser@0.45.1', '-p', RUNNER_PACKAGE, 'hoike-runner', 'setup', '--hoike', 'https://hoike.example.com', '--product', 'shop']);
       rmSync(dir!, { recursive: true, force: true });
     }
   });

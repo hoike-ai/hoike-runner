@@ -34,6 +34,14 @@ export const ranOutOfTime = (err: unknown): boolean =>
 
 /** agent-browser's answer when a target matches nothing. Only at the start of what it said: further on, the words can be the page's. */
 const NOT_FOUND = /^(?:Element not found|Unknown ref|no element)\b/i;
+/** What agent-browser (0.45.1) says of an element it found and could not use, each from the start of its words: the rest can quote the page. */
+const UNUSABLE: ReadonlyArray<[RegExp, string]> = [
+  [/^Element '[^']{0,200}' is covered by </, 'something on the page covers the element, so a click would land on that instead'],
+  [/^Element (?:'[^']{0,200}'|\S{1,200}|<select>) is disabled\b/, 'the element is disabled'],
+  [/^Element '[^']{0,200}' is [^:]{1,60}, so the click would not reach it/, 'the element is not where a click can reach it'],
+  [/^(?:Ref \S{1,40} is from a document that is no longer loaded|(?:CDP error \([\w.]{1,60}\): )?Target closed\b)/, 'the page or tab it was on is gone'],
+  [/^option_not_found\b/, 'the list has no such option'],
+];
 /** The type of the error a page script stopped with. */
 const SCRIPT = /^Evaluation error: (?:Uncaught )?((?:Eval|Range|Reference|Syntax|Type|URI)Error)\b/;
 
@@ -48,6 +56,8 @@ export function plainError(err: unknown): string {
   if (err instanceof PageUnsettledError) return 'the page kept changing';
   const words = err instanceof Error ? browserWords(err.message) : '';
   if (NOT_FOUND.test(words)) return 'the browser did not find the element on the page';
+  const unusable = UNUSABLE.find(([re]) => re.test(words))?.[1];
+  if (unusable !== undefined) return unusable;
   const script = SCRIPT.exec(words)?.[1];
   if (script !== undefined) return `the script stopped with a ${script}`;
   return netWords(err) ?? unexpected(err);

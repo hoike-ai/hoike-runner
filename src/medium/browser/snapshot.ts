@@ -51,7 +51,11 @@ interface TreeNode {
 // `- link "For members" [ref=e6]`, `- banner`, `- Iframe [ref=e1]`, `- heading "Pricing" [level=1, ref=e2]`,
 // `- combobox "Cadence" [expanded=false, ref=e9]: Weekly`, `- Date "Date": 2026-12-01`
 const LINE = /^( *)- ([^\s"[]+)(?: "((?:[^"\\]|\\.)*)")?(.*)$/;
-const REST = /^\s*(?:\[([^\]]*)\])?\s*(?::\s?(.*))?$/;
+// Between the brackets and the value 0.45.1 may put a hint, for a control that shares its name or has none (`button "Edit" [ref=e5] hint="in:Apple"`), and how an element that is no
+// control takes a click (`generic [ref=e7] clickable [cursor:pointer, onclick]`). Neither is used.
+const REST = /^\s*(?:\[([^\]]*)\])?(?:\s+hint="(?:[^"\\]|\\.)*")?(?:\s+[\w-]+ \[[^\]]*\])*\s*(?::\s?(.*))?$/;
+/** Whatever else a later version puts on a line, the brackets still say which element it is and its states. */
+const BRACKETS = /^\s*\[([^\]]*)\]/;
 
 function unquote(raw: string): string {
   try {
@@ -75,7 +79,7 @@ function parseTree(text: string): TreeNode[] {
     }
     const [, indent, role, quoted, rest] = m;
     const depth = (indent ?? '').length / 2;
-    const r = REST.exec(rest ?? '');
+    const r = REST.exec(rest ?? '') ?? BRACKETS.exec(rest ?? '');
     const attrs: Record<string, string | true> = {};
     for (const part of (r?.[1] ?? '').split(',')) {
       const t = part.trim();
@@ -106,6 +110,47 @@ function parseTree(text: string): TreeNode[] {
     });
   }
   return nodes;
+}
+
+/**
+ * How many documents of a tree, the page and the frames in it, hold one dialog and nothing beside it. 0.45.1 shows only the top box of a page that has an `aria-modal` one, so there may be more behind it.
+ */
+export function lonelyDialogs(tree: string): number {
+  const nodes = parseTree(tree);
+  const lone = (parent: number): boolean => {
+    const own = nodes.filter((n) => n.parent === parent);
+    return own.length === 1 && /^(?:alert)?dialog$/i.test(own[0]!.role);
+  };
+  return (lone(-1) ? 1 : 0) + nodes.filter((n) => n.role.toLowerCase() === 'iframe' && lone(n.index)).length;
+}
+
+/**
+ * Which modal box is open on the page or in a frame of it that can be asked: `native` (a `<dialog>` opened with `showModal`), `aria` (`aria-modal`) or `none`. A frame of another site can't be asked.
+ */
+export const MODAL_BOX_SCRIPT = `(function () {
+  var found = 'none';
+  (function look(root) {
+    var all = root.querySelectorAll('*');
+    for (var i = 0; i < all.length && found !== 'native'; i++) {
+      var el = all[i];
+      if (el.localName === 'dialog' && el.matches(':modal')) found = 'native';
+      else if (el.getAttribute('aria-modal') === 'true' && el.checkVisibility({ visibilityProperty: true })) found = 'aria';
+      if (el.shadowRoot) look(el.shadowRoot);
+      if (el.localName === 'iframe' || el.localName === 'frame') { var inner = null; try { inner = el.contentDocument; } catch (e) {} if (inner) look(inner); }
+    }
+  })(document);
+  return found;
+})()`;
+
+/**
+ * What a read says of a modal box over the page. `before` and `after`: the documents that showed a dialog alone, in the plain read and in the one that asked for the whole page. `modal`: what
+ * `MODAL_BOX_SCRIPT` answered, needed only where some are left. A page that is a dialog and no more, not modal, has nothing behind it.
+ */
+export function coveredBy(before: number, after: number, modal: unknown): 'read' | 'unread' | undefined {
+  if (before === 0) return undefined;
+  if (after > 0 && modal === 'native') return 'unread';
+  if (after < before) return 'read';
+  return modal === 'aria' ? 'unread' : undefined;
 }
 
 /** The last index (exclusive) of the subtree rooted at `i`. */
@@ -252,9 +297,8 @@ function textLinesOf(nodes: TreeNode[]): TextLine[] {
  * options, states, page text lines, open dialogs and date fields. A ref the tree does not mention gets no region
  * and goes last; text that cannot be parsed leaves every region and every extended field undefined.
  *
- * The tree must be a plain `snapshot`, not `snapshot -c`: in 0.27.0 the compact form keeps only lines that carry a
- * ref or a ": " (and their ancestors), so most page text, such as the "Oops! That date/time overlaps…" warning, is
- * dropped. The refs map is identical in both forms (checked on four pages), so the signature does not move.
+ * The tree must be a plain `snapshot`, not `snapshot -c`: on 0.27.0 the compact form dropped most page text,
+ * such as the "Oops! That date/time overlaps…" warning; 0.45.1 keeps it, and the plain form is still the one with everything. The refs map is identical in both forms (checked on four pages), so the signature does not move.
  */
 export function parseSnapshot(raw: AgentSnapshotData, url: string): A11ySnapshot {
   let nodes: TreeNode[] = [];

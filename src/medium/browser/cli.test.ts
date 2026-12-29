@@ -116,7 +116,7 @@ describe('AgentBrowserCli allowlist', () => {
       AI_GATEWAY_API_KEY: 'k', AI_GATEWAY_MODEL: 'm',
     };
     await new AgentBrowserCli({ session: 's', exec, env: base }).run(['get', 'url']);
-    expect(seen).toEqual({ PATH: '/bin', CHROME_PATH: '/chrome', AGENT_BROWSER_EXECUTABLE_PATH: '/chrome' });
+    expect(seen).toEqual({ PATH: '/bin', CHROME_PATH: '/chrome', AGENT_BROWSER_ARGS: '--disable-features=Translate,IsolateSandboxedIframes', AGENT_BROWSER_EXECUTABLE_PATH: '/chrome', AGENT_BROWSER_NO_VERSION_CHECK: '1', AGENT_BROWSER_NO_WEBMCP: '1' });
     expect(base.AGENT_BROWSER_SESSION_NAME).toBe('x'); // the caller's env is not mutated
     expect(Object.keys(scrubbedEnv(base))).not.toContain('AI_GATEWAY_API_KEY');
   });
@@ -126,8 +126,13 @@ describe('AgentBrowserCli allowlist', () => {
       PATH: '/bin', AGENT_BROWSER_EXECUTABLE_PATH: '/chrome', AGENT_BROWSER_ALLOWED_DOMAINS: 'staging.example.test',
       AGENT_BROWSER_CONFIG: '/c.json', AGENT_BROWSER_ARGS: '--no-sandbox', AGENT_BROWSER_INIT_SCRIPTS: '/i.js', AGENT_BROWSER_EXTENSIONS: '/e', AGENT_BROWSER_PROXY: 'http://p', AGENT_BROWSER_PROXY_BYPASS: 'x',
       AGENT_BROWSER_ACTION_POLICY: '/a.json', AGENT_BROWSER_ALLOW_FILE_ACCESS: '1', AGENT_BROWSER_DOWNLOAD_PATH: '/d', AGENT_BROWSER_SCREENSHOT_DIR: '/s', AGENT_BROWSER_ENGINE: 'x', AGENT_BROWSER_CDP: '9222',
+      AGENT_BROWSER_RESTORE: 'me', AGENT_BROWSER_NAMESPACE: 'n', AGENT_BROWSER_PLUGINS: 'p', AGENT_BROWSER_A_LATER_ONE: '1',
     };
     expect(scrubbedEnv(base)).toEqual({ PATH: '/bin', AGENT_BROWSER_EXECUTABLE_PATH: '/chrome', AGENT_BROWSER_ALLOWED_DOMAINS: 'staging.example.test' });
+  });
+
+  it('keeps where the daemon has its files and when it ends, and drops an empty allowed-domains list, which is an error since 0.44.0', () => {
+    expect(scrubbedEnv({ AGENT_BROWSER_SOCKET_DIR: '/s', AGENT_BROWSER_IDLE_TIMEOUT_MS: '900000', AGENT_BROWSER_ALLOWED_DOMAINS: '' })).toEqual({ AGENT_BROWSER_SOCKET_DIR: '/s', AGENT_BROWSER_IDLE_TIMEOUT_MS: '900000' });
   });
 
   it('passes the per-command timeout (30 s by default) to the exec', async () => {
@@ -176,6 +181,8 @@ describe('raw policy', () => {
       ['chat', 'hi'], ['connect', '9222'], ['close'], ['close', '--all'], ['dashboard', 'start'], ['stream', 'enable'], ['auth', 'list'], ['install'], ['upgrade'], ['batch', 'open x'],
       ['upload', '#f', '/etc/passwd'], ['download', '#a', '/tmp/x'], ['pdf', '/tmp/x.pdf'], ['record', 'start', '/tmp/x'], ['trace', 'start'], ['session', 'list'],
       ['screenshot', '/tmp/x.png'], ['cookies', 'set', '--curl', '/tmp/c'], ['open', 'https://x.test', '--profile', '/p'], ['get', 'url', '--model', 'm'], ['open', 'x', '--cdp', '9222'],
+      ['read', 'https://x.test'], ['flow', 'list'], ['poppy', 'join'], ['plugin', 'add', 'x'], ['mcp'], ['webmcp', 'invoke', 'x', '@/etc/passwd'],
+      ['open', 'x', '--restore', 'me'], ['open', 'x', '--namespace=n'], ['open', 'x', '--ca-cert', '/c'], ['open', 'x', '--cdp-headers', '{}'], ['get', 'url', '--idle-timeout', '1h'],
       ['open', 'x', '--state=/tmp/s.json'], ['open', 'x', '--session-name', 'n'], ['--cdp', '9222'], [],
     ]) expect(() => assertRawAllowed(args), args.join(' ')).toThrow(AgentBrowserRefusedError);
   });
@@ -224,5 +231,25 @@ describe('saved sessions (PW1)', () => {
       expect(() => assertAllowedArgs(args, { allowEval: false }), args.join(' ')).toThrow(AgentBrowserRefusedError);
     }
     expect(() => assertRawAllowed(['state', 'save', '/tmp/x.json'])).toThrow(AgentBrowserRefusedError);
+  });
+});
+
+describe('flags are a known list', () => {
+  const said = (...a: string[]): string => { try { assertRawAllowed(a); return 'ok'; } catch (e) { return (e as Error).message; } };
+  it('a raw command keeps its own flags, and any other is refused by name', () => {
+    for (const a of [['click', '@e1', '--new-tab'], ['snapshot', '-i', '-s', 'main'], ['mouse', 'move', '-5', '-.5'], ['open', '/x', '--headers', '{}'], ['fill', '@e1', '- item'], ['fill', '@e1', '--', '--cdp'], ['get', 'text', '@e1', '--json'],
+      ['screenshot', '--if-changed', '--threshold', '0.1'], ['select', '@e1', 'A', '--by', 'label'], ['select', '@e1', 'A', '--by=label'], ['wait', '#x', '--state', 'hidden'], ['keyboard', 'type', '--', '--cdp'], ['keyboard', 'inserttext', '--', '-x']]) expect(said(...a), a.join(' ')).toBe('ok');
+    for (const [flag, ...a] of [['--smooth-scrolling', 'open', '/x', '--smooth-scrolling'], ['--made-up', 'open', '/x', '--made-up=1'], ['--headed', 'get', 'url', '--headed'], ['-o', 'diff', 'screenshot', '-o', 'x'], ['-b', 'diff', 'snapshot', '-b', '/etc/passwd'],
+      ['--download', 'wait', '--download', '/x'], ['--', 'wait', '--', '--download', '/x'], ['--', 'screenshot', '--', '--x.png'], ['--stdin', 'eval', '--stdin'], ['--debug', 'fill', '@e1', '--debug'], ['--', 'fill', '--', '@e1', 'x'], ['--curl', 'cookies', 'set', '--curl', 'f'],
+      ['--state', 'open', '/x', '--state', 'hidden'], ['--state', 'wait', '#x', '--state=/a.json'], ['--by', 'fill', '@e1', '--by=label'], ['--threshold', 'screenshot', '--threshold=1'], ['--cdp', 'keyboard', 'type', '--cdp'], ['--', 'keyboard', '--', 'type', 'x']]) expect(said(...a), a.join(' ')).toContain(`the '${flag!}' flag is not available through raw`);
+    expect(said('fill', '@e1', '--debug')).toContain('put -- before the text');
+    expect(said('wait', '#x', '--state', '/a.json')).toContain('visible, hidden, attached, detached');
+    expect(said('wait', '#x', '--state', 'hidden', '--state')).toContain('visible, hidden, attached, detached');
+    for (const a of [['/a.png'], ['--threshold', '0.1', '/a.png'], ['/a.png', '--threshold', '0.1']]) expect(said('screenshot', ...a), a.join(' ')).toContain('cannot write to a path');
+  });
+  it('Hoʻike’s own commands take no flag they do not know either, and a cookie’s value is no flag', () => {
+    const strict = (...a: string[]) => () => assertAllowedArgs(a, { allowEval: false });
+    for (const a of [['fill', '@e1', '--smooth-scrolling'], ['press', '--headed'], ['open', '--debug']]) expect(strict(...a), a.join(' ')).toThrow(/flag is not allowed/);
+    for (const a of [['fill', '@e1', '--', '--smooth-scrolling'], ['cookies', 'set', 'a', '-Ab_c', '--httpOnly', '--sameSite', 'Lax'], ['network', 'requests', '--clear'], ['snapshot', '-s', 'html']]) expect(strict(...a), a.join(' ')).not.toThrow();
   });
 });

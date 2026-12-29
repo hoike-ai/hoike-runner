@@ -41,6 +41,9 @@ describe('raw command addresses', () => {
     expect(rawAddressPositions(['diff', 'snapshot', '--selector', '#main'])).toEqual([]);
     expect(rawAddressPositions(['vitals', 'example.test', '--json'])).toEqual([1]);
     expect(rawAddressPositions(['vitals'])).toEqual([]);
+    expect(rawAddressPositions(['web-vitals', 'example.test'])).toEqual([1]);
+    expect(rawAddressPositions(['a11y', '--tags', 'wcag2a', '-s', 'main', 'example.test'])).toEqual([5]);
+    expect(rawAddressPositions(['a11y'])).toEqual([]);
     expect(rawAddressPositions(['pushstate', '/next'])).toEqual([1]);
     expect(rawAddressPositions(['click', '@e1'])).toEqual([]);
     expect(rawAddressPositions(['fill', '@e1', 'example.test'])).toEqual([]); // typed text is not an address

@@ -16,6 +16,9 @@ function requireRef(event: EngineEvent): string {
 /** Actions agent-browser's `find <locator> <value> <action>` can perform. */
 const FIND_ACTIONS: Readonly<Record<string, string>> = { click: 'click', hover: 'hover', focus: 'focus', fill: 'fill', type: 'type', check: 'check', uncheck: 'uncheck' };
 
+/** Text that starts with a dash goes after `--`, or agent-browser would take `--smooth-scrolling` for a flag of its own, and start another browser with it. */
+const literal = (text: string[]): string[] => (text.some((t) => t.startsWith('-')) ? ['--', ...text] : text);
+
 /**
  * `verb target ...rest` for a ref or CSS selector, or `find <locator> <value> <action> [text]` for a semantic locator
  * (see target-ref.ts for how a target is written).
@@ -23,7 +26,7 @@ const FIND_ACTIONS: Readonly<Record<string, string>> = { click: 'click', hover: 
 function targeted(event: EngineEvent, verb: string, text?: string): string[] {
   const raw = requireRef(event);
   const target = parseTarget(raw);
-  if (!isFindTarget(target)) return [verb, target.value, ...(text !== undefined ? [text] : [])];
+  if (!isFindTarget(target)) return [verb, target.value, ...(text !== undefined ? literal([text]) : [])];
   const action = FIND_ACTIONS[verb];
   if (action === undefined) throw new UnsupportedEventError(event.kind, `cannot be aimed by ${target.kind}; use a ref or a CSS selector`);
   return findArgs(target, action, text);
@@ -52,7 +55,7 @@ export function eventToArgv(event: EngineEvent): string[] {
     case 'press':
       return ['press', String(event.payload ?? '')];
     case 'select':
-      return ['select', selectTarget(event), ...(Array.isArray(event.payload) ? event.payload.map(String) : [String(event.payload ?? '')])];
+      return ['select', selectTarget(event), ...literal(Array.isArray(event.payload) ? event.payload.map(String) : [String(event.payload ?? '')])];
     case 'check':
       return targeted(event, 'check');
     case 'uncheck':

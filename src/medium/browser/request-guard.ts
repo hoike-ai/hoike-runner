@@ -6,7 +6,7 @@ import { knownReadSource } from './known-reads.js';
 
 // The in-page request guard: a read-only browser blocks changes sent by unsafe methods, and is not only checked after each step.
 //
-// agent-browser 0.27.0 can abort a request by its URL (`network route`), but it cannot tell a POST from a GET, and a tRPC query and a mutation
+// agent-browser can abort a request by its URL (`network route`), but it cannot tell a POST from a GET, and a tRPC query and a mutation
 // share one URL. So the guard is a small script that runs before any page script in every document (`addinitscript`) and in the current one
 // (`eval`). It replaces the page's `fetch`, `XMLHttpRequest.send`, `navigator.sendBeacon` and form submit, and judges each call to the app's own
 // origin BEFORE it leaves the browser:
@@ -14,6 +14,8 @@ import { knownReadSource } from './known-reads.js';
 //     With `letReads`, a GraphQL call with queries only still goes (`known-reads.ts`), and is reported, so the network record's write guard knows it too. So does a call that a person
 //     said only reads (`readCalls`), which the write guard knows from the same rules;
 //     A link's `ping`, which leaves by no call of a script, is taken off the link as it is followed;
+//     No WebSocket to the app opens (nor a WebSocketStream or a WebTransport), unless its path is on that same list: what is sent through one can write, and nobody outside the page can stop
+//     it or read it in time. The step says so as a warning, and goes on;
 //     No worker of any type starts either: its calls leave from outside the page, where this script can't judge them;
 //   - a denied tRPC procedure (any procedure of a batch counts) or a denied path is refused, unless a step allows it (`allow(true)`).
 // A refused call fails inside the page as a network error, never reaches the app, and is reported through the console as one `[hoike-blocked]`
@@ -32,7 +34,7 @@ import { knownReadSource } from './known-reads.js';
 // writes it made (`sent()`), which the driver reads tab by tab (`readNetwork({ everyTab: true })`).
 //
 // What it is: prevention for the app's own UI, with the page left as it was. What it is not: a wall. That is `network-guard.ts`, which judges the same calls again as they leave the browser, whatever sent
-// them, and puts this script in every new tab. A GET may still write and a WebSocket is not judged by either, and the HAR-based write guards stay as the backstop.
+// them, and puts this script in every new tab. A GET may still write, a WebSocket is judged by this script alone (Chrome holds none back for a second connection), and the HAR-based write guards stay as the backstop.
 
 /** U+2028 and U+2029 end a line in script source, so they are written out in the settings. */
 const LS = new RegExp(String.fromCharCode(0x2028), 'g');
@@ -40,7 +42,7 @@ const PS = new RegExp(String.fromCharCode(0x2029), 'g');
 
 /**
  * What the runner's own connection puts in every document it met before its first line ran (`network-guard.ts`): the guard takes it out of the page's reach and tells the runner
- * through it what the console can't: a refusal in a tab that closes at once, and that a page wants to close its tab.
+ * through it what the console can't: a refusal in a tab that closes at once.
  */
 export const TELL = '__hoikeTell';
 
@@ -67,10 +69,11 @@ export const signInMarker = (key: string): string => createHash('sha256').update
 export const signInCallsMarker = (key: string): string => signInMarker(`calls ${key}`);
 /** Why a read-only browser stops a write on the app. A step names such a call for a person to say that it only reads (`readCalls`), and a sign-in for one to say that it is part of signing in (`signInCalls`). */
 export const READ_ONLY = 'this browser is read-only';
+/** Why no WebSocket to the app opens in a read-only browser, and what stands where a call's method would. */
+export const NO_SOCKET = 'a read-only browser opens no live connection';
+export const SOCKET = 'WEBSOCKET';
 /** What `signIn` and `where` answer on a page of the recipe's sign-in site. */
 export const PROVIDER = 'provider';
-/** A page's own close that the runner does not answer goes ahead after this. */
-const CLOSE_MS = 5_000;
 /** A write nobody lets go is refused after this. */
 const HOLD_MS = 25_000;
 
@@ -305,6 +308,59 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
   }
   noWorker('Worker');
   noWorker('SharedWorker');
+  // A WebSocket: the page's own origins, the paths that are never the app's data and the calls that only read are the ones of every other call. A list has no method for a socket, so its path is enough.
+  function socketRefused(url) {
+    var u = cfg.blockUnsafe ? parse(url) : null;
+    if (!u || !/^(wss?|https?):$/.test(u.protocol)) return false;
+    if (strictHere()) return true;
+    if (cfg.origins.indexOf(u.origin.replace(/^ws/, 'http')) < 0) return false;
+    var path = u.pathname;
+    if (!cfg.blockEveryPath && path !== '/api' && path.indexOf('/api/') !== 0) return false;
+    function on(re) { return re.test(path); }
+    if (rx(cfg.allowUnsafePaths).some(on)) return false;
+    return !(cfg.readCalls || []).some(function (c) { return rx([c.path]).some(on); });
+  }
+  // A development server's own socket, which only says that its code has changed. It is refused as every other, but the page is left waiting and nothing is said: told that it failed, the page of a
+  // development server loads itself again and again to get it back.
+  function developmentSocket(url, protocols) {
+    return /\\/_next\\/(webpack-)?hmr$/.test(parse(url).pathname) || [].concat(protocols || []).some(function (p) { return p === 'vite-hmr' || p === 'vite-ping'; });
+  }
+  function refusedSocket(proto, url, quiet) {
+    var t = new EventTarget();
+    Object.setPrototypeOf(t, proto);
+    var ready = 0;
+    function end() {
+      if (ready === 3) return;
+      ready = 3;
+      [new Event('error'), new CloseEvent('close', { code: 1006, wasClean: false })].forEach(function (e) {
+        var h = t['on' + e.type];
+        if (typeof h === 'function') h.call(t, e);
+        t.dispatchEvent(e);
+      });
+    }
+    var own = { url: parse(url).href, protocol: '', extensions: '', bufferedAmount: 0, binaryType: 'blob', onopen: null, onmessage: null, onerror: null, onclose: null,
+      send: function () { if (ready === 0) throw new DOMException("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError'); },
+      close: function () { setTimeout(end, 0); } };
+    Object.keys(own).forEach(function (k) { Object.defineProperty(t, k, { value: own[k], writable: true, configurable: true, enumerable: true }); });
+    Object.defineProperty(t, 'readyState', { get: function () { return ready; }, configurable: true, enumerable: true });
+    if (!quiet) setTimeout(end, 0);
+    return t;
+  }
+  ['WebSocket', 'WebSocketStream', 'WebTransport'].forEach(function (name) {
+    var Real = w[name];
+    if (!cfg.blockUnsafe || typeof Real !== 'function') return;
+    w[name] = new Proxy(Real, { construct: function (target, args, made) {
+      // Written out once: an object could name one address here and another to the browser.
+      if (args.length > 0) args = [String(args[0])].concat([].slice.call(args, 1));
+      if (args.length === 0 || !socketRefused(args[0])) return Reflect.construct(target, args, made);
+      var quiet = name === 'WebSocket' && developmentSocket(args[0], args[1]);
+      if (!quiet) report(${JSON.stringify(SOCKET)}, args[0], { reason: 'read-only', why: ${JSON.stringify(NO_SOCKET)} });
+      if (name !== 'WebSocket') throw new DOMException('Hoike blocked this connection: ' + ${JSON.stringify(NO_SOCKET)}, 'NotAllowedError');
+      return refusedSocket(made.prototype, args[0], quiet);
+    } });
+    // The page's own way back to the browser's constructor.
+    try { Object.defineProperty(Real.prototype, 'constructor', { value: w[name], writable: true, configurable: true, enumerable: false }); } catch (e) { /* it stays the wrapper's own */ }
+  });
   // It sends when the page is left, after the step that asked for it: a write is refused, and said, when it is asked for.
   if (cfg.blockUnsafe && typeof w.fetchLater === 'function') {
     var realLater = w.fetchLater;
@@ -357,21 +413,6 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
     var ET = w.EventTarget && w.EventTarget.prototype;
     if (ET && ET.dispatchEvent) { var realDispatch = ET.dispatchEvent; ET.dispatchEvent = function (ev) { if (ev && ev.type === 'click' && this && this.nodeType === 1) dropAround(this); return realDispatch.apply(this, arguments); }; }
     if (EP.attachShadow) { var realShadow = EP.attachShadow; EP.attachShadow = function () { var r = realShadow.apply(this, arguments); if (r.mode === 'closed') watchLinks(r); return r; }; }
-  }
-  // A tab that closes itself while agent-browser (0.27.0) runs a command on it leaves that command without an answer, and every later one waiting behind it. So the page's own close
-  // waits until the runner says that nothing runs (closeNow), or a few seconds. What the page sent on its way out has been judged by then.
-  // Chrome is asked once for each page: it refuses to close a tab that no script opened, and a page that asks again and again would keep every command waiting.
-  var realClose = w.close;
-  var closing = false;
-  var askedToClose = false;
-  function closeNow() { if (closing) { closing = false; realClose.call(w); } }
-  if (tellRunner && w.top === w && typeof realClose === 'function') {
-    w.close = function close() {
-      if (askedToClose) return;
-      askedToClose = closing = true;
-      tellRunner('{"close":1}');
-      setTimeout(closeNow, ${String(CLOSE_MS)});
-    };
   }
   // A form's action and method are read from the prototype's own getters: a control NAMED action or method (<input name="action">) shadows f.action and f.method, and the
   // form would then post to a path the guard never judged. Where there is no getter (a test's fake form) the property is read as it is.
@@ -451,7 +492,7 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
     while (went < n && waiting.length > 0) { went++; waiting.shift().go(); }
     return went;
   }
-  Object.defineProperty(w, '__hoikeGuard', { value: Object.freeze({ cfg: cfg, allow: function (on) { state.allowed = !!on; return state.allowed; }, signIn: signIn, release: release, where: function () { return provider() ? ${JSON.stringify(PROVIDER)} : 'app'; }, closeNow: closeNow, sent: function () { return JSON.stringify(made); }, refused: function () { return JSON.stringify(refused); } }), enumerable: false, configurable: false, writable: false });
+  Object.defineProperty(w, '__hoikeGuard', { value: Object.freeze({ cfg: cfg, allow: function (on) { state.allowed = !!on; return state.allowed; }, signIn: signIn, release: release, where: function () { return provider() ? ${JSON.stringify(PROVIDER)} : 'app'; }, sent: function () { return JSON.stringify(made); }, refused: function () { return JSON.stringify(refused); } }), enumerable: false, configurable: false, writable: false });
   return 'installed';
 })()`;
 }
@@ -467,9 +508,6 @@ export const releaseScript = (key: string, n: number): string => `(function () {
 
 /** The app's writes the document was refused because the browser is read-only, as a JSON list of `POST /path`. */
 export const refusedScript = (): string => `(function () { var g = window.__hoikeGuard; return g && g.refused ? g.refused() : '[]'; })()`;
-
-/** Closes the tab, if its page has asked to. */
-export const closeNowScript = (): string => `(function () { var g = window.__hoikeGuard; if (g && g.closeNow) g.closeNow(); })()`;
 
 /** Answers `PROVIDER` on a page of the recipe's sign-in site. */
 export const signInWhereScript = (): string => `(function () { var g = window.__hoikeGuard; return g && g.where ? g.where() : 'no guard'; })()`;
@@ -569,7 +607,7 @@ export const blockedKey = (b: BlockedWrite): string => `${b.method} ${b.path} ${
 export function requestGuardPart(spec: RequestGuardSpec, signInKey?: string): InitScriptPart {
   return {
     name: 'request-guard',
-    version: '8',
+    version: '9',
     order: 0,
     required: true,
     appliesTo: () => true,

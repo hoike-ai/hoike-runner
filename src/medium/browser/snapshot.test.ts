@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { parseSnapshot, snapshotSig, type AgentSnapshotData } from './snapshot.js';
+import { coveredBy, lonelyDialogs, parseSnapshot, snapshotSig, type AgentSnapshotData } from './snapshot.js';
 import { structuralSignature } from '../../abstraction/structural-sig.js';
 
 // Real `agent-browser@0.27.0 snapshot -c|-i --json` data from test/fixtures/unique-targets/pricing.html and an
@@ -257,5 +257,28 @@ describe('the structural signature does not move', () => {
     const a = parseSnapshot(load('snapshot-live-form-empty'), 'file:///x');
     const b = parseSnapshot({ ...load('snapshot-live-form-empty'), snapshot: load('snapshot-live-form-empty').snapshot.replace('Weekly\n', 'Biweekly\n') }, 'file:///x');
     expect(a.sig).toBe(b.sig);
+  });
+});
+
+describe('lines of agent-browser 0.45.1', () => {
+  const of = (line: string) => parseSnapshot({ origin: 'http://x.test/', refs: { e5: { role: 'textbox', name: 'Qty' } }, snapshot: `- main\n  ${line}` }, 'http://x.test/').elements[0]!;
+  it('a hint, whatever is in it, costs a control neither its value, its states nor its region', () => {
+    for (const hint of ['', ' hint="in:Apple"', String.raw` hint="in:a \"b\": [c] \u{301}"`, ' clickable [cursor:pointer, onclick]', ' hint="x" focusable [tabindex]']) {
+      expect(of(`- textbox "Qty" [disabled, ref=e5]${hint}: 7: [a] hint="b"`), hint).toEqual({ ref: '@e5', role: 'textbox', name: 'Qty', region: [{ role: 'main' }], value: '7: [a] hint="b"', states: ['disabled'] });
+    }
+  });
+  it('something a later version adds costs it only the value', () => {
+    expect(of('- textbox "Qty" [disabled, ref=e5] new=<thing>: 7')).toMatchObject({ region: [{ role: 'main' }], states: ['disabled'] });
+  });
+  it('knows a dialog alone, of the page or of a frame', () => {
+    expect(lonelyDialogs('- dialog "A"\n  - button "B" [ref=e1]')).toBe(1);
+    expect(lonelyDialogs('- main\n- Iframe [ref=e1]\n  - alertdialog "A"\n- Iframe [ref=e2]\n  - dialog "B"')).toBe(2);
+    for (const t of ['', '- main\n- dialog "A"', '- main\n  - dialog "A"']) expect(lonelyDialogs(t), t).toBe(0);
+  });
+  it('only a modal box covers a page', () => {
+    expect(coveredBy(0, 0, undefined)).toBeUndefined();
+    for (const none of ['none', undefined]) expect(coveredBy(1, 1, none)).toBeUndefined();
+    expect([coveredBy(1, 0, undefined), coveredBy(2, 1, 'none'), coveredBy(2, 1, 'aria')]).toEqual(['read', 'read', 'read']);
+    expect([coveredBy(1, 1, 'native'), coveredBy(1, 1, 'aria'), coveredBy(2, 1, 'native')]).toEqual(['unread', 'unread', 'unread']);
   });
 });

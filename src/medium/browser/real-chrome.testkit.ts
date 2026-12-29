@@ -82,5 +82,5 @@ export async function closeBrowser(driver: { close(): Promise<void> } | undefine
       try { process.kill(p.pid, 'SIGKILL'); } catch { /* already gone */ }
     }
   } catch { /* nothing more to do */ }
-  for (let i = 0; i < 40 && pidAlive(pid); i++) await sleep(100); // a killed process is gone once its parent has reaped it
+  for (let i = 0; i < 40 && (await pidAlive(pid)); i++) await sleep(100); // a killed process is gone once its parent has reaped it
 }

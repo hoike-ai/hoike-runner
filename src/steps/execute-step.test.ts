@@ -205,6 +205,25 @@ describe('writes', () => {
     expect(inScope.outcome.warnings).toBeUndefined();
   });
 
+  it('a live connection that could not be stopped fails the step, whatever its guards say', async () => {
+    const d = spyDriver(states([]));
+    d.driver.endObservation = async () => ({ console: [], network: [], guardGaps: ['the page opened a live connection'] });
+    const outcome = await engine().execute(click('Save', { guards: { strict: false } }), stepCtx(d.driver, { writePolicy: policy }));
+    expect([outcome.status, outcome.reason]).toEqual(['fail', 'read_only: the page opened a live connection']);
+    expect(JSON.stringify(outcome)).not.toContain('guardGaps');
+  });
+
+  it('notes a dialog that covers the page, and whether the rest was read', async () => {
+    for (const [covered, said] of [['read', /^A dialog covers the page\. .*were read too/], ['unread', /^A dialog covers the page\. .*could not be read/]] as const) {
+      const d = spyDriver(states([]));
+      const real = d.driver.snapshot.bind(d.driver);
+      d.driver.snapshot = async () => ({ ...(await real()), covered });
+      const outcome = await engine().execute(click('Save'), stepCtx(d.driver, { writePolicy: policy }));
+      expect(outcome.status).toBe('pass');
+      expect(outcome.warnings).toEqual([expect.stringMatching(said)]);
+    }
+  });
+
   describe('when the network cannot be watched', () => {
     const lost = (how: 'begin' | 'end' | 'flag') => (d: ReturnType<typeof spyDriver>['driver']): void => {
       if (how === 'begin') d.beginObservation = async () => { throw new Error('har start failed'); };

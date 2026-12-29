@@ -423,26 +423,31 @@ describe('AgentBrowserDriver tabs', () => {
   });
 });
 
-// `phone-sign-in.integration.test.ts` shows the same in a real browser.
-describe('AgentBrowserDriver.dispatch of a click', () => {
-  const clicked = async (shown: unknown, target = '@e1', y = 900): Promise<string[][]> => {
-    const cli = new FakeCli({ get: { x: 1, y, width: 30, height: 10 }, click: null, find: null, fill: null });
-    await new AgentBrowserDriver({ cli, guardCli: new FakeCli({ eval: { result: [393, 852, shown] } }) }).dispatch({ kind: 'click', target: { ref: target } });
-    return cli.calls;
+describe('AgentBrowserDriver.snapshot of a page that moves on by itself', () => {
+  const moved = 'agent-browser exited with exit code 1: {"error":"The document changed while the snapshot was being captured (the page navigated or the frame was removed). Take the snapshot again."}';
+  const reads = async (fails: number, message = moved) => {
+    let n = 0;
+    const cli: CliRunner = { run: async <T>(args: string[]) => { if (args[0] === 'snapshot' && n++ < fails) throw new Error(message); return (args[0] === 'snapshot' ? { snapshot: '- heading "Plain" [ref=e1]', refs: { e1: { role: 'heading', name: 'Plain' } } } : { url: 'https://x.test/' }) as T; } };
+    return { snap: new AgentBrowserDriver({ cli }).snapshot(), times: () => n };
   };
-  it('brings an element that is out of sight into view first', async () => {
-    expect(await clicked([false])).toEqual([['get', 'box', '@e1'], ['scrollintoview', '@e1'], ['get', 'box', '@e1'], ['get', 'box', '@e1'], ['click', '@e1']]);
-    // Its top edge shows, and the middle, where the click lands, does not.
-    expect(await clicked([true], '@e1', 850)).toContainEqual(['scrollintoview', '@e1']);
-    expect(await clicked([false], 'sel:testid:go')).toEqual([['get', 'box', '[data-testid="go"]'], ['scrollintoview', '[data-testid="go"]'], ['get', 'box', '[data-testid="go"]'], ['get', 'box', '[data-testid="go"]'], ['find', 'testid', 'go', 'click']]);
+  it('reads the page it moved to, a few times at most, and tries nothing else again', async () => {
+    const twice = await reads(2);
+    expect((await twice.snap).elements.map((e) => e.name)).toEqual(['Plain']);
+    expect(twice.times()).toBe(3);
+    await expect((await reads(99)).snap).rejects.toThrow(/document changed/);
+    const other = await reads(1, 'Element not found');
+    await expect(other.snap).rejects.toThrow(/not found/);
+    expect(other.times()).toBe(1);
   });
-  it('leaves one that shows where it is', async () => {
-    expect(await clicked([true], '@e1', 300)).toEqual([['get', 'box', '@e1'], ['click', '@e1']]);
-  });
-  it('leaves an element that is gone to the click, which says so', async () => {
-    const cli = new FakeCli({ click: null });
-    cli.failing.add('get');
-    await new AgentBrowserDriver({ cli, guardCli: new FakeCli({}) }).dispatch({ kind: 'click', target: { ref: '@e1' } });
-    expect(cli.calls).toEqual([['get', 'box', '@e1'], ['click', '@e1']]);
+});
+
+// `phone-sign-in.integration.test.ts` shows in a real browser that agent-browser brings the element into view.
+describe('AgentBrowserDriver.dispatch of a click', () => {
+  it('is one command: nothing is read or scrolled first', async () => {
+    const cli = new FakeCli({ click: null, find: null });
+    const d = new AgentBrowserDriver({ cli });
+    await d.dispatch({ kind: 'click', target: { ref: '@e1' } });
+    await d.dispatch({ kind: 'click', target: { ref: 'sel:testid:go' } });
+    expect(cli.calls).toEqual([['click', '@e1'], ['find', 'testid', 'go', 'click']]);
   });
 });

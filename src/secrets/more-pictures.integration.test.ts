@@ -9,7 +9,7 @@ import { withNamedSecrets } from './named-secrets.js';
 import { storeFor } from './test-kit.js';
 
 // From the third security review. More ways a page can show a typed value (made-up values), a value that is shown only for a moment, and what the check costs.
-//   HOIKE_AB_BIN=<agent-browser 0.27.0> npx vitest run src/secrets/more-pictures.integration.test.ts --maxWorkers=1
+//   HOIKE_AB_BIN=<agent-browser 0.45.1> npx vitest run src/secrets/more-pictures.integration.test.ts --maxWorkers=1
 const S: Record<string, string> = { long: `${'hunter'}2-iiii`, pin: '482913' };
 const on = (js: string): string => `<script>q.addEventListener('input',()=>{const v=q.value;${js}})</script>`;
 const PAGES: Record<string, [string, string]> = {

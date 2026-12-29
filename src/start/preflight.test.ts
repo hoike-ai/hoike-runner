@@ -94,13 +94,13 @@ describe('finding Chrome', () => {
 
 describe('finding agent-browser', () => {
   it('accepts the pinned version', async () => {
-    expect(await findAgentBrowser(machine({ versionOf: async () => 'agent-browser 0.27.0' }))).toEqual({ ok: true });
+    expect(await findAgentBrowser(machine({ versionOf: async () => 'agent-browser 0.45.1' }))).toEqual({ ok: true });
   });
   it('says how to get it when it is not there', async () => {
-    expect(await findAgentBrowser(machine({}))).toEqual({ ok: false, problem: expect.stringContaining('npm install -g agent-browser@0.27.0') });
+    expect(await findAgentBrowser(machine({}))).toEqual({ ok: false, problem: expect.stringContaining('npm install -g agent-browser@0.45.1') });
   });
-  it.each(['agent-browser 0.26.1', 'agent-browser 0.27.01', 'agent-browser 10.27.0'])('refuses %s, naming both versions', async (says) => {
-    expect(await findAgentBrowser(machine({ versionOf: async () => says }))).toEqual({ ok: false, problem: expect.stringMatching(/needs agent-browser 0\.27\.0.*found/) });
+  it.each(['agent-browser 0.27.0', 'agent-browser 0.45.10', 'agent-browser 10.45.1'])('refuses %s, naming both versions', async (says) => {
+    expect(await findAgentBrowser(machine({ versionOf: async () => says }))).toEqual({ ok: false, problem: expect.stringMatching(/needs agent-browser 0\.45\.1.*found/) });
   });
 });
 

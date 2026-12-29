@@ -5,7 +5,7 @@ import type { Server } from 'node:http';
 import { AgentBrowserDriver } from './agent-browser-driver.js';
 import { AgentBrowserCli } from './cli.js';
 
-// Opt-in: a real agent-browser (0.27.0) and Chrome. The page logs, warns, errors and throws; its button fetches with an
+// Opt-in: a real agent-browser (0.45.1) and Chrome. The page logs, warns, errors and throws; its button fetches with an
 // Authorization header and a ?token=, POSTs a body that the server answers with a 500, and requests a missing path.
 //   HOIKE_AB_BIN=/path/to/agent-browser CHROME_PATH=/path/to/chrome pnpm vitest run src/medium/browser/bug-replay.integration.test.ts
 const BIN = process.env['HOIKE_AB_BIN'];

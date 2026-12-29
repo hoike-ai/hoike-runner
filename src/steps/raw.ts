@@ -44,7 +44,7 @@ export function checkRaw(payload: unknown, opts: { allowedOrigins?: readonly str
   }
 
   // Every address in the command stays on this environment. The address verbs (open, goto, navigate, pushstate, tab new, window
-  // new, diff url, vitals) are resolved the way the browser loads them, with or without a scheme, and rewritten to the full
+  // new, diff url, vitals, a11y) are resolved the way the browser loads them, with or without a scheme, and rewritten to the full
   // address; a bare host, a protocol-relative address or a path is no way round the check.
   const out = [...argv];
   const handled = new Set<number>();

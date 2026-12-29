@@ -1,5 +1,5 @@
 // The suggested devices (suggestions, not an allowlist: any agent-browser device name is accepted). Only devices verified on
-// agent-browser 0.27.0. `emulated` devices are set with `set device`; `Desktop` is the plain 1280x800 viewport.
+// agent-browser 0.45.1. `emulated` devices are set with `set device`; `Desktop` is the plain 1280x800 viewport.
 
 export interface DeviceProfile {
   width: number;
@@ -14,13 +14,13 @@ export interface DeviceProfile {
 }
 
 export const NAMED_DEVICES = {
-  Desktop: { width: 1280, height: 800, scale: 1, mobile: false, emulated: false, verified: 'agent-browser 0.27.0 default viewport' },
-  'iPhone 15': { width: 393, height: 852, scale: 3, mobile: true, emulated: true, verified: 'agent-browser 0.27.0 `set device`, real Chrome, 2026-11-22' },
+  Desktop: { width: 1280, height: 800, scale: 1, mobile: false, emulated: false, verified: 'agent-browser 0.45.1 default viewport' },
+  'iPhone 15': { width: 393, height: 852, scale: 3, mobile: true, emulated: true, verified: 'agent-browser 0.45.1 `set device`, real Chrome, 2026-12-29' },
   // Verified the same way: `set device` reply, then innerWidth, innerHeight, devicePixelRatio and the user agent in the page.
-  'iPhone 16': { width: 393, height: 852, scale: 3, mobile: true, emulated: true, verified: 'agent-browser 0.27.0 `set device`, real Chrome, 2026-11-22' },
-  'Pixel 9': { width: 412, height: 923, scale: 2.625, mobile: true, emulated: true, verified: 'agent-browser 0.27.0 `set device`, real Chrome, 2026-11-22' },
-  'Galaxy S25': { width: 360, height: 800, scale: 3, mobile: true, emulated: true, verified: 'agent-browser 0.27.0 `set device`, real Chrome, 2026-11-22' },
-  iPad: { width: 820, height: 1180, scale: 2, mobile: true, emulated: true, verified: 'agent-browser 0.27.0 `set device`, real Chrome, 2026-11-22' },
+  'iPhone 16': { width: 393, height: 852, scale: 3, mobile: true, emulated: true, verified: 'agent-browser 0.45.1 `set device`, real Chrome, 2026-12-29' },
+  'Pixel 9': { width: 412, height: 923, scale: 2.625, mobile: true, emulated: true, verified: 'agent-browser 0.45.1 `set device`, real Chrome, 2026-12-29' },
+  'Galaxy S25': { width: 360, height: 800, scale: 3, mobile: true, emulated: true, verified: 'agent-browser 0.45.1 `set device`, real Chrome, 2026-12-29' },
+  iPad: { width: 820, height: 1180, scale: 2, mobile: true, emulated: true, verified: 'agent-browser 0.45.1 `set device`, real Chrome, 2026-12-29' },
 } as const satisfies Record<string, DeviceProfile>;
 
 export type DeviceName = keyof typeof NAMED_DEVICES;

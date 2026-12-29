@@ -12,7 +12,7 @@ import { SessionService } from './service.js';
 import { done, send, sessionJob } from './session.testkit.js';
 
 // From the fourth security review. What a close leaves behind, names and emails that cost a role its pictures, a GraphQL read beside a write, a close while a page is opening.
-//   HOIKE_AB_BIN=<agent-browser 0.27.0> npx vitest run src/session/names-and-closing.integration.test.ts --maxWorkers=1
+//   HOIKE_AB_BIN=<agent-browser 0.45.1> npx vitest run src/session/names-and-closing.integration.test.ts --maxWorkers=1
 describe.skipIf(!AB_BIN)('sessions: names, closing, reads beside writes', () => {
   const priv = privateAgentBrowserEnv();
   const tmp = mkdtempSync('/tmp/z4-');
@@ -120,7 +120,7 @@ describe.skipIf(!AB_BIN)('sessions: names, closing, reads beside writes', () => 
     expect(out[0]).not.toContain('blocked by'); expect(out[1]).toMatch(/^Both: pass ,fail POST \/graphql: blocked by/);
   }, 60_000);
 
-  it.each([200, 600, 1000, 1500, 60, 400])('a close with one page still opening (%i ms in) lets no write out and leaves no Chrome', async (ms) => {
+  it.each([200, 600, 1000, 1500, 60, 400, 0, 20, 60, 100])('a close with one page still opening (%i ms in) lets no write out and leaves no Chrome', async (ms) => {
     await start(); hits.length = 0; const d = made.at(-1)!.driver as any;
     const one = d.open(`${app}/override`).then(() => 'opened', (e: Error) => e.message.slice(0, 120));
     await sleep(ms); const before = hits.length;

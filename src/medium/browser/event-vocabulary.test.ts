@@ -16,6 +16,11 @@ describe('eventToArgv', () => {
     expect(eventToArgv({ kind: 'navigate', payload: 'https://x.test' })).toEqual(['open', 'https://x.test']);
     expect(eventToArgv({ kind: 'back' })).toEqual(['back']);
   });
+  it('text that starts with a dash can’t be taken for a flag', () => {
+    expect(eventToArgv({ kind: 'fill', target: { ref: '@e1' }, payload: '--smooth-scrolling' })).toEqual(['fill', '@e1', '--', '--smooth-scrolling']);
+    expect(eventToArgv({ kind: 'type', target: { ref: '@e1' }, payload: '-5' })).toEqual(['type', '@e1', '--', '-5']);
+    expect(eventToArgv({ kind: 'select', target: { ref: '@e1' }, payload: ['a', '-none-'] })).toEqual(['select', '@e1', '--', 'a', '-none-']);
+  });
   it('maps select with multiple values', () => {
     expect(eventToArgv({ kind: 'select', target: { ref: '@e1' }, payload: ['a', 'b'] })).toEqual(['select', '@e1', 'a', 'b']);
   });

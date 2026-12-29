@@ -8,7 +8,7 @@ import { withNamedSecrets } from './named-secrets.js';
 import { storeFor } from './test-kit.js';
 
 // Real Chrome: a page repeats what was typed into it, in each of these ways, and no picture of it is kept. A page that shows only dots keeps its picture.
-//   HOIKE_AB_BIN=<agent-browser 0.27.0> npx vitest run src/secrets/shown-pictures.integration.test.ts
+//   HOIKE_AB_BIN=<agent-browser 0.45.1> npx vitest run src/secrets/shown-pictures.integration.test.ts
 const S: Record<string, string> = { long: `${'hunter'}2-iiii`, long2: `${'WWWWWW'}9-mmmm`, pin: '482913', code: `${'Ab3d'}-Ef6h`, quote: `${'pa"ss'}\\word9` };
 const on = (js: string): string => `<script>q.addEventListener('input',()=>{const v=q.value;${js}})</script>`;
 const PAGES: Record<string, [string, string]> = {

@@ -19,6 +19,12 @@ const LOCAL = /^ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/devtools\/browser
  * `lost`: the connection ended and nobody here ended it. It is told at once, before any command that waits for an answer hears of it. `clean`: the browser took its leave, which one
  * that died can't.
  */
+/** Brings a tab to the front of its window. */
+export async function bringToFront(cdpUrl: string, targetId: string): Promise<void> {
+  const cdp = await connectCdp(cdpUrl, { event: () => undefined });
+  try { await cdp.send('Target.activateTarget', { targetId }); } finally { cdp.end(); }
+}
+
 export async function connectCdp(url: string, on: { event: (m: CdpMessage) => void; lost?: (clean: boolean) => void }): Promise<Cdp> {
   if (!LOCAL.test(url)) throw new Error('the browser gave no address on this computer to watch it by');
   const socket = new WebSocket(url);

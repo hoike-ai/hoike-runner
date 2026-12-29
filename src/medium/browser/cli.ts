@@ -173,8 +173,6 @@ export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
  */
 export const ALLOWED_VERBS: ReadonlySet<string> = new Set([
   'open', 'close', 'snapshot', 'get', 'click', 'hover', 'type', 'fill', 'press', 'select', 'scroll', 'back', 'forward',
-  // the driver's own, before a click on something that is out of sight (no event kind maps to it)
-  'scrollintoview',
   'check', 'uncheck', 'focus', 'screenshot', 'console', 'errors', 'network', 'set', 'cookies', 'storage', 'find', 'is',
   // run page script: only when the CLI allows it (adapters), apart from the fixed viewport probe below
   'eval', 'wait',
@@ -222,28 +220,44 @@ export const DENIED_FLAGS: readonly string[] = [
   '--model', '--provider', '-p', '--cdp', '--auto-connect', '--profile', '--state', '--session-name',
   '--session', '--executable-path', '--extension', '--args', '--init-script', '--proxy', '--proxy-bypass', '--engine',
   '--config', '--action-policy', '--allow-file-access', '--download-path', '--screenshot-dir', '--device',
+  // New since 0.27.0. Each names another set of sessions, saves or restores a signed-in one, starts the browser again another way, changes what it trusts, or changes how it answers.
+  '--namespace', '--restore', '--restore-save', '--restore-check-url', '--restore-check-text', '--restore-check-fn', '--relaunch', '--cdp-headers', '--ca-cert', '--no-ca-cert', '--use-system-ca',
+  '--capabilities', '--capture', '--observe', '--enable', '--webgpu', '--no-webmcp', '--no-auto-dialog', '--confirm-actions', '--confirm-interactive', '--idle-timeout', '--max-sessions', '--max-output',
+  '--pin-tab', '--no-pin-tab', '--content-boundaries', '--input-mode', '--screenshot-format', '--screenshot-quality',
 ];
 
-/** Variables removed from the child's environment: they would turn on state files, profiles, other browsers or the AI gateway. */
-const SCRUBBED_ENV = new Set([
-  'AGENT_BROWSER_SESSION_NAME', 'AGENT_BROWSER_STATE', 'AGENT_BROWSER_PROFILE', 'AGENT_BROWSER_AUTO_CONNECT',
-  'AGENT_BROWSER_PROVIDER', 'AGENT_BROWSER_ENCRYPTION_KEY', 'AGENT_BROWSER_SESSION',
-  // Defence in depth: each loads a config file, extensions, init scripts or a proxy, opens file access, or sets where files go.
-  // The pod does not set them; if it ever does, a session must not inherit them. AGENT_BROWSER_EXECUTABLE_PATH (where Chrome is) and
-  // AGENT_BROWSER_ALLOWED_DOMAINS (the browser's own domain allowlist) stay.
-  'AGENT_BROWSER_CONFIG', 'AGENT_BROWSER_ARGS', 'AGENT_BROWSER_INIT_SCRIPTS', 'AGENT_BROWSER_EXTENSIONS', 'AGENT_BROWSER_PROXY', 'AGENT_BROWSER_PROXY_BYPASS',
-  'AGENT_BROWSER_ACTION_POLICY', 'AGENT_BROWSER_ALLOW_FILE_ACCESS', 'AGENT_BROWSER_DOWNLOAD_PATH', 'AGENT_BROWSER_SCREENSHOT_DIR', 'AGENT_BROWSER_ENGINE', 'AGENT_BROWSER_CDP',
+/**
+ * The only settings of agent-browser's own that its commands inherit: where Chrome is, what it may open and trust, where the daemon keeps its files and when it ends, and how to look into a problem. Any
+ * other `AGENT_BROWSER_*` variable is taken out, one a later version brings included: they turn on state files, profiles, other browsers, plugins, extensions, init scripts or a proxy, open file access,
+ * or change what an answer looks like. The pod does not set them; if it ever does, a session must not inherit them.
+ */
+const KEPT_SETTINGS: ReadonlySet<string> = new Set([
+  'AGENT_BROWSER_EXECUTABLE_PATH', 'AGENT_BROWSER_ALLOWED_DOMAINS', 'AGENT_BROWSER_CA_CERT', 'AGENT_BROWSER_USE_SYSTEM_CA', 'AGENT_BROWSER_IGNORE_HTTPS_ERRORS',
+  'AGENT_BROWSER_SOCKET_DIR', 'AGENT_BROWSER_IDLE_TIMEOUT_MS', 'AGENT_BROWSER_USER_AGENT', 'AGENT_BROWSER_HEADED', 'AGENT_BROWSER_NO_XVFB', 'AGENT_BROWSER_DEBUG',
 ]);
 
-/** The environment passed to agent-browser: `base` without the scrubbed variables and without `AI_GATEWAY_*`. */
+/**
+ * On every command: no lookup of Chrome's known faults on an outside site, and none of the browser's own tools offered to pages (WebMCP), which people's Chrome does not have.
+ */
+const FIXED_SETTINGS = { AGENT_BROWSER_NO_VERSION_CHECK: '1', AGENT_BROWSER_NO_WEBMCP: '1' } as const;
+
+/** The environment passed to agent-browser: `base` with only the settings above of its own, and without `AI_GATEWAY_*`. */
 export function scrubbedEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(base)) {
-    if (SCRUBBED_ENV.has(k) || k.startsWith('AI_GATEWAY_')) continue;
+    if ((k.startsWith('AGENT_BROWSER_') && !KEPT_SETTINGS.has(k)) || k.startsWith('AI_GATEWAY_')) continue;
+    if (k === 'AGENT_BROWSER_ALLOWED_DOMAINS' && v?.trim() === '') continue; // an empty list is an error since 0.44.0, and meant no list before
     out[k] = v;
   }
   return out;
 }
+
+/**
+ * Chrome gives a sandboxed frame a process of its own, and starts one whose page is written in its `srcdoc` without asking anybody who watches (159): its first script runs before the network guard is
+ * told of it. Kept in the process of the page around it, it gets the init script as every other frame of that page does. The page can't tell. `Translate` is what agent-browser turns off itself,
+ * and of two such lists Chrome takes the last.
+ */
+const CHROME_ARGS = '--disable-features=Translate,IsolateSandboxedIframes';
 
 /**
  * The browser launch settings that send all of Chrome's traffic through the egress proxy, from `HOIKE_EGRESS_PROXY` in
@@ -268,8 +282,48 @@ export function egressLaunchEnv(base: NodeJS.ProcessEnv): Record<string, string>
   return {
     AGENT_BROWSER_PROXY: proxy,
     AGENT_BROWSER_PROXY_BYPASS: '<-loopback>',
-    AGENT_BROWSER_ARGS: '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    AGENT_BROWSER_ARGS: `${CHROME_ARGS}\n--force-webrtc-ip-handling-policy=disable_non_proxied_udp`,
   };
+}
+
+const POINTER_FLAGS = ['--human', '--button', '--modifiers'] as const;
+const HEADERS = ['--headers'] as const;
+/**
+ * The flags a command may have, by its verb: those of the command itself in agent-browser 0.45.1. Every other flag is refused by its name, one a later version brings included: agent-browser
+ * takes its own flags anywhere on a line, and one that says how the browser starts (`--smooth-scrolling`, `--ignore-https-errors`) starts another, which has no network guard.
+ */
+const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
+  open: HEADERS, goto: HEADERS, navigate: HEADERS,
+  click: [...POINTER_FLAGS, '--new-tab'], dblclick: POINTER_FLAGS, drag: ['--human'], mouse: ['--human', '--duration', '--steps', '--seed'],
+  type: ['--clear', '--delay'], select: ['--by'], scroll: ['--selector', '-s'], find: ['--exact', '--name'],
+  wait: ['--timeout', '--state', '--url', '-u', '--load', '-l', '--fn', '-f', '--text', '-t'],
+  screenshot: ['--full', '-f', '--if-changed', '--threshold', '--annotate'],
+  snapshot: ['--interactive', '-i', '--compact', '-c', '--cursor', '-C', '--urls', '-u', '--depth', '-d', '--selector', '-s', '--delta', '--full'],
+  eval: ['--base64', '-b'],
+  network: ['--abort', '--body', '--allow-origin', '--resource-type', '--resource-types', '--clear', '--filter', '--type', '--method', '--status'],
+  cookies: ['--url', '--domain', '--path', '--http-only', '--httpOnly', '--secure', '--same-site', '--sameSite', '--expires'],
+  tab: ['--label'], console: ['--clear'], errors: ['--clear'],
+  a11y: ['--tags', '--selector', '-s'], react: ['--raw-json', '--only-dynamic'],
+  diff: ['--selector', '-s', '--compact', '-c', '--interactive', '-i', '--urls', '-u', '--depth', '-d', '--threshold', '-t', '--full', '-f', '--screenshot', '--wait-until'],
+};
+/** Commands whose last words are text a person may start with a dash. After `--`, which agent-browser takes for the end of the flags, they are only that. `keyboard` has its subcommand first. */
+const TEXT_AFTER_DASHES: ReadonlySet<string> = new Set(['fill', 'type', 'select', 'keyboard']);
+/** The states `wait <selector> --state` knows. The same flag anywhere else names a file with a saved sign-in. */
+const WAIT_STATES: ReadonlySet<string> = new Set(['visible', 'hidden', 'attached', 'detached']);
+/** The one flag of a page command that agent-browser reads as `--flag=value` too. */
+const joined = (verb: string, a: string): boolean => verb === 'select' && a.startsWith('--by=');
+
+const flagsOf = (verb: string): readonly string[] => (Object.hasOwn(COMMAND_FLAGS, verb) ? COMMAND_FLAGS[verb]! : []);
+
+/** The first flag of a raw command that is not on its list. A negative number and words that only begin with a dash (`- item`) are no flags. */
+function unknownRawFlag(args: readonly string[]): string | undefined {
+  const verb = args[0]!;
+  const known = flagsOf(verb);
+  for (const [i, a] of args.entries()) {
+    if (a === '--' && i >= 2 && TEXT_AFTER_DASHES.has(verb)) return undefined;
+    if ((a === '--' || /^--?[a-z]/i.test(a)) && a !== '--json' && !known.includes(a) && !joined(verb, a)) return a.split('=')[0]!.slice(0, 60);
+  }
+  return undefined;
 }
 
 /** Throws AgentBrowserRefusedError unless `args` is a verb Hoʻike uses with no denied flag. */
@@ -277,9 +331,11 @@ export function assertAllowedArgs(args: readonly string[], opts: { allowEval: bo
   const verb = args[0];
   if (verb === undefined || verb.startsWith('-')) throw new AgentBrowserRefusedError(`'${verb ?? ''}' is not a command`);
   if (!ALLOWED_VERBS.has(verb)) throw new AgentBrowserRefusedError(`the '${verb}' command is not allowed`);
-  for (const a of args) {
+  for (const [i, a] of args.entries()) {
+    if (a === '--' && i >= 2 && TEXT_AFTER_DASHES.has(verb)) break;
     const flag = a.split('=')[0]!;
-    if (a.startsWith('-') && DENIED_FLAGS.includes(flag)) throw new AgentBrowserRefusedError(`the '${flag}' flag is not allowed`);
+    // A cookie's value may start with a dash: only what reads as a whole flag is one.
+    if (a.startsWith('-') && (DENIED_FLAGS.includes(flag) || (/^--[a-z][a-z-]*$/i.test(flag) && flag !== '--json' && !flagsOf(verb).includes(flag)))) throw new AgentBrowserRefusedError(`the '${flag}' flag is not allowed`);
   }
   if (verb === 'state' && !(args.length === 3 && (args[1] === 'save' || args[1] === 'load') && args[2]!.startsWith('/'))) throw new AgentBrowserRefusedError('only state save and state load of a whole path are allowed');
   if (SCRIPT_VERBS.has(verb) && !opts.allowEval && !(verb === 'eval' && args.length === 2 && (args[1] === VIEWPORT_PROBE || isOriginProbe(args[1]!)))) {
@@ -300,16 +356,12 @@ export const RAW_REFUSED_VERBS: ReadonlySet<string> = new Set([
   // An init script outlives its step and would run inside Hoʻike's own close-time teardown page, where the fixture calls hold the an identity provider
   // token in page memory. A script that runs once (`eval`) stays under the escape hatch's rules.
   'addinitscript',
+  // New since 0.27.0: `read` fetches an address outside the browser, past its rules; `flow` sends saved requests again the same way; `poppy` joins a call; `plugin` installs and runs other people's
+  // programs; `mcp` starts a server; `webmcp` reads a file from this computer into a page's own tool.
+  'read', 'flow', 'poppy', 'plugin', 'plugins', 'mcp', 'webmcp',
   // The same for the other end: `removeinitscript <id>` takes a registered init script out again, which would silently remove the request guard.
   'removeinitscript',
 ]);
-
-/**
- * Flags `raw` refuses on top of DENIED_FLAGS: they read a file from the pod, write one, or act on every session.
- * `--baseline` reads any file as the "before" of a diff and prints the differences; `-o`/`--output` writes a file.
- * `--allowed-domains` is the pod's own setting for the browser's domain allowlist, not something a command may change.
- */
-const RAW_REFUSED_FLAGS: readonly string[] = ['--all', '--curl', '--extension', '--path-to-file', '--baseline', '-o', '--output', '--allowed-domains'];
 
 /**
  * Why a raw command is refused, or undefined when it is allowed. The one list of what `raw` may not do: the driver
@@ -319,12 +371,11 @@ export function rawRefusal(args: readonly string[]): string | undefined {
   const verb = args[0];
   if (verb === undefined || verb.startsWith('-')) return `'${verb ?? ''}' is not a command`;
   if (RAW_REFUSED_VERBS.has(verb)) return `the '${verb}' command is not available through raw`;
-  for (const a of args) {
-    const flag = a.split('=')[0]!;
-    if (a.startsWith('-') && (DENIED_FLAGS.includes(flag) || RAW_REFUSED_FLAGS.includes(flag))) return `the '${flag}' flag is not available through raw`;
-  }
+  const flag = unknownRawFlag(args);
+  if (flag !== undefined) return `the '${flag}' flag is not available through raw${TEXT_AFTER_DASHES.has(verb) ? ' (for text that starts with a dash, put -- before the text)' : ''}`;
+  if (verb === 'wait' && args.some((a, i) => a === '--state' && !WAIT_STATES.has(args[i + 1] ?? ''))) return `raw wait --state takes ${[...WAIT_STATES].join(', ')}`;
   // `screenshot <path>` and `cookies set --curl <file>` touch files on the pod; the typed screenshot capability covers images.
-  if (verb === 'screenshot' && args.slice(1).some((a) => !a.startsWith('-'))) return 'raw screenshot cannot write to a path; use the screenshot capability';
+  if (verb === 'screenshot' && args.some((a, i) => i > 0 && !a.startsWith('-') && args[i - 1] !== '--threshold')) return 'raw screenshot cannot write to a path; use the screenshot capability';
   if (verb === 'network') {
     // A HAR holds every header and cookie, including the sign-in session's: it is never written to the pod's disk.
     // Read the traffic with `network requests` or the network capability, which keep headers and cookies out.
@@ -459,7 +510,7 @@ function dismissed(res: ExecResult): boolean {
 
 /** Verbs that normally answer in well under a second, so a command that is still silent after the watchdog's time is held by something the daemon cannot see past. */
 export const WATCHED_VERBS: ReadonlySet<string> = new Set([
-  'click', 'dblclick', 'hover', 'type', 'fill', 'press', 'select', 'scroll', 'scrollintoview', 'focus', 'check', 'uncheck', 'snapshot', 'get', 'is', 'find', 'screenshot',
+  'click', 'dblclick', 'hover', 'type', 'fill', 'press', 'select', 'scroll', 'focus', 'check', 'uncheck', 'snapshot', 'get', 'is', 'find', 'screenshot',
   'console', 'errors', 'network', 'set', 'cookies', 'storage', 'tab', 'eval', 'batch',
 ]);
 
@@ -521,7 +572,7 @@ export class AgentBrowserCli implements CliRunner {
 
   /**
    * The environment of every command of this session. agent-browser reads the init script when the browser STARTS (the first command of a
-   * session starts it): a later command, or `addinitscript`, which 0.27.0 does not have, cannot add one. So the path is on every command, and
+   * session starts it): a later command cannot add one. So the path is on every command, and
    * only the first has any effect. It is added after the scrub, which removes the same variable from whatever the pod set.
    */
   /** The session's control: the one this command line was given, else the one its session name was registered with (an adapter's command line is given none). */
@@ -535,7 +586,7 @@ export class AgentBrowserCli implements CliRunner {
   }
 
   private childEnv(): NodeJS.ProcessEnv {
-    const env = { ...scrubbedEnv(this.baseEnv), ...egressLaunchEnv(this.baseEnv) };
+    const env = { ...scrubbedEnv(this.baseEnv), ...FIXED_SETTINGS, AGENT_BROWSER_ARGS: CHROME_ARGS, ...egressLaunchEnv(this.baseEnv) };
     return this.initScript !== undefined ? { ...env, AGENT_BROWSER_INIT_SCRIPTS: this.initScript } : env;
   }
 
@@ -567,7 +618,7 @@ export class AgentBrowserCli implements CliRunner {
     if (wd !== undefined) {
       stallTimer = setTimeout(() => {
         if (finished) return;
-        // Layer 2: ask the daemon to dismiss, out of band. On 0.27.0 it answers nothing while it is inside the stuck command (measured), so this is a chance, not the plan;
+        // Layer 2: ask the daemon to dismiss, out of band. It answers nothing while it is inside the stuck command (measured), so this is a chance, not the plan;
         // its own limit keeps it from outliving the grace. It is a command like any other: never after the session was closed (it would start a daemon), and killed with the
         // rest when the session is (a `close_session` inside its window must not find a new daemon behind it).
         const load = wd.load?.();

@@ -6,7 +6,7 @@ import { AgentBrowserCli } from './cli.js';
 import { closeBrowser } from './real-chrome.testkit.js';
 import type { RequestGuardSpec } from '../../core/driver.js';
 
-// Opt-in: a real agent-browser (0.27.0) and Chrome against a local HTTP server.
+// Opt-in: a real agent-browser (0.45.1) and Chrome against a local HTTP server.
 //   HOIKE_AB_BIN=/path/to/agent-browser pnpm vitest run src/medium/browser/request-guard.integration.test.ts
 // It never touches a network outside 127.0.0.1. What it proves, in a real browser: the guard installed with `addinitscript` is there in every
 // page of the session (after a navigation too), a write to the app never reaches the server, a read does, the deny list is held until a step lifts

@@ -26,8 +26,9 @@ import { directExec, nativeAgentBrowser, openWithHeaders } from './direct.js';
 import { dialogPolicyScript } from './dialog-shim.js';
 import { parseTarget, selectorExpression } from './target-ref.js';
 import { REDACTED, scrubKeyed, scrubMessage, scrubValue } from './scrub-output.js';
-import { parseSnapshot, type AgentSnapshotData } from './snapshot.js';
+import { MODAL_BOX_SCRIPT, coveredBy, lonelyDialogs, parseSnapshot, type AgentSnapshotData } from './snapshot.js';
 import { startNetworkGuard, type NetworkGuard } from './network-guard.js';
+import { bringToFront } from './cdp.js';
 import { WHICH_PAGE, readShownText } from './shown-text.js';
 import { allowDeniedScript, blockedKey, parseSentWrites, requestGuardScript, sentWritesScript, type KnownReadLine, type SentWrite } from './request-guard.js';
 import type { ReplayRequest } from '../../replay/types.js';
@@ -161,7 +162,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   /** Shared by this driver's command lines: set once the browser was closed on purpose, after which no command runs. */
   private readonly control: SessionControl | undefined;
   /** Closes the browser from outside: `close`, then a kill of its process tree. Absent: `forceClose` is not offered. */
-  private readonly killer: ((reason: ClosedReason) => Promise<CloseAndKillResult>) | undefined;
+  private readonly killer: ((reason: ClosedReason, atOnce?: boolean) => Promise<CloseAndKillResult>) | undefined;
   private forced: Promise<CloseAndKillResult> | undefined;
   /** How the last forced close ended, once it has: the owner reads it through `closedReason`. */
   private forcedHow: CloseAndKillResult['how'] | undefined;
@@ -176,14 +177,20 @@ export class AgentBrowserDriver implements BrowserDriver {
     return this.wall ??= this.connectWall!().then((w) => (this.wallNow = w), () => undefined);
   }
 
+  /** How many commands are on their way to the browser, or in it. */
+  private running = 0;
+  /**
+   * Whether a command could still give this read-only browser a new Chrome as it is closed. agent-browser starts one for any command that finds none, and that one has no wall: a page it opens writes.
+   * So then the daemon goes first and its Chrome with it, and the wall stands until both are gone.
+   */
+  private mustEndAtOnce(): boolean { return this.running > 0 && this.wallNow?.armed === true; }
+
   /** The browser died, and with it the wall. Kept until the wall is up again. */
   private lost = false;
   private raising: Promise<void> | undefined;
   /** What the browser was last held to, and the addresses that were blocked in it. */
   private heldTo: RequestGuardSpec | undefined;
   private readonly routed = new Set<string>();
-  /** How many commands run in the browser now. */
-  private running = 0;
 
   /**
    * The wall's connection ended, and the browser's process with it. The session is over, unless the browser had died by itself: that took its pages with it, and the wall goes up
@@ -201,17 +208,16 @@ export class AgentBrowserDriver implements BrowserDriver {
    * wall is asked for an answer, which a browser that died a moment ago does not give, and is put up again first where it is lost.
    */
   private async through<T>(send: () => Promise<T>): Promise<T> {
+    this.running++;
+    try { return await this.held(send); } finally { this.running--; }
+  }
+
+  private async held<T>(send: () => Promise<T>): Promise<T> {
     if (this.control?.closed === undefined) {
       await this.wallNow?.answers();
       if (this.lost) await (this.raising ??= this.wallAgain().finally(() => { this.raising = undefined; }));
     }
-    this.running++;
-    try {
-      return await send();
-    } finally {
-      this.running--;
-      if (this.isIdle()) await this.wallNow?.closeTabs();
-    }
+    return send();
   }
 
   /** The same command line, each command of it by `through`. */
@@ -227,8 +233,6 @@ export class AgentBrowserDriver implements BrowserDriver {
       },
     });
   }
-
-  isIdle(): boolean { return this.running === 0; }
 
   /** After the browser died: the one that takes its place is held as the last one was, before it opens anything of the app's. */
   private async wallAgain(): Promise<void> {
@@ -256,14 +260,17 @@ export class AgentBrowserDriver implements BrowserDriver {
 
   constructor(opts: {
     cli: CliRunner; rawCli?: CliRunner; guardCli?: CliRunner; onClosed?: () => Promise<void>;
-    initScript?: AssembledInitScript; control?: SessionControl; killer?: (reason: ClosedReason) => Promise<CloseAndKillResult>;
+    initScript?: AssembledInitScript; control?: SessionControl; killer?: (reason: ClosedReason, atOnce?: boolean) => Promise<CloseAndKillResult>;
     /** Opens an address with headers, past the command line and so past its log and the process list. */
     headerOpener?: (url: string, headers: Readonly<Record<string, string>>) => Promise<void>;
     /** Connects the wall at the browser's network layer (`network-guard.ts`), once the browser runs. Absent: there is only the in-page guard (a unit test's driver). */
     networkGuard?: () => Promise<NetworkGuard>;
     /** Every text a picture of the page shows (`shown-text.ts`), read past the command line and so past its log. */
     textReader?: () => Promise<string[]>;
+    /** Brings a tab to the front (`cdp.ts`). */
+    toFront?: (targetId: string) => Promise<void>;
   }) {
+    this.toFront = opts.toFront;
     this.connectWall = opts.networkGuard;
     this.control = opts.control;
     this.bare = { cli: opts.cli, guardCli: opts.guardCli };
@@ -287,6 +294,20 @@ export class AgentBrowserDriver implements BrowserDriver {
     if (opts.killer !== undefined) this.forceClose = (reason = 'cancelled_by_close') => this.forceCloseNow(reason);
   }
 
+  private readonly toFront: ((targetId: string) => Promise<void>) | undefined;
+
+  /**
+   * Before a picture. A tab that a page opened stands in front of the one the browser is on, and Chrome draws nothing new for a page that is behind: a picture of it is waited for
+   * until the time is up (0.45.1). Not by agent-browser's own `tab t1`, which forgets every ref. A tab that can't be brought there is left to the picture to tell of.
+   */
+  private async inFront(): Promise<void> {
+    if (this.toFront === undefined) return;
+    const tabs = (await this.unlogged.run<{ tabs?: Array<{ active?: unknown; targetId?: unknown }> } | null>(['tab']).catch(() => null))?.tabs;
+    if (!Array.isArray(tabs) || tabs.length < 2) return;
+    const here = tabs.find((t) => t.active === true)?.targetId;
+    if (typeof here === 'string') await this.toFront(here).catch(() => undefined);
+  }
+
   /** Present only when the driver can reach its browser beside the command line (`createAgentBrowserDriver`). See BrowserDriver.shownText. */
   shownText?: () => Promise<string[]>;
 
@@ -299,12 +320,13 @@ export class AgentBrowserDriver implements BrowserDriver {
     this.forcedHow = undefined;
     const attempt = (async (): Promise<CloseAndKillResult> => {
       this.pageMayHaveChanged();
+      const atOnce = this.mustEndAtOnce();
       this.control?.shutDown(reason);
       const wall = this.wallNow;
-      if (wall !== undefined) await wall.ending();
+      if (wall !== undefined && !atOnce) await wall.ending();
       let result: CloseAndKillResult;
       try {
-        result = await this.killer!(reason);
+        result = await this.killer!(reason, atOnce);
       } catch (err) {
         result = { how: 'not_killed', killed: [], detail: err instanceof Error ? err.message : String(err) };
       }
@@ -401,9 +423,23 @@ export class AgentBrowserDriver implements BrowserDriver {
     return (await this.cli.run<{ url: string }>(['get', 'url'])).url;
   }
 
-  private async read(data: AgentSnapshotData): Promise<A11ySnapshot> {
+  /**
+   * The page as `data` has it. Where that is a dialog alone, the whole page is read again and taken in its place: agent-browser (0.45.1) leaves out what is behind an `aria-modal` box unless
+   * it is asked for by a selector, and a check that a text is there, or is not, is about the page.
+   */
+  private async read(first: AgentSnapshotData): Promise<A11ySnapshot> {
     const changes = this.changes;
-    const snap = parseSnapshot(data, await this.addressOf((data as { origin?: unknown } | null)?.origin));
+    let data = first;
+    let covered: A11ySnapshot['covered'];
+    const before = typeof first?.snapshot === 'string' ? lonelyDialogs(first.snapshot) : 0;
+    if (before > 0) {
+      const whole = await this.cli.run<AgentSnapshotData>(['snapshot', '-s', 'html']);
+      const after = lonelyDialogs(whole.snapshot);
+      const modal = after === 0 ? undefined : (await (this.guardCli ?? this.rawCli).run<{ result?: unknown } | null>(['eval', MODAL_BOX_SCRIPT]).catch(() => null))?.result;
+      covered = coveredBy(before, after, modal);
+      data = { ...whole, origin: whole.origin ?? first.origin };
+    }
+    const snap: A11ySnapshot = { ...parseSnapshot(data, await this.addressOf((data as { origin?: unknown } | null)?.origin)), ...(covered !== undefined ? { covered } : {}) };
     this.lastRead = { snap, at: Date.now(), changes };
     return snap;
   }
@@ -411,37 +447,19 @@ export class AgentBrowserDriver implements BrowserDriver {
   async snapshot(opts: SnapshotOptions = {}): Promise<A11ySnapshot> {
     const last = this.lastRead;
     if (opts.maxAgeMs !== undefined && last !== undefined && last.changes === this.changes && Date.now() - last.at <= opts.maxAgeMs) return last.snap;
-    // A plain `snapshot`, not `-c`: the compact tree drops most page text (see parseSnapshot). The refs map is the same.
-    return this.read(await this.cli.run<AgentSnapshotData>(['snapshot']));
-  }
-
-  /**
-   * agent-browser 0.27.0 clicks and hovers at the middle of the element's box, wherever that is, and says it was done: below the window, or scrolled out of its own pane, nothing is
-   * there to be hit. So an element that is out of sight is brought into view first, and a page that scrolls smoothly is given time to get there. One that shows stays where it is:
-   * scrolling closes many menus.
-   */
-  private async bringIntoView(target: string): Promise<void> {
-    const { guardCli } = this;
-    if (guardCli === undefined) return; // a unit test's driver, with no command line for page programs
-    // An element that is gone has no box, and the action itself says that best.
-    const selector = await this.selectorFor(target).catch(() => undefined);
-    const boxNow = (): Promise<Partial<Box> | null> => (selector === undefined ? Promise.resolve(null) : this.cli.run<Partial<Box> | null>(['get', 'box', selector]).catch(() => null));
-    let box = await boxNow();
-    if (selector === undefined || box === null || isInSight(box, await guardCli.run<{ result?: unknown } | null>(['eval', viewportScript({ annotations: [{ box }] })]))) return;
-    await this.cli.run(['scrollintoview', selector]);
-    box = {};
-    for (const until = Date.now() + SCROLL_MS; Date.now() < until;) {
-      await new Promise((r) => setTimeout(r, 100));
-      const before: Partial<Box> = box;
-      box = await boxNow();
-      if (box === null || (box.x === before.x && box.y === before.y)) return;
+    // A plain `snapshot`, not `-c`: the plain tree is the one with everything (see parseSnapshot). The refs map is the same.
+    // A page that moves on by itself while it is read is an error (0.45.1): the one it moved to is read then.
+    for (let again = 0; ; again++) {
+      try { return await this.read(await this.cli.run<AgentSnapshotData>(['snapshot'])); } catch (err) {
+        if (again >= 5 || !(err instanceof Error) || !/The document changed while the snapshot was being captured/.test(err.message)) throw err;
+        await new Promise((r) => setTimeout(r, 100));
+      }
     }
   }
 
   async dispatch(event: EngineEvent): Promise<void> {
     this.pageMayHaveChanged();
     try {
-      if ((event.kind === 'click' || event.kind === 'hover') && event.target?.ref !== undefined) await this.bringIntoView(event.target.ref);
       if (event.kind === 'fill' && String(event.payload ?? '') === '' && await this.clearByKey(event)) return;
       await this.cli.run(eventToArgv(event));
     } finally {
@@ -450,7 +468,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   /**
-   * Empties a field as a person does: focus, select all, Backspace. agent-browser's own `fill` with nothing to type (0.27.0) only sets the value by script, and an app that
+   * Empties a field as a person does: focus, select all, Backspace. agent-browser's own `fill` with nothing to type (0.45.1) only sets the value by script, and an app that
    * keeps the value itself (React) then sees no change. False where the text could not be selected (a field in another site's frame): the caller fills as before.
    */
   private async clearByKey(event: EngineEvent): Promise<boolean> {
@@ -497,6 +515,7 @@ export class AgentBrowserDriver implements BrowserDriver {
       await this.onClosed?.().catch(() => undefined);
       return;
     }
+    if (this.forceClose !== undefined && this.mustEndAtOnce()) { await this.forceClose('cancelled_by_close'); return; }
     const wall = this.wallNow;
     if (wall !== undefined) await wall.ending();
     try {
@@ -508,11 +527,11 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   /**
-   * Emulate a device: any agent-browser device name (`set device "iPhone 15"`: viewport, scale, mobile flag and user
-   * agent, but not touch, which 0.27.0 has no way to give: it is that phone's size in Chrome), or a plain viewport (`set viewport w h scale`, also used for Desktop and custom sizes). Call it BEFORE
+   * Emulate a device: any agent-browser device name (`set device "iPhone 15"`: viewport, scale, mobile flag, user
+   * agent and touch: it is that phone's size in Chrome, with touch, and never the phone's own browser), or a plain viewport (`set viewport w h scale`, also used for Desktop and custom sizes). Call it BEFORE
    * sign-in so the whole session has the device's user agent; it may also be called again mid-session. An unknown name
    * is refused by agent-browser, with the list of supported names in its message. A custom size's `mobile`, `touch`
-   * and `userAgent` cannot be set on 0.27.0 (a named device carries the first and the last): `userAgent` is applied as a request
+   * and `userAgent` cannot be set on 0.45.1 (a named device carries all three): `userAgent` is applied as a request
    * header, and whatever could not be applied is listed in `notes`. Returns the viewport the browser reports.
    */
   async setDevice(device: DeviceSpec): Promise<DeviceViewport> {
@@ -532,8 +551,8 @@ export class AgentBrowserDriver implements BrowserDriver {
       if (!ok(device.width, w) || !ok(device.height, h) || !ok(scale, sc)) throw new Error('setDevice: the viewport is outside the allowed limits');
       want = { width: Math.round(device.width), height: Math.round(device.height), scale, mobile: false };
       argv = ['set', 'viewport', String(want.width), String(want.height), String(want.scale)];
-      if (device.mobile === true) notes.push("mobile emulation is not available for a custom size on agent-browser 0.27.0; use a named device such as 'iPhone 15'");
-      if (device.touch === true) notes.push('touch emulation is not available on agent-browser 0.27.0, for a named device either: the page gets mouse events');
+      if (device.mobile === true) notes.push("mobile emulation is not available for a custom size; use a named device such as 'iPhone 15'");
+      if (device.touch === true) notes.push("touch is not available for a custom size; use a named device such as 'iPhone 15', which is that phone's size in Chrome, with touch");
       userAgent = device.userAgent;
     }
     this.pageMayHaveChanged();
@@ -558,7 +577,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   /**
    * Colour scheme, reduced motion, geolocation and offline mode, changeable at any time.
    * `set media` replaces the scheme and the reduced-motion flag together, so both are sent each time; asking for
-   * reduced motion off without a scheme resets the scheme to light. Geolocation cannot be cleared on 0.27.0.
+   * reduced motion off without a scheme resets the scheme to light. Geolocation cannot be cleared (0.45.1).
    */
   async setEmulation(settings: EmulationSettings): Promise<EmulationResult> {
     this.pageMayHaveChanged();
@@ -573,7 +592,7 @@ export class AgentBrowserDriver implements BrowserDriver {
       if (settings.reducedMotion !== undefined) applied.push(`reducedMotion=${String(settings.reducedMotion)}`);
       if (settings.colorScheme === undefined && scheme === undefined) unsupported.push('colorScheme was not set before, so reduced motion was applied with the light scheme');
     }
-    if (settings.geolocation === null) unsupported.push('geolocation cannot be cleared on agent-browser 0.27.0');
+    if (settings.geolocation === null) unsupported.push('geolocation cannot be cleared once it is set');
     else if (settings.geolocation !== undefined) {
       const { latitude, longitude } = settings.geolocation;
       if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) throw new Error('setEmulation: geolocation is out of range');
@@ -589,7 +608,7 @@ export class AgentBrowserDriver implements BrowserDriver {
 
   /**
    * Set a native date, time or date-time field. `fill`, `type` and `keyboard type` all leave these
-   * fields empty (verified on 0.27.0), so each segment is focused by its ref and its digits are pressed one key at a
+   * fields empty on 0.27.0 (0.45.1's `fill` sets them by script, past the keys an app may listen for), so each segment is focused by its ref and its digits are pressed one key at a
    * time (`A` or `P` for AM/PM). The refs must come from the latest snapshot. The caller re-reads the segments from
    * the next snapshot; this method does not verify them.
    */
@@ -820,7 +839,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   private readonly sentSeen = new Set<string>();
 
   /**
-   * What the tabs the browser is not on have sent that its log does not have: once a new tab is open, 0.27.0 no longer hears the one before (`request-guard.ts`). Each is gone to,
+   * What the tabs the browser is not on have sent that its log does not have: once a new tab is open, 0.45.1 no longer hears the one before (`request-guard.ts`). Each is gone to,
    * asked, and left again. A write of both the log and the list is one write when it has the same method, address and (nearly) time.
    */
   private async sentByOtherTabs(list: ReadonlyArray<Record<string, unknown>>): Promise<Array<Record<string, unknown>>> {
@@ -871,12 +890,12 @@ export class AgentBrowserDriver implements BrowserDriver {
       .map((f) => ({ method: f.method, url: f.url, resourceType: 'Document', ...(f.at !== undefined ? { timestamp: f.at } : {}) }));
   }
 
-  /** Console messages and uncaught page errors, scrubbed (`console`, `errors`). `clear` empties the console afterwards (page errors cannot be cleared on 0.27.0). */
+  /** Console messages and uncaught page errors, scrubbed (`console`, `errors`). `clear` empties both afterwards. */
   async readConsole(opts: { clear?: boolean } = {}): Promise<ConsoleRead> {
     const c = await this.cli.run<{ messages?: unknown } | null>(['console']).catch(() => null);
     const e = await this.cli.run<{ errors?: unknown } | null>(['errors']).catch(() => null);
     this.noteNewTabForms(c?.messages);
-    if (opts.clear === true) await this.cli.run(['console', '--clear']).catch(() => undefined);
+    if (opts.clear === true) await this.runMany([['console', '--clear'], ['errors', '--clear']]).catch(() => undefined);
     // The init script's own lines are Hoʻike's report, not the app's console.
     const own = splitInitScriptLines(c?.messages, this.lines).rest;
     const messages = (Array.isArray(own) ? (own as Array<Record<string, unknown>>) : []).slice(-200).map((m) => ({
@@ -913,8 +932,8 @@ export class AgentBrowserDriver implements BrowserDriver {
 
   /**
    * Abort every request to these URLs for the rest of the session (`network route <url> --abort`). agent-browser
-   * 0.27.0 matches a route against the FULL request URL, either exactly or by prefix when the pattern ends in `*`
-   * (verified against real Chrome); a leading `**`, a leading `*` and a `*` in the middle match nothing. So an
+   * matches a route against the FULL request URL, by prefix when the pattern ends in `*`
+   * (verified against real Chrome), and one with no wildcard matches any address that has it in it. So an
    * origin-relative glob (`/api/billing/*`, or the same with a leading any-origin `**` before the slash) is turned
    * into a prefix of the current page's origin, and a glob with a wildcard anywhere but the end is NOT applied. `applied` is true only when every glob
    * was translated and routed; otherwise the ones that could be are still applied and the caller reports it.
@@ -948,7 +967,7 @@ export class AgentBrowserDriver implements BrowserDriver {
 
   /**
    * Check and update the in-page request guard (`request-guard.ts`). The guard itself is registered when the browser starts: agent-browser
-   * 0.27.0 has no `addinitscript` command, only the `--init-script` flag of the first command of a session, which `createAgentBrowserDriver` passes
+   * has no `addinitscript` command, only the `--init-script` flag of the first command of a session, which `createAgentBrowserDriver` passes
    * (through `AGENT_BROWSER_INIT_SCRIPTS`) so the script runs in every document of the session before any page script. This call runs the same script in the
    * current page: it answers `updated` when the init script was already there, and that is the proof the guard is live for the pages to come. `installed`
    * means this document had no guard, so the browser was started without one (a reused session): `applied` is false and the caller refuses the browser.
@@ -1018,7 +1037,7 @@ export class AgentBrowserDriver implements BrowserDriver {
    * The address a link would go to, read via `agent-browser get attr <ref> href` without clicking, and
    * resolved against the current page URL (hrefs are often relative).
    *
-   * The CLI's JSON shape for `get attr` is NOT pinned (the 0.27.0 README and skill docs show the command
+   * The CLI's JSON shape for `get attr` is NOT pinned (the README and skill docs show the command
    * but no output), so this fails closed:
    *  - a genuinely absent attribute (null, undefined, "" / blank, `{ value: null }`) returns undefined
    *    ("no address", e.g. a button), and the click may proceed;
@@ -1046,6 +1065,7 @@ export class AgentBrowserDriver implements BrowserDriver {
     const dir = await mkdtemp(join(tmpdir(), 'hoike-shot-'));
     try {
       const path = join(dir, 'shot.png');
+      await this.inFront();
       await this.cli.run(['screenshot', path]);
       const bytes = new Uint8Array(await readFile(path));
       const dims = pngSize(bytes);
@@ -1067,7 +1087,7 @@ export class AgentBrowserDriver implements BrowserDriver {
     return { width, height, deviceScaleFactor: typeof scale === 'number' ? scale : 1 };
   }
 
-  private obs: { dir: string; startMs: number; seenErrors: string[] } | undefined;
+  private obs: { dir: string; startMs: number } | undefined;
 
   /**
    * Start watching one recorded step: drain whatever the last step left in the console and error buffers, then
@@ -1078,13 +1098,10 @@ export class AgentBrowserDriver implements BrowserDriver {
   async beginObservation(): Promise<void> {
     const dir = await mkdtemp(join(tmpdir(), 'hoike-har-'));
     try {
-      const [page, , errors, har] = await this.runMany([['snapshot'], ['console', '--clear'], ['errors'], ['network', 'har', 'start']]);
+      const [page, , , har] = await this.runMany([['snapshot'], ['console', '--clear'], ['errors', '--clear'], ['network', 'har', 'start']]);
       if (page?.ok) await this.read(page.data as AgentSnapshotData).catch(() => undefined);
-      // `errors --clear` does NOT clear in 0.27.0 (verified against real Chrome: the same error comes back on the next
-      // read), so remember what is already there and report only what a step adds.
-      const seenErrors = errorKeys(errors?.ok ? (errors.data as { errors?: unknown } | null)?.errors : undefined);
       if (!har?.ok) throw new Error(har?.error ?? 'the network record did not start');
-      this.obs = { dir, startMs: Date.now(), seenErrors };
+      this.obs = { dir, startMs: Date.now() };
     } catch (err) {
       await rm(dir, { recursive: true, force: true });
       this.obs = undefined;
@@ -1107,7 +1124,7 @@ export class AgentBrowserDriver implements BrowserDriver {
     let harRead = false;
     try {
       const harPath = obs ? join(obs.dir, 'step.har') : undefined;
-      const answers = await this.runMany([...(harPath !== undefined ? [['network', 'har', 'stop', harPath]] : []), ['console'], ['errors', '--clear'], ['console', '--clear']]).catch((): BatchItem[] => []);
+      const answers = await this.runMany([...(harPath !== undefined ? [['network', 'har', 'stop', harPath]] : []), ['console'], ['errors'], ['console', '--clear'], ['errors', '--clear']]).catch((): BatchItem[] => []);
       let at = 0;
       if (harPath !== undefined && answers[at++]?.ok === true) {
         try {
@@ -1118,7 +1135,7 @@ export class AgentBrowserDriver implements BrowserDriver {
       const c = answers[at++];
       if (c?.ok) messages = (c.data as { messages?: unknown } | null)?.messages;
       const e = answers[at++];
-      if (e?.ok) errors = withoutSeen((e.data as { errors?: unknown } | null)?.errors, obs?.seenErrors ?? []);
+      if (e?.ok) errors = (e.data as { errors?: unknown } | null)?.errors;
     } finally {
       if (obs) await rm(obs.dir, { recursive: true, force: true });
     }
@@ -1163,6 +1180,7 @@ export class AgentBrowserDriver implements BrowserDriver {
       ...((wall?.reads ?? knownReads).length > 0 ? { knownReads: wall?.reads ?? knownReads } : {}),
       ...(hasShim || dialogs.length > 0 ? { dialogs } : {}),
       ...(other.length > 0 ? { initEvents: other } : {}),
+      ...((wall?.gaps.length ?? 0) > 0 ? { guardGaps: wall!.gaps } : {}),
       ...(harRead ? {} : { networkUnavailable: true as const }),
     };
   }
@@ -1192,7 +1210,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   async elementBoxes(): Promise<ElementBoxes> {
     const dir = await mkdtemp(join(tmpdir(), 'hoike-boxes-'));
     try {
-      // Two commands, not a batch: inside a batch agent-browser 0.27.0 reads the screenshot's one path as a selector ("Element not found").
+      await this.inFront();
       const data = await this.cli.run<{ annotations?: unknown }>(['screenshot', '--annotate', join(dir, 'annotated.png')]);
       // The hit test is a page program, so it goes by the trusted command line, as the layout probe does: the typed path may still run only the
       // fixed size probe, which is all that a driver built without that line (never one the app starts) reads.
@@ -1218,17 +1236,6 @@ function withoutRefused(network: ReplayRequest[], refused: ReadonlyArray<{ metho
   return out;
 }
 
-/** The longest a page that scrolls smoothly is waited for before a click. */
-const SCROLL_MS = 3_000;
-
-/** Does the page show the element there, with the middle of its box in the window? `seen`: what `viewportScript` answered of that one box. */
-function isInSight({ x = 0, y = 0, width = 0, height = 0 }: Partial<Box>, seen: { result?: unknown } | null): boolean {
-  if (!Array.isArray(seen?.result)) return false;
-  const [w, h, shown] = seen.result as [number, number, unknown];
-  const [cx, cy] = [x + width / 2, y + height / 2];
-  return cx >= 0 && cy >= 0 && cx < w && cy < h && Array.isArray(shown) && shown[0] === true;
-}
-
 /** The console markers read when the driver was given no init script (a unit test's fake CLI): the built-in parts', for the guard's and the shim's lines. */
 const DEFAULT_LINES: readonly ConsoleLine[] = assembleInitScript(builtinInitParts({ requestGuard: { origins: [], blockUnsafe: false, allowUnsafePaths: [], deniedProcedures: [], deniedPaths: [] } }), { role: 'anonymous', readOnly: true, deviceClass: 'laptop', origins: [] }).lines;
 
@@ -1251,26 +1258,9 @@ function absoluteAddress(value: unknown): string | undefined {
   }
 }
 
-/** A stable key per page error, to tell one already seen from a new one. */
-function errorKeys(list: unknown): string[] {
-  return Array.isArray(list) ? list.map((e) => { const o = (e ?? {}) as Record<string, unknown>; return `${String(o['text'])}|${String(o['line'])}|${String(o['column'])}`; }) : [];
-}
-
-/** The errors in `list` that were not already in `seen` (each seen one is used up once). */
-function withoutSeen(list: unknown, seen: string[]): unknown {
-  if (!Array.isArray(list)) return list;
-  const left = [...seen];
-  return list.filter((e) => {
-    const key = errorKeys([e])[0]!;
-    const at = left.indexOf(key);
-    if (at >= 0) { left.splice(at, 1); return false; }
-    return true;
-  });
-}
-
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
-/** Parses annotate + eval output; throws when the shape is not what 0.27.0 returns (callers treat that as "no boxes"). */
+/** Parses annotate + eval output; throws when the shape is not what 0.45.1 returns (callers treat that as "no boxes"). */
 export function readBoxes(data: { annotations?: unknown } | null | undefined, viewport: { result?: unknown } | null | undefined): ElementBoxes {
   const vp = viewport?.result;
   if (!Array.isArray(vp) || !num(vp[0]) || !num(vp[1])) throw new Error('unrecognised viewport from agent-browser eval');
@@ -1293,7 +1283,7 @@ export function readBoxes(data: { annotations?: unknown } | null | undefined, vi
 }
 
 /**
- * The prefix pattern agent-browser 0.27.0 can match for a route glob, or undefined when it cannot be matched:
+ * The prefix pattern a route glob is given to agent-browser as, or undefined when it is none:
  * - an absolute address ending in `*` or `**`: a prefix, used as is;
  * - an origin-relative path (`/api/billing/*`), with or without a leading any-origin `**` before its first slash:
  *   joined to `origin`;
@@ -1357,10 +1347,10 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
   registerSessionControl(session, control);
   // The browser that must be closed from outside. One killer for the whole driver: it marks the session closed (no later command runs, so none
   // can start a new daemon), kills what is in flight, runs `close` with a short limit, and kills the process tree when it does not answer.
-  const killer = (reason: ClosedReason): Promise<CloseAndKillResult> => {
+  const killer = (reason: ClosedReason, atOnce?: boolean): Promise<CloseAndKillResult> => {
     control.shutDown(reason);
     // The watchdog has waited 13 s or more already, so its `close` gets less time than a person's `close_session` does (5 s).
-    return closeAndKill({ session, binary: program, env: opts.env ?? process.env, closeTimeoutMs: reason === 'cancelled_by_close' ? 5_000 : 2_000 });
+    return closeAndKill({ session, binary: program, env: opts.env ?? process.env, closeTimeoutMs: reason === 'cancelled_by_close' ? 5_000 : 2_000, atOnce: atOnce === true });
   };
   const wdTimes = opts.watchdog === false ? undefined : { ...DEFAULT_WATCHDOG, ...(opts.watchdog ?? {}) };
   let driver: AgentBrowserDriver | undefined;
@@ -1382,10 +1372,11 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
     guardCli,
     ...(guarded ? {
       networkGuard: async () => startNetworkGuard({
-        cdpUrl: await cdpUrl(), initScript: assembled.source, idle: () => driver?.isIdle() === true,
+        cdpUrl: await cdpUrl(), initScript: assembled.source,
         onLost: (died) => { if (control.closed === undefined) driver?.wallLost(died); },
       }),
     } : {}),
+    toFront: async (targetId) => bringToFront(await cdpUrl(), targetId),
     textReader: async () => {
       const page = (await guardCli.run<{ result?: unknown } | null>(['eval', WHICH_PAGE]))?.result;
       return readShownText(await cdpUrl(), String(page));
