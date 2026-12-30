@@ -22,7 +22,7 @@ export interface NamedSecretsOptions {
   secrets: SecretStore;
   /** The origins the browser may be on now: no secret is typed anywhere else. */
   allowedOrigins: () => readonly string[];
-  /** Hoʻike's own runner: a site is confirmed in Settings, not on this computer. Changes only what a refusal says. */
+  /** Hoʻike's own runner: a site is confirmed on the environment’s Test accounts tab, not on this computer. Changes only what a refusal says. */
   hosted?: boolean;
   /** False once typing is over (a live session, and Hoʻike's own runner, after the sign-in): the values stay for redaction only. Absent: always open. */
   typing?: () => boolean;
@@ -93,7 +93,7 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
     const origin = originOf(snap.url) ?? 'this page';
     const its = secret.origins ?? [];
     if (!its.includes(origin) || !allowedOrigins().includes(origin)) {
-      throw new RunnerSaid(`the secret ${name} is not typed on ${origin}: ${its.includes(origin) ? 'this job may not go there' : hosted === true ? 'no Admin confirmed that site for it, in Settings, Roles and test accounts'
+      throw new RunnerSaid(`the secret ${name} is not typed on ${origin}: ${its.includes(origin) ? 'this job may not go there' : hosted === true ? 'no Admin confirmed that site for it, on the environment’s Test accounts tab'
         : `nobody confirmed that site for it on this runner’s computer. If it is yours, run there: hoike-runner secrets confirm ${name}`}`);
     }
     // A field inside a frame is in the frame's document, whose origin the page's address does not tell.

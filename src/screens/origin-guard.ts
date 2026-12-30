@@ -68,7 +68,7 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
     const check = await inner.detectBotCheck().catch(() => undefined);
     if (check?.found === true) throw new BotCheckError(check.signal ?? 'a challenge');
   };
-  /** An address the adapter refuses outright (a protected account's pages), on top of the environment's origins. */
+  /** An address the adapter refuses outright, on top of the environment's origins. */
   const refused = (what: string, url: string): void => {
     const why = refuse?.(url);
     if (why !== undefined) throw new GuardRefusedError(`${what} was refused: ${why}`);
@@ -118,7 +118,7 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
       }
       const snap = await inner.snapshot(opts);
       lastUrl = snap.url;
-      // A page the browser reached by itself (a row that navigates by script, a redirect) is still a protected account's page: it is sent back, not read on.
+      // A page the browser reached by itself (a row that navigates by script, a redirect) is still refused: it is sent back, not read on.
       const why = refuse?.(snap.url);
       if (why !== undefined) {
         forget();

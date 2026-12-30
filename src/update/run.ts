@@ -35,7 +35,7 @@ export function autoUpdateOf(env: NodeJS.ProcessEnv, dir: string | undefined): (
 /** The line that updates this runner by hand: `hoike-runner update` for the one setup started; else the setup command again. */
 export function manualUpdateOf(dir: string | undefined): string {
   if (dir !== undefined && allProducts(dir).length > 0) return 'hoike-runner update';
-  return 'stop this runner, copy the command in Hoʻike (Settings, Runners) and run it again';
+  return 'stop this runner, copy the command in Hoʻike (on Runners) and run it again';
 }
 
 export interface InPlaceDeps {

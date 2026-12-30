@@ -64,7 +64,7 @@ describe('the auto-update setting', () => {
   it('names the update command for the runner setup started, or the setup command for one it didn’t', () => {
     product('shop');
     expect(manualUpdateOf(configDirOf({}, home))).toBe('hoike-runner update');
-    expect(manualUpdateOf(undefined)).toMatch(/Settings, Runners/);
+    expect(manualUpdateOf(undefined)).toMatch(/on Runners/);
   });
 });
 

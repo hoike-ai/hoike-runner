@@ -80,7 +80,7 @@ describe('a job that needs a site nobody confirmed', () => {
   });
 
   it('is refused by Hoʻike’s own runner too: it holds the sites with the values', () => {
-    expect(cannotSignIn({ signIn: signIn([]), target: { baseUrl: EVIL } }, 'hosted', held(SITE))).toMatch(/collect\.evil\.test: nobody confirmed that site.*An Admin confirms it in Settings/);
+    expect(cannotSignIn({ signIn: signIn([]), target: { baseUrl: EVIL } }, 'hosted', held(SITE))).toMatch(/collect\.evil\.test: nobody confirmed that site.*An Admin confirms it on the environment’s Test accounts tab/);
     expect(cannotSignIn({ signIn: signIn([IDP]), target }, 'hosted', held(SITE))).toContain(IDP);
     expect(cannotSignIn({ signIn: signIn([IDP]), target }, 'hosted', held(SITE, IDP))).toBeUndefined();
   });

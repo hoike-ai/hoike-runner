@@ -136,10 +136,10 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
     say(everything ? `${toDo}:` : `${toDo}, run this there, in your project’s folder:`);
     say(setupCommand([...records.values()], hoike, current, !everything));
   } else {
-    say(`${toDo}, copy the current setup command in Hoʻike, under Settings › Runners, at ${hoike}`);
+    say(`${toDo}, copy the current setup command in Hoʻike, on Runners, at ${hoike}`);
     if (!everything) say('Add --runner-only to it to set up the runner alone, leaving Claude Code as it is.');
   }
-  if (everything) say('Your product, journeys and results are still in Hoʻike. An admin can delete the product in Settings, General.');
+  if (everything) say('Your product, journeys and results are still in Hoʻike. An admin can delete the product in Settings › Product.');
   return ok ? 0 : 1;
 }
 
@@ -280,7 +280,7 @@ function keySteps(deps: UninstallDeps, dir: string, records: Map<string, Product
         if (got === 'revoked') say(`Revoked and deleted the runner key for ${of}`);
         else if (got === 'gone') say(`Deleted the runner key for ${of} (Hoʻike had already revoked it, or no longer knows it)`);
         else {
-          say(`Deleted the runner key for ${of} from this computer, but it is still active: Hoʻike ${got === 'unreached' ? 'couldn’t be reached to revoke it' : 'wasn’t asked to revoke it'}. Revoke it in ${origin ?? 'Hoʻike'}, Settings → Runners.`);
+          say(`Deleted the runner key for ${of} from this computer, but it is still active: Hoʻike ${got === 'unreached' ? 'couldn’t be reached to revoke it' : 'wasn’t asked to revoke it'}. Revoke it in ${origin ?? 'Hoʻike'}, on Runners.`);
         }
         return true;
       },
@@ -369,8 +369,8 @@ function claudeSteps(deps: UninstallDeps): Step[] {
       run: async () => {
         const got = origin !== undefined ? await revoke(deps.fetch, origin, held.token) : 'unreached';
         if (got === 'revoked') say('Revoked Claude Code’s access token');
-        else if (got === 'gone') say(`Claude Code’s access token was not one of setup’s still active. If it is listed in ${origin!}, Settings → Access tokens, revoke it there.`);
-        else say(`Claude Code’s access token is still active: Hoʻike couldn’t be reached to revoke it. Revoke it in ${origin ?? 'Hoʻike'}, Settings → Access tokens.`);
+        else if (got === 'gone') say(`Claude Code’s access token was not one of setup’s still active. If it is listed in ${origin!}, Settings › Connections, revoke it there.`);
+        else say(`Claude Code’s access token is still active: Hoʻike couldn’t be reached to revoke it. Revoke it in ${origin ?? 'Hoʻike'}, Settings › Connections.`);
         return true;
       },
     });

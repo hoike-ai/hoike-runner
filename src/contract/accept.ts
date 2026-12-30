@@ -81,7 +81,7 @@ export async function acceptJob(raw: unknown, ctx: AcceptContext): Promise<Accep
     if (job.target.previewAccess !== undefined) return refused('invalid', 'Hoʻike\'s own runner has no secret that opens a protected preview: only the customer\'s own runner does.');
     // An exception to "no writes" is a way to write. The hosted runner takes none, but for the calls a customer said only read, on hosts that customer proved are theirs.
     const verified = (job.safety.verifiedHosts ?? []).map(bareHost);
-    if (rules.readCalls.length > 0 && !rules.origins.every((o) => verified.includes(hostOf(o)!))) return refused('writes_not_allowed', 'Hoʻike\'s own runner sends the calls listed as only reading only where every address is verified. Verify them in Settings › General, or use your own runner.');
+    if (rules.readCalls.length > 0 && !rules.origins.every((o) => verified.includes(hostOf(o)!))) return refused('writes_not_allowed', 'Hoʻike\'s own runner sends the calls listed as only reading only where every address is verified. Verify them on the environment’s Settings tab, or use your own runner.');
     if (!rules.everyPath || rules.ignoredPaths.length > 0) return refused('writes_not_allowed', 'Hoʻike\'s own runner refuses every write on every path, and this job makes an exception.');
     // Its values are for the sign-in alone: a step of the journey that typed one would put it in a picture. The customer's own runner types them in steps.
     if ((job.kind === 'journey' || job.kind === 'sweep') && JSON.stringify(job.work.steps).includes('{{secret.'))return refused('invalid', `${HOSTED_STEP_SECRETS}.`);

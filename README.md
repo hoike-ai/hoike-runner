@@ -28,7 +28,7 @@ npx -y -p agent-browser@0.45.1 -p https://codeload.github.com/hoike-ai/hoike-run
 3. Adds the product to this computer's one runner and starts it, so it keeps going after the terminal closes and comes back after a restart, when you log in. One runner serves every product set up on the computer, from any Hoʻike (a local one too): each product keeps its own key and app address, its own connection to its Hoʻike, and its own secrets, and they share one limit on jobs at once (`HOIKE_RUNNER_CONCURRENCY`, default 1). Setup for a second product adds it to the runner's config (`~/.config/hoike-runner/runner.json`) and starts the runner again once; it never makes a second runner. On macOS the runner is a LaunchAgent (`~/Library/LaunchAgents/ai.hoike.runner.plist`); on Linux a systemd user unit (`~/.config/systemd/user/hoike-runner.service`). The service runs `hoike-runner start` and names no key: the runner reads each product's key from its file. Where `systemctl --user` isn't available (or no service can be registered), setup says so and runs it as a background process, which a restart ends. `hoike-runner status` lists every product it serves, with its Hoʻike, app address and when it last asked for work, and says whether it runs, whether it is registered and whether auto-update is on. `hoike-runner stop` stops it and unregisters it; `hoike-runner stop --product <key>` stops serving that product alone (setup for it again serves it again). Its log is `~/.config/hoike-runner/logs/runner.log`, each line starting with the product it is about. On Linux, to have it start at boot without anyone logging in: `loginctl enable-linger`.
 
    A computer set up when each product had a runner of its own (`ai.hoike.runner.<name>.plist`, `hoike-runner-<name>.service`) is moved to the one runner the next time setup or `hoike-runner update` runs, or when an old runner starts as this release: the products and their keys go into the one config (no key is lost or changed), the one runner starts, and only then are the old services taken away.
-4. Adds Hoʻike's MCP server to Claude Code for this folder only (local scope, in your own Claude Code settings, never in the project), with an access token for that one product as its `Authorization` header. Claude Code then never runs a sign-in of its own, and its tools work on that product. The token is handed to `claude mcp add-json` on its standard input, so it is never printed and never in a process list. It acts as the person who approved, lasts 90 days, and is listed in Hoʻike under Settings, Access tokens as "Claude Code on <this computer's name>", where you can revoke it. When it runs out or is revoked, run setup again. Without Claude Code, setup asks for no token and says to run it with `--agent-only` where Claude Code is.
+4. Adds Hoʻike's MCP server to Claude Code for this folder only (local scope, in your own Claude Code settings, never in the project), with an access token for that one product as its `Authorization` header. Claude Code then never runs a sign-in of its own, and its tools work on that product. The token is handed to `claude mcp add-json` on its standard input, so it is never printed and never in a process list. It acts as the person who approved, lasts 90 days, and is listed in Hoʻike under Settings › Connections as "Claude Code on <this computer's name>", where you can revoke it. When it runs out or is revoked, run setup again. Without Claude Code, setup asks for no token and says to run it with `--agent-only` where Claude Code is.
 5. Starts Claude Code in the folder with a first prompt. With `--no-launch` it doesn't; restart Claude Code in this folder, then say: continue Hoʻike setup.
 
 **Claude Code on one computer, your app on another.** Run the same command on each, with one flag:
@@ -36,7 +36,7 @@ npx -y -p agent-browser@0.45.1 -p https://codeload.github.com/hoike-ai/hoike-run
 - `--agent-only` on the computer with Claude Code: steps 1, 4 and 5 (no runner, no runner key).
 - `--runner-only` on the computer next to your app: steps 1 to 3 (Claude Code is left alone).
 
-Running it again is safe: it keeps the key it has (unless the key file can be read by others, or Hoʻike no longer takes it; then it signs in again), leaves a running runner alone, replaces the service if the command it runs has changed, and never adds a second one. Claude Code's token is kept while Claude Code still connects with it for the same product; otherwise setup signs in again for a new one. A new sign-in revokes no token: one you no longer use can be revoked in Hoʻike, Settings, Access tokens.
+Running it again is safe: it keeps the key it has (unless the key file can be read by others, or Hoʻike no longer takes it; then it signs in again), leaves a running runner alone, replaces the service if the command it runs has changed, and never adds a second one. Claude Code's token is kept while Claude Code still connects with it for the same product; otherwise setup signs in again for a new one. A new sign-in revokes no token: one you no longer use can be revoked in Hoʻike, Settings › Connections.
 
 In another folder, `setup` without `--product` asks you to approve the computer again, and if you pick a product it already has a working key for, it keeps that key: no new one is made. To say which keys it has, it sends Hoʻike their SHA-256 hashes, never the keys.
 
@@ -56,7 +56,7 @@ All of them list what they will remove and ask first; `--yes` skips the question
 
 ## Start the runner yourself, with a key
 
-You need Node 22 or newer, git, Google Chrome (or Chromium), and your app running. Hoʻike's Settings, Runners page gives you this command with your key and addresses filled in. Paste it into a terminal on macOS or Linux:
+You need Node 22 or newer, git, Google Chrome (or Chromium), and your app running. Hoʻike's Runners page gives you this command with your key and addresses filled in. Paste it into a terminal on macOS or Linux:
 
 ```sh
 HOIKE_RUNNER_KEY='hoike_rnk_your_key' \
@@ -111,7 +111,7 @@ jobs:
             hoike-runner run --product 'your-product' --environment 'Staging' --wait
 ```
 
-The job proves which repository it is with its own identity token, for a repository listed in Hoʻike's Settings, Builds and CI. For any other repository, leave out `permissions` and give the step the product's CI signing secret as `HOIKE_CI_SECRET`.
+The job proves which repository it is with its own identity token, for a repository listed in Hoʻike's Settings › Connections. For any other repository, leave out `permissions` and give the step the product's CI signing secret as `HOIKE_CI_SECRET`.
 
 In GitLab, with the signing secret as a masked CI/CD variable named `HOIKE_CI_SECRET`:
 

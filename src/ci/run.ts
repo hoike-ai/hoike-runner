@@ -21,7 +21,7 @@ export const RUN_USAGE = 'usage: hoike-runner run --product <key> --environment 
   + `  --timeout            with --wait: how many minutes to wait, 1 to ${String(MAX_MINUTES)}. Default ${String(DEFAULT_MINUTES)}.\n`
   + '  --allow-unavailable  exit 0 with a warning when Hoʻike can’t be reached or the run can’t finish. A failed journey still exits 1.\n'
   + '\nExit codes: 0 passed (without --wait: started), 1 a journey failed, 2 could not finish, Hoʻike can’t be reached, or the setup needs fixing.\n'
-  + '\nIn GitHub Actions the job needs `permissions: { id-token: write }`, and its repository listed in Settings, Builds and CI. Other CI systems,\n'
+  + '\nIn GitHub Actions the job needs `permissions: { id-token: write }`, and its repository listed in Settings › Connections. Other CI systems,\n'
   + 'or a repository that isn’t listed, set HOIKE_CI_SECRET to the product’s CI signing secret.\n';
 
 export interface PipelineDeps {

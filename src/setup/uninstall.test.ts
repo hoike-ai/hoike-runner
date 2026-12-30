@@ -134,7 +134,7 @@ describe('the command uninstall prints to set up again', () => {
   const pointed = (out: string): void => {
     expect(out).not.toContain('tar.gz');
     expect(out).not.toContain('npx');
-    expect(out).toContain(`Settings › Runners, at ${HOIKE}`);
+    expect(out).toContain(`on Runners, at ${HOIKE}`);
   };
 
   it.each([['--yes'], ['--everything', '--yes']])('has the package Hoʻike runs now, asked for before the key is revoked (%s)', async (...argv) => {
@@ -147,7 +147,7 @@ describe('the command uninstall prints to set up again', () => {
     expect((w.calls[0]!.body as { runner: Record<string, unknown> }).runner).not.toHaveProperty('source');
   });
 
-  it('points to Settings, Runners, with no command, when Hoʻike can’t be reached', async () => {
+  it('points to Runners, with no command, when Hoʻike can’t be reached', async () => {
     installed();
     const w = world({}, { offline: true });
     await runUninstall(w.deps);
@@ -285,7 +285,7 @@ describe('hoike-runner uninstall', () => {
     expect(said('claude.args')).toContain('mcp remove hoike --scope local');
     expect(existsSync(join(bin, 'entry'))).toBe(false);
     expect(existsSync(join(project, '.hoike'))).toBe(false);
-    expect(w.lines.at(-1)).toContain('can delete the product in Settings, General');
+    expect(w.lines.at(-1)).toContain('can delete the product in Settings › Product');
     expect(w.out()).not.toContain('--runner-only');
     expect(w.out()).not.toContain(TOKEN);
   });
@@ -307,8 +307,8 @@ describe('hoike-runner uninstall', () => {
     const w = world({ argv: ['--everything', '--yes'] }, { offline: true });
     expect(await runUninstall(w.deps)).toBe(0);
     expect(existsSync(join(config, 'keys', `${NAME}.key`))).toBe(false);
-    expect(w.out()).toContain(`still active: Hoʻike couldn’t be reached to revoke it. Revoke it in ${HOIKE}, Settings → Runners.`);
-    expect(w.out()).toContain(`Revoke it in ${HOIKE}, Settings → Access tokens.`);
+    expect(w.out()).toContain(`still active: Hoʻike couldn’t be reached to revoke it. Revoke it in ${HOIKE}, on Runners.`);
+    expect(w.out()).toContain(`Revoke it in ${HOIKE}, Settings › Connections.`);
   });
 
   it('keeps the secrets file when the secure store won’t delete, and exits 1', async () => {

@@ -133,7 +133,7 @@ describe('hoike-runner start', () => {
       }),
     });
     expect(await t.run()).toBe(77);
-    const after = t.said.slice(1).map((l) => (/isn’t accepting runners/.test(l) ? 'off' : /Can’t reach/.test(l) ? 'down' : /^Connected/.test(l) ? 'ok' : /refused this runner’s key.*Settings > Runners/.test(l) ? 'key' : l));
+    const after = t.said.slice(1).map((l) => (/isn’t accepting runners/.test(l) ? 'off' : /Can’t reach/.test(l) ? 'down' : /^Connected/.test(l) ? 'ok' : /refused this runner’s key.*in Hoʻike, on Runners/.test(l) ? 'key' : l));
     expect(after).toEqual(['off', 'down', 'ok', 'off', 'key']);
     expect(t.said.join('\n')).not.toMatch(/claim failed|RequestRefused/);
   });

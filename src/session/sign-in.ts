@@ -63,7 +63,7 @@ export function cannotSignIn(job: { signIn: SignIn; target: Pick<Job['target'], 
   if (sites.length === 0) return undefined;
   const not = [...new Set(sites.flatMap(unconfirmed))];
   const said = `may not type ${not.join(' or ')} on ${sites.join(' or ')}: nobody confirmed ${sites.length === 1 ? 'that site' : 'those sites'} for ${not.length === 1 ? 'it' : 'them'}`;
-  if (keyType === 'hosted') return `Hoʻike's own runner ${said}. An Admin confirms ${sites.length === 1 ? 'it' : 'them'} in Settings, Roles and test accounts`;
+  if (keyType === 'hosted') return `Hoʻike's own runner ${said}. An Admin confirms ${sites.length === 1 ? 'it' : 'them'} on the environment’s Test accounts tab`;
   return `this runner ${said} on its computer. Check with whoever set up sign-in that ${sites.length === 1 ? 'it is' : 'they are'} yours. Then run there: `
     + (by.product !== undefined ? confirmLine(signIn.role, by.product) : `hoike-runner secrets confirm ${not.join(' ')}`);
 }

@@ -78,7 +78,7 @@ describe('the network record of a read-only step', () => {
       expect(v.failed!.actual).toBe(v.unscoped!.actual);
       return v.unscoped!.actual;
     };
-    expect(why('POST', '/api/search')).toContain('adds `POST /api/search` in Settings › Runs and test data › Calls that only read');
+    expect(why('POST', '/api/search')).toContain('adds `POST /api/search` in Settings › Product › Calls that only read');
     expect(why('POST', `/api/users/${['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'abcdefghijklmnop'].join('.')}/search`)).toContain('adds `POST /api/users/:id/search` in');
     for (const other of [why('DELETE', '/api/books/1'), why('POST', '/api/search', 'identity provider pages are read-only'), why('POST', `/${'a/'.repeat(150)}`)]) expect(other).not.toContain('Calls that only read');
   });

@@ -25,7 +25,7 @@ describe('scrubCommand', () => {
 
   it('redacts secrets in every other argument, and keeps the rest readable', () => {
     const open = ['open', 'https://x.test/m/abcdef?token=abc123'];
-    // What follows a segment the environment names (Settings › General) is a secret; without the setting an ordinary path stays readable.
+    // What follows a segment the environment names (the environment’s Settings tab) is a secret; without the setting an ordinary path stays readable.
     const named = withSecretPathSegments(['m'], () => scrubCommand(open));
     expect(named[1]).toContain('https://x.test/m/');
     expect(named[1]).not.toContain('abcdef');

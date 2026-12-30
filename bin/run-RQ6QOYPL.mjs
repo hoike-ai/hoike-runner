@@ -12,7 +12,7 @@ import"./chunk-U3YXRBWJ.mjs";import{randomUUID as randomUUID2}from"node:crypto";
 
 Exit codes: 0 passed (without --wait: started), 1 a journey failed, 2 could not finish, Ho\u02BBike can\u2019t be reached, or the setup needs fixing.
 
-In GitHub Actions the job needs \`permissions: { id-token: write }\`, and its repository listed in Settings, Builds and CI. Other CI systems,
+In GitHub Actions the job needs \`permissions: { id-token: write }\`, and its repository listed in Settings \u203A Connections. Other CI systems,
 or a repository that isn\u2019t listed, set HOIKE_CI_SECRET to the product\u2019s CI signing secret.
 `,BUSY=new Set(["run_in_progress","queue_full"]),ALLOW="allow-unavailable";async function runPipeline(argv,deps){let{say}=deps;if(argv.includes("--help")||argv.includes("-h"))return say(RUN_USAGE),0;try{return await run(argv,deps)}catch(err){return err instanceof Unavailable?argv.includes(`--${ALLOW}`)?(say(`Warning: ${err.message} This step passes because of --${ALLOW}: nothing says the app works.`),0):(say(err.message),2):(say(err instanceof Error?err.message:String(err)),2)}}async function run(argv,deps){let{env,say}=deps,fetcher=deps.fetch??fetch,now=deps.now??Date.now,sleep=deps.sleep??(ms=>new Promise(r=>setTimeout(r,ms))),flags=flagsOf(argv,{valued:["product","environment","journeys","version","timeout","hoike"],switches:["wait",ALLOW]});if(typeof flags=="string")throw new Setup(`${flags}
 ${RUN_USAGE}`);let{product,environment}=flags.values,wait=flags.on.has("wait");if(product===void 0||environment===void 0)throw new Setup(`Name the product with --product and the environment with --environment.

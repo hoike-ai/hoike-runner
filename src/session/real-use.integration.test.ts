@@ -83,7 +83,7 @@ describe.skipIf(!AB_BIN)('a read-only session on an app on localhost, in a real 
     await done(s, 'execute', { steps: [{ event: { kind: 'navigate', payload: '/' } }] });
     const b = await done(s, 'execute', { continueOnFailure: true, steps: [{ event: { kind: 'click' }, targetName: 'Add a book' }, { event: { kind: 'navigate', payload: '/new' }, wait: { for: { kind: 'text', contains: 'made none' } } }] });
     expect(b.outcomes.map((o) => o.status)).toEqual(['fail', 'fail']);
-    expect(b.outcomes[1]!.reason).toContain('adds `POST /api/projects` in Settings › Runs and test data › Calls that only read');
+    expect(b.outcomes[1]!.reason).toContain('adds `POST /api/projects` in Settings › Product › Calls that only read');
     expect(b.outcomes[1]!.reason).toContain('If the page works without this call, add guards');
     const c = await done(s, 'execute', { steps: [{ event: { kind: 'navigate', payload: '/new?again=1' }, guards: { 'failed-request': 'warn', 'unscoped-write': 'warn' }, wait: { for: { kind: 'text', contains: 'made none' } } }] });
     expect(c.outcomes.map((o) => o.status), JSON.stringify(reasons(c))).toEqual(['pass']);

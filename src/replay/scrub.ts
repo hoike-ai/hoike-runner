@@ -49,7 +49,7 @@ const decoded = (s: string): string => {
 const TOKEN_RUN = /[A-Za-z0-9_\-.~+=]{8,}/g;
 const UUID_ANYWHERE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /**
- * The path segments whose next segment is a secret whatever it looks like, on the environment being worked on (Settings › General): links whose
+ * The path segments whose next segment is a secret whatever it looks like, on the environment being worked on (the environment’s Settings tab): links whose
  * tokens are shorter than anything the shape rule would take for one. Lower case; a segment is matched whole.
  */
 const secretAfter = new AsyncLocalStorage<ReadonlySet<string>>();

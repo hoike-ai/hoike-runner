@@ -51,8 +51,8 @@ export interface WritePolicy {
    */
   requestGuard?(input: { role: string }): RequestGuardSpec | undefined;
   /**
-   * An address that no browser may load: the reason, or undefined when it may (one that names a protected account, so no session opens it). Applied to every navigation,
-   * link click, raw address and page the browser has moved to.
+   * An address that no browser may load: the reason, or undefined when it may (one the adapter's rules refuse). Applied to every navigation, link click,
+   * raw address and page the browser has moved to. A product's protected accounts are not among these rules: that list only tells agents what to stay out of.
    */
   refusedAddress?(url: string): string | undefined;
 }

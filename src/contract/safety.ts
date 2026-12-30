@@ -302,7 +302,7 @@ export function writeModeVerdict(mode: ContractWriteMode, at: { from: 'job' | 'd
   if (at.keyType === 'hosted') {
     const verified = new Set((at.verifiedHosts ?? []).map(bareHost));
     const proved = at.origins.length > 0 && at.origins.every((o) => { const h = hostOf(o); return h !== undefined && verified.has(h); });
-    if (mode !== 'open' || at.from !== 'job' || !proved) return { ok: false, why: 'Hoʻike\'s own runner changes data only for a journey, and only where the domain of every address is verified. Verify them in Settings › General, or use your own runner.' };
+    if (mode !== 'open' || at.from !== 'job' || !proved) return { ok: false, why: 'Hoʻike\'s own runner changes data only for a journey, and only where the domain of every address is verified. Verify them on the environment’s Settings tab, or use your own runner.' };
   }
   const live = at.origins.find((o) => siteMarking(o, at.settings) === 'live');
   if (live !== undefined) return { ok: false, why: `${live} is marked as a live site, so the runner only looks at it.` };

@@ -165,7 +165,7 @@ async function setup(deps: SetupDeps): Promise<number> {
       if (works === false) { say('Hoʻike no longer takes the runner key this computer has (it was revoked). Signing in again for a new one.'); record = undefined; }
       else key = stored.key;
     } else if (!stored.missing) {
-      say(`Not using the stored runner key: ${stored.problem} Signing in again for a new one; revoke the old key in Hoʻike, Settings, Runners.`);
+      say(`Not using the stored runner key: ${stored.problem} Signing in again for a new one; revoke the old key in Hoʻike, on Runners.`);
       record = undefined;
     } else {
       record = undefined;
@@ -294,7 +294,7 @@ async function setup(deps: SetupDeps): Promise<number> {
   }
   if (token !== undefined) setAgentProduct(dir, hoike, deps.cwd, productKey!);
   if (added.already) say('Hoʻike is already added to Claude Code for this folder.');
-  else if (token !== undefined) say(`Added Hoʻike to Claude Code for this folder, for ${productName ?? 'this product'} only. Its access is listed in Hoʻike, Settings, Access tokens, as “Claude Code on ${plain(deps.hostname)}${productName ? ` · ${plain(productName)}` : ''}”.`);
+  else if (token !== undefined) say(`Added Hoʻike to Claude Code for this folder, for ${productName ?? 'this product'} only. Its access is listed in Hoʻike, Settings › Connections, as “Claude Code on ${plain(deps.hostname)}${productName ? ` · ${plain(productName)}` : ''}”.`);
   else say('Added Hoʻike to Claude Code for this folder. It asks you to sign in to Hoʻike the first time it uses it.');
 
   if (!options.launch) {

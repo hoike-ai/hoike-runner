@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { SchemaOf } from './parts.js';
 
-// The lists of calls to the app that a person keeps in Settings, each line written as `POST /api/books/:id/search`: a method and the call's whole path, where `:name` stands for one
+// The lists of calls to the app that a person keeps in Settings › Product, each line written as `POST /api/books/:id/search`: a method and the call's whole path, where `:name` stands for one
 // segment, whatever it is. There are two, and both are read and compared by what is here. Hoʻike never works a call out from an address: one that is stopped is named, so that a
 // person can add it.
 //   - `read` (a product's "Calls that only read"): calls whose method could write, which a person said only read. A read-only run always lets them through.

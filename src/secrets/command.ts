@@ -258,7 +258,7 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
   const several = names.length > 1;
   const intro = byRole ? `${plan.needs[0]!.roleName} signs in to ${plan.products[0]!.key} with ${names.join(', ')}, on:` : `${labelOf(names[0]!)} would go to:`;
   if (!await agreed(intro, sites, several ? 'Type these values there, and nowhere else?' : 'Type it there, and nowhere else?', deps)) {
-    say(`${NOTHING_SAVED} A value is kept only with every site it is needed on. If a site is wrong, correct it in Hoʻike (Settings, General, or the role’s sign-in steps), then run this again.`);
+    say(`${NOTHING_SAVED} A value is kept only with every site it is needed on. If a site is wrong, correct it in Hoʻike (the environment’s Settings tab, or the role’s sign-in steps), then run this again.`);
     return 1;
   }
   // Every value is asked for before any is kept. In a role's set, Enter keeps the one that is there.

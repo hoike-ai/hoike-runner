@@ -144,14 +144,14 @@ const asSetting = (w: ClassifiedRequest): string | undefined => {
 function readCallHint(writes: ClassifiedRequest[]): string {
   const calls = [...new Set(writes.filter((x) => x.method === 'POST' && x.blocked === true && x.why === READ_ONLY).flatMap((x) => asSetting(x) ?? []))].slice(0, 5);
   if (calls.length === 0) return '';
-  return `. If ${calls.length === 1 ? 'it only reads' : 'they only read'}, an Admin adds ${calls.map((c) => `\`${c}\``).join(' and ')} in Settings › Runs and test data › Calls that only read (on Hoʻike’s runner, verify the domain too)`;
+  return `. If ${calls.length === 1 ? 'it only reads' : 'they only read'}, an Admin adds ${calls.map((c) => `\`${c}\``).join(' and ')} in Settings › Product › Calls that only read (on Hoʻike’s runner, verify the domain too)`;
 }
 
 /** What a step says of a live connection the browser did not open, or undefined. The list a person keeps has no line for a socket, so a line with its path stands for it. */
 export function socketWarning(paths: readonly string[] | undefined): string | undefined {
   if (paths === undefined || paths.length === 0) return undefined;
   const lines = paths.slice(0, 5).flatMap((path) => asSetting({ method: 'POST', path, class: 'unscoped' }) ?? []);
-  return plain(`the page asked for ${paths.length === 1 ? 'a live connection (WebSocket)' : 'live connections (WebSocket)'} to ${paths.slice(0, 5).join(', ')}, and a read-only browser opens none${lines.length > 0 ? `. If the page needs ${paths.length === 1 ? 'it and it only reads' : 'them and they only read'}, an Admin adds ${lines.map((l) => `\`${l}\``).join(' and ')} in Settings › Runs and test data › Calls that only read` : ''}`, 400);
+  return plain(`the page asked for ${paths.length === 1 ? 'a live connection (WebSocket)' : 'live connections (WebSocket)'} to ${paths.slice(0, 5).join(', ')}, and a read-only browser opens none${lines.length > 0 ? `. If the page needs ${paths.length === 1 ? 'it and it only reads' : 'them and they only read'}, an Admin adds ${lines.map((l) => `\`${l}\``).join(' and ')} in Settings › Product › Calls that only read` : ''}`, 400);
 }
 
 /** A page may create something by being opened, so what it sent by itself is refused too. Where the page is fine without it, the step can say so. */

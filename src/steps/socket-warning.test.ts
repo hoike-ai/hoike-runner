@@ -8,7 +8,7 @@ describe('a live connection a read-only browser did not open', () => {
     expect(socketWarning([])).toBeUndefined();
     const said = socketWarning(['/live/socket'])!;
     expect(said).toContain('a live connection (WebSocket) to /live/socket, and a read-only browser opens none');
-    expect(said).toMatch(/`POST \/live\/socket` in Settings › Runs and test data › Calls that only read/);
+    expect(said).toMatch(/`POST \/live\/socket` in Settings › Product › Calls that only read/);
     expect(said).not.toContain(SOCKET);
     expect(NO_SOCKET).toMatch(/read-only/);
   });

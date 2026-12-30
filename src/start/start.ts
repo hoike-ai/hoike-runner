@@ -394,7 +394,7 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
   } catch (err) {
     if (err instanceof KeyRefused) {
       log(one
-        ? 'Hoʻike refused this runner’s key: it was revoked, or it is wrong or incomplete. Make a new one in Settings > Runners and run the new command.'
+        ? 'Hoʻike refused this runner’s key: it was revoked, or it is wrong or incomplete. Make a new one in Hoʻike, on Runners, and run the new command.'
         : 'Hoʻike refused this product’s runner key: it was revoked, or it is wrong. The runner goes on for the other products. Run setup for this one again for a new key.');
       return 77;
     }

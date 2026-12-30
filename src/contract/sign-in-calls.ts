@@ -14,7 +14,7 @@ export function blockedCallsWords(calls: readonly string[]): string {
   }
   if (named.length === 0) return '';
   const one = named.length === 1;
-  return ` The app tried to send ${named.map((c) => `\`${c}\``).join(', ')} while signing in, and Hoʻike stopped ${one ? 'it' : 'them'}. If ${one ? 'it is' : 'they are'} part of signing in, an Admin adds ${one ? 'it' : 'them'} to the role’s sign-in calls, in Settings › Roles and test accounts.`;
+  return ` The app tried to send ${named.map((c) => `\`${c}\``).join(', ')} while signing in, and Hoʻike stopped ${one ? 'it' : 'them'}. If ${one ? 'it is' : 'they are'} part of signing in, an Admin adds ${one ? 'it' : 'them'} to the role’s sign-in calls, in Library › Roles.`;
 }
 
 export function blockedCallsIn(reason: string | undefined): string[] {
