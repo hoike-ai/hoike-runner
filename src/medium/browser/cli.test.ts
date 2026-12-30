@@ -224,10 +224,8 @@ describe('raw policy', () => {
 });
 
 describe('saved sessions (PW1)', () => {
-  it('the driver may save and load a state at a whole path, and nothing else of `state`; `raw` may not touch it at all', () => {
-    expect(() => assertAllowedArgs(['state', 'save', '/home/u/.config/hoike-runner/sessions/.a.state'], { allowEval: false })).not.toThrow();
-    expect(() => assertAllowedArgs(['state', 'load', '/home/u/.config/hoike-runner/sessions/.a.state'], { allowEval: false })).not.toThrow();
-    for (const args of [['state', 'list'], ['state', 'clear', '--all'], ['state', 'save', 'relative.json'], ['state', 'load', '/a', '--extra'], ['state', 'show', '/a']]) {
+  it('go past the command line (`storage-state.ts`): neither the driver nor `raw` may use `state`', () => {
+    for (const args of [['state', 'save', '/tmp/x.json'], ['state', 'load', '/tmp/x.json'], ['state', 'list']]) {
       expect(() => assertAllowedArgs(args, { allowEval: false }), args.join(' ')).toThrow(AgentBrowserRefusedError);
     }
     expect(() => assertRawAllowed(['state', 'save', '/tmp/x.json'])).toThrow(AgentBrowserRefusedError);

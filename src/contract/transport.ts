@@ -5,7 +5,7 @@ import { idSchema, originSchema, sha256Schema, timeSchema } from './parts.js';
 import { jobEventSchema } from './result.js';
 import { MIN_SECRET_LENGTH } from './safety.js';
 import { sessionAnswerSchema, sessionCommandSchema } from './session.js';
-import { secretRef } from './sign-in.js';
+import { MAX_OWN_SITES, secretRef } from './sign-in.js';
 import { CONTRACT_VERSION } from './version.js';
 
 // The messages under `/runner/v1`. Shapes only. The key is in the `Authorization` header,
@@ -142,6 +142,19 @@ export type SessionRequest = z.infer<typeof sessionRequestSchema>;
 export type SessionResponse = z.infer<typeof sessionResponseSchema>;
 
 /**
+ * A runner asks this before it keeps the session a person made (`own_sign_in`), with the job's lease: Hoʻike notes it, or says why it can't be used (`refused`). Until `keep` the runner
+ * writes nothing, so a refusal leaves nothing behind, and the session of before as it was. `followed` and `sites` are as in the job's result.
+ */
+export const ownSignInRequestSchema = z.object({ contract, ...lease, followed: z.array(originSchema).max(MAX_OWN_SITES), sites: z.array(originSchema).max(MAX_OWN_SITES) }).strict();
+export const ownSignInResponseSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('keep') }).strict(),
+  z.object({ state: z.literal('refused'), reason: z.string().min(1).max(2000) }).strict(),
+  z.object({ state: z.literal('lost') }).strict(),
+]);
+export type OwnSignInRequest = z.infer<typeof ownSignInRequestSchema>;
+export type OwnSignInResponse = z.infer<typeof ownSignInResponseSchema>;
+
+/**
  * The secrets a customer's runner needs for the roles it may sign in as: names only, each with the role and product that need it, so the runner can say at start which ones it
  * lacks. Hoʻike never learns which ones it has. A hosted key is told none: its values come with each lease.
  */
@@ -161,6 +174,62 @@ export const signInNeedSchema = z.object({
 export const signInNamesResponseSchema = z.object({ roles: z.array(signInNeedSchema).max(500) }).strict();
 export type SignInNeed = z.infer<typeof signInNeedSchema>;
 export type SignInNamesResponse = z.infer<typeof signInNamesResponseSchema>;
+
+/** The most a runner says of why it takes no work, and Hoʻike of why something didn't happen. */
+const MAX_REASON = 500;
+
+/**
+ * What the account says now of the product a key is for. Setup asks each time it runs, and a runner that is going every half minute, so neither goes on with a name or an address
+ * that was changed. `waitingFor`: why the runner takes no work at the moment, in its own words; Hoʻike passes it on to whoever waits for that runner. Absent: nothing holds it up.
+ */
+export const accountRequestSchema = z.object({ contract, waitingFor: z.string().min(1).max(MAX_REASON).optional() }).strict();
+export const accountProductSchema = z.object({
+  id: idSchema, key: z.string().min(1).max(200), name: z.string().min(1).max(1000),
+  /** The address a runner of the person's own opens for it. Absent: it has none, and Hoʻike opens the product itself. */
+  app: z.string().url().max(2000).regex(/^https?:/, 'must be an http or https address').optional(),
+}).strict();
+/** The sessions that people made on this runner and that the product still uses, by role and environment. The runner deletes any other it keeps for the product. */
+export const ownSessionsSchema = z.array(z.object({ role: z.string().min(1).max(100), environment: idSchema }).strict()).max(5_000);
+export type OwnSessions = z.infer<typeof ownSessionsSchema>;
+/** Both are absent for a key that is for no one product: a whole workspace's, or Hoʻike's own runner's. */
+export const accountResponseSchema = z.object({ product: accountProductSchema.optional(), ownSessions: ownSessionsSchema.optional() }).strict();
+export type AccountProduct = z.infer<typeof accountProductSchema>;
+export type AccountResponse = z.infer<typeof accountResponseSchema>;
+
+/**
+ * Setup's proof that the runner can open the product's address, asked with the runner's own key: Hoʻike has that runner open it, as a visitor. `checking`: it is still going on,
+ * and asking again waits for the same check.
+ */
+export const reachCheckRequestSchema = z.object({ contract, waitMs: z.number().int().min(0).max(RUNNER_LIMITS.claimWaitMs) }).strict();
+export const reachCheckResponseSchema = z.object({
+  state: z.enum(['reached', 'not_reached', 'no_runner', 'not_checked', 'checking']),
+  address: z.string().max(2000).optional(),
+  reason: z.string().max(2000).optional(),
+  /** How long the page took to open. */
+  seconds: z.number().min(0).optional(),
+  /** The runner has no working browser: nothing is known of the address. */
+  browserFailed: z.literal(true).optional(),
+}).strict();
+export type ReachCheckResponse = z.infer<typeof reachCheckResponseSchema>;
+
+/**
+ * Setup's first journey: a visitor opens the product's public pages, on the key's own runner, and changes nothing. Without `journeyRunId` it is started, or the one that is going
+ * is answered; with it, that one is read. The request has no other field: what is opened, where and as whom is Hoʻike's to say.
+ */
+export const visitorJourneyRequestSchema = z.object({ contract, journeyRunId: idSchema.optional() }).strict();
+export const visitorJourneyResponseSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('refused'), reason: z.string().max(2000) }).strict(),
+  z.object({
+    state: z.enum(['going', 'passed', 'failed', 'stopped']),
+    journeyRunId: idSchema,
+    /** Where to watch it, and read it afterward. Absent: this Hoʻike has no public address. */
+    url: z.string().url().max(2000).optional(),
+    seconds: z.number().min(0).optional(),
+    /** Why it failed, or stopped before it could say. */
+    reason: z.string().max(2000).optional(),
+  }).strict(),
+]);
+export type VisitorJourneyResponse = z.infer<typeof visitorJourneyResponseSchema>;
 
 /** A picture to upload. There is no field for a key or a file name: Hoʻike chooses where it goes. */
 const uploadFile = z.object({

@@ -133,7 +133,7 @@ export async function appAnswers(app: URL, opts: { timeoutMs?: number; fetch?: t
     if (timeout.aborted) return { ok: false, problem: `Something is listening at ${app.origin}, but it did not answer within ${String(Math.max(1, Math.round(timeoutMs / 1000)))} seconds. Is your app stuck or still starting?` };
     const cause = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
     const code = typeof cause === 'string' ? cause : '';
-    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return { ok: false, problem: `This computer can’t find ${app.hostname}. Check the address after --app.` };
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return { ok: false, problem: `This computer can’t find ${app.hostname}. Check that this is your app’s address.` };
     if (/CERT|SSL|TLS/.test(code)) return { ok: false, problem: `${app.origin} answered with a certificate this computer doesn’t trust (${code}). If your app also serves http, use that address; or trust the certificate (for example with mkcert, and NODE_EXTRA_CA_CERTS).` };
     return { ok: false, problem: `Nothing is answering at ${app.origin}. Is your app running, on that port?` };
   }
@@ -145,18 +145,24 @@ const pause = (ms: number, signal: AbortSignal): Promise<void> => new Promise((r
   signal.addEventListener('abort', done, { once: true });
 });
 
-/** Resolves true once the app answers, false if `signal` aborts first. Says what is wrong when it changes, and nothing while all is well. */
-export async function waitForApp(app: URL, opts: { signal: AbortSignal; log: (line: string) => void; check?: (app: URL) => Promise<AppCheck>; sleep?: (ms: number, signal: AbortSignal) => Promise<void> }): Promise<boolean> {
+/** Resolves true once the app answers, false if `signal` aborts first. Says what is wrong when it changes, and nothing while all is well. `onProblem` is told the same, and undefined once it answers. */
+export async function waitForApp(app: URL, opts: { signal: AbortSignal; log: (line: string) => void; onProblem?: (problem: string | undefined) => void; check?: (app: URL) => Promise<AppCheck>; sleep?: (ms: number, signal: AbortSignal) => Promise<void> }): Promise<boolean> {
   const check = opts.check ?? ((a: URL): Promise<AppCheck> => appAnswers(a, { signal: opts.signal }));
   let said: string | undefined;
   while (!opts.signal.aborted) {
     const answer = await check(app);
     if (opts.signal.aborted) break;
     if (answer.ok) {
-      if (said !== undefined) opts.log(`Your app is answering at ${app.origin}.`);
+      if (said !== undefined) {
+        opts.log(`Your app is answering at ${app.origin}.`);
+        opts.onProblem?.(undefined);
+      }
       return true;
     }
-    if (answer.problem !== said) opts.log(`${answer.problem} No work will start until it answers; I’ll keep checking. Press Ctrl+C to stop.`);
+    if (answer.problem !== said) {
+      opts.log(`${answer.problem} No work will start until it answers; I’ll keep checking. Press Ctrl+C to stop.`);
+      opts.onProblem?.(answer.problem);
+    }
     said = answer.problem;
     await (opts.sleep ?? pause)(3_000, opts.signal);
   }

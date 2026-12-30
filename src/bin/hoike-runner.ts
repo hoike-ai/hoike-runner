@@ -16,15 +16,17 @@ import { savedSessionsOf } from '../secrets/saved-sessions.js';
 import { liveSecrets } from '../secrets/live.js';
 import type { SecretStore } from '../secrets/store.js';
 import { serve } from '../serve/serve.js';
+import { appAnswers, findChrome, thisMachine } from '../start/preflight.js';
 import { startRunner, UPDATED, type Served } from '../start/start.js';
 import { describeError } from '../serve/describe-error.js';
 import { logBehind } from '../serve/stopped-log.js';
+import { takeAccount } from '../setup/account.js';
 import { appDirOf, installApp, installedParts, launchOf, stagedCopy, switchToStaged } from '../setup/app.js';
 import { claudeCode } from '../setup/claude.js';
 import { allProducts, configDirOf, foldOldProductsWaiting, noteClaim, readKeyFile, runnerLogOf } from '../setup/files.js';
 import { capLog } from '../setup/log-cap.js';
 import { storedNodes } from '../setup/stored-node.js';
-import type { RunnerUpdate, SignInNeed } from '../contract/index.js';
+import type { AccountProduct, RunnerUpdate, SignInNeed } from '../contract/index.js';
 import { crashed, endOf, markPending, markWorking, readInstalls, skip, skippedWhy, startOf, stopAsked, unskip } from '../update/installs.js';
 import { CONFIG_WAIT_MS, LockBusy, lockFileOf, takeLock, unlock, waitForLock, withLockSync } from '../update/lock.js';
 import { heldJobs, take, writeJobs, type HeldJob } from '../start/requests.js';
@@ -38,7 +40,8 @@ import { FULL_SPEED_AFTER_MS, ONE, launchdServices, runCommand, SERVICE_MARK, se
 import { runSetup, runStatus, runStop, servedOf, SETUP_USAGE } from '../setup/setup.js';
 import { runUninstall } from '../setup/uninstall.js';
 
-// hoike-runner setup   on your own computer, in your project: signs in through the browser, keeps the key, starts the runner in the background, adds Hoʻike to Claude Code
+// hoike-runner setup   on your own computer, in your project: signs in through the browser, keeps the key, adds Hoʻike and its skill to Claude Code, starts the runner in the
+//                      background, and shows that it works: the runner opens the app, and a visitor's journey runs. With no terminal, the outcome is one line of JSON on standard output
 // hoike-runner stop [--product <key>] | status   the runner setup started: one per computer, serving every product set up on it
 // hoike-runner start   with no arguments and no key: the one runner, serving every product in its config (what setup's service runs)
 // hoike-runner uninstall [--everything] [--keep-secrets] [--yes]   takes off this computer what setup put on it
@@ -88,8 +91,8 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log, BUILD);
   // Asked for, the usage is the answer; otherwise it says what was wrong.
   const asked = command === undefined || command === '--help' || command === '-h';
-  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-launch] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set --role <role> --product <key> | secrets confirm --role <role> --product <key> | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>] | run --product <key> --environment <name> [--wait] [--help]\n'
-    + '\n  setup                    adds the product to this computer’s one runner, which serves every product set up here, and starts it.\n'
+  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set --role <role> --product <key> | secrets confirm --role <role> --product <key> | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>] | run --product <key> --environment <name> [--wait] [--help]\n'
+    + '\n  setup                    connects this folder, adds the product to this computer’s one runner, which serves every product set up here, and shows that it works.\n'
     + '  setup --no-auto-update   the runner doesn’t install Hoʻike’s new releases by itself; it says when one is available. --auto-update turns it on again.\n'
     + '  stop --product <key>     the runner stops serving that product and goes on for the others. Without --product it stops.\n'
     + '  update                   installs Hoʻike’s current runner release now and starts the runner again.\n'
@@ -246,6 +249,8 @@ async function setupCommand(command: 'setup' | 'stop' | 'status' | 'uninstall' |
   return runSetup({
     argv, env, cwd: process.cwd(), home, hostname: hostname(), say, fetch, runner, moveOld: () => moveOld(), claude: claudeCode(env, home),
     sleep: pause, now: () => Date.now(),
+    out: (line) => { process.stdout.write(`${line}\n`); }, ask: process.stdin.isTTY === true ? (prompt) => askShown(prompt) : undefined,
+    browser: () => findChrome(thisMachine(env)), appAnswers: (app) => appAnswers(app),
     // Holding the computer's lock: an update, or another setup, may be installing a copy too.
     install: ({ stage }) => withLockSync(dir, () => installApp({ home, env, script: SCRIPT, node: process.execPath, exec: npmCommand, stage })),
     switchStaged: () => { switchStaged(env, home); },
@@ -384,6 +389,7 @@ async function runStart(argv: string[]): Promise<number> {
     // The one runner is asked, through files in its config folder, to serve what its config says now, and to start again as a new copy between jobs.
     ...(configMode ? {
       reread: fromConfig,
+      takeAccount: async (p: Served, now: AccountProduct) => (p.place === undefined ? [] : takeAccount(one.dir, p.place, now, pause)),
       requests: { take: () => take(one.dir) },
       held: (jobs: HeldJob[]) => { try { writeJobs(one.dir, jobs); } catch { /* only for `update --now` */ } },
       restartWanted: () => stagedCopy(started, home),

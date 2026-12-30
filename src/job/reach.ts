@@ -8,6 +8,7 @@ import { isLoginWall } from '../net/login-wall.js';
 import { isAllowedUrl } from '../net/origin.js';
 import { sentElsewhere } from '../net/refused-address.js';
 import { scrubAddress } from '../replay/scrub.js';
+import { serverErrorOf } from '../session/page-status.js';
 import { browserStopped, ranOutOfTime, type Load } from '../session/stopped.js';
 
 // A `reach` job: opens the environment's address as a visitor and says whether it got there, and if not, why, in words for a person. It clicks nothing and keeps no picture.
@@ -29,9 +30,6 @@ export interface ReachJobDeps {
   /** Told the browser's own error, for this computer's log. */
   heard?: (err: unknown) => void;
 }
-
-/** The page's own answer: 0 when the browser can't say. */
-const STATUS = `(function () { var n = performance.getEntriesByType('navigation')[0]; return n && n.responseStatus ? n.responseStatus : 0; })()`;
 
 async function look(job: ReachJob, deps: ReachJobDeps): Promise<ReachResult> {
   const { driver } = deps;
@@ -59,11 +57,8 @@ async function look(job: ReachJob, deps: ReachJobDeps): Promise<ReachResult> {
   const address = scrubAddress(url);
   if (isLoginWall(url)) return { ok: false, address, reason: `${origin} is protected by its hosting service, which shows its own sign-in page. Turn the protection off for this address, or set up the environment’s access to it.` };
   if (!isAllowedUrl(url, job.target.allowedOrigins)) return { ok: false, address, reason: sentElsewhere(url) };
-  const [status] = await driver.reviewBatch?.([{ kind: 'eval', script: STATUS }]) ?? [];
-  if (status?.ok === true && typeof status.value === 'number' && status.value >= 500) {
-    // The runner's own proxy answers 502 for an address that did not answer it, so both read the same.
-    return { ok: false, address, reason: `${origin} answered with an error (${String(status.value)}). Check that the app is running.` };
-  }
+  const status = await serverErrorOf(driver);
+  if (status !== undefined) return { ok: false, address, reason: `${origin} answered with an error (${String(status)}). Check that the app is running.` };
   return { ok: true, address };
 }
 

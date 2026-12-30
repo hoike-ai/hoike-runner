@@ -1,5 +1,6 @@
 import type { EngineEvent } from './types.js';
 import type { BrowserAuthState } from './auth.js';
+import type { SavedState } from './browser-state.js';
 import { scrubConsole, scrubConsoleInfo, scrubHar, type StepObservation } from '../replay/scrub.js';
 import type { LookReport } from '../look/report.js';
 import type { ReplayLogEntry } from '../replay/types.js';
@@ -309,13 +310,13 @@ export interface BrowserDriver {
    */
   openWithHeaders?(url: string, headers: Readonly<Record<string, string>>): Promise<void>;
   /**
-   * Optional capability (PW1): the browser's cookies and local storage written to `path` (a whole path), in Playwright's `storageState` shape, and read back into this browser.
-   * Only session reuse calls them, on the browser itself, so a wrapper does NOT forward them: no step can reach them.
+   * Optional capability (PW1): a signed-in session copied out of this browser and into it, and emptied from it. None of the sites' own script runs meanwhile, and no request reaches them.
+   * `saveState` answers every cookie, and the local storage and IndexedDB of `sites`; it throws `CannotCopyState` when a site keeps something that can't be copied. `clearState` drops the same.
+   * Only the sign-in calls them, on the browser itself, so a wrapper does NOT forward them: no step can reach them.
    */
-  saveState?(path: string): Promise<void>;
-  loadState?(path: string): Promise<void>;
-  /** Optional capability (PW1): every cookie this browser holds is dropped. Session reuse only, on the browser itself; a wrapper does NOT forward it. */
-  clearCookies?(): Promise<void>;
+  saveState?(sites: readonly string[]): Promise<SavedState>;
+  loadState?(state: SavedState): Promise<void>;
+  clearState?(sites: readonly string[]): Promise<void>;
   /**
    * Optional capability: a viewport screenshot of the current page. Evidence only;
    * callers treat a missing method or a failure as "no screenshot", never as a verdict.

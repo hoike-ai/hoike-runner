@@ -1,13 +1,13 @@
 import { platform, arch } from 'node:os';
 import { loadSettings, settingsPathOf } from '../local/settings.js';
-import { dropRetiredSessions, warnMissingSecrets } from '../secrets/command.js';
+import { dropForgottenSessions, dropRetiredSessions, warnMissingSecrets } from '../secrets/command.js';
 import { savedSessionsOf, type SavedSessions } from '../secrets/saved-sessions.js';
 import { liveSecrets } from '../secrets/live.js';
 import type { SecretStore } from '../secrets/store.js';
 import { KeyRefused, RequestRefused, RunnerClient } from '../serve/client.js';
 import { ConfigError } from '../serve/config.js';
 import { describeError } from '../serve/describe-error.js';
-import type { Job } from '../contract/index.js';
+import type { AccountProduct, Job } from '../contract/index.js';
 import { jobFailed, makeExecutor, type ExecutorDeps } from '../serve/execute.js';
 import { Pool, serve, type JobExecutor, type ServeOptions } from '../serve/serve.js';
 import { findAgentBrowser, findChrome, readStartOptions, thisMachine, waitForApp, type AppCheck, type Machine, type StartOptions } from './preflight.js';
@@ -16,7 +16,10 @@ import { LOOK_EVERY_MS, type HeldJob, type Taken } from './requests.js';
 // `hoike-runner start`: what a person runs on their own computer, next to their app. It checks what `serve` takes for granted (Chrome, agent-browser, an app that answers), says
 // plainly what is wrong, and then serves as a customer's runner. Started by setup's service with no arguments, it serves every product in the runner's config, in one process.
 
-type Client = ServeOptions['client'] & { signInNames?: RunnerClient['signInNames'] };
+type Client = ServeOptions['client'] & { signInNames?: RunnerClient['signInNames']; account?: RunnerClient['account'] };
+
+/** How often each product's Hoʻike is asked what the account says of it. Well within the time Hoʻike keeps what a runner says of why it takes no work. */
+const ACCOUNT_EVERY_MS = 30_000;
 
 export interface StartDeps {
   argv: readonly string[];
@@ -52,6 +55,10 @@ export interface StartDeps {
   release?: number;
   /** The products the config lists now: read again at each reload request. */
   reread?: () => Served[];
+  /** Brings a product's record in the config in line with the account, and gives what changed, in words. Something did: the config is read again and served. */
+  takeAccount?: (product: Served, now: AccountProduct) => Promise<string[]>;
+  /** A seam for tests: how often the account is asked. */
+  accountEveryMs?: number;
   /** What other commands ask of this runner while it runs (`requests.ts`), looked at once it serves and then every `everyMs`. */
   requests?: { take: () => Taken; everyMs?: number };
   /** Whether a new copy is waiting to be put in place. False: a restart asked for has nothing to start as (the start put it in place already), and is done. */
@@ -178,7 +185,13 @@ export async function startRunner(deps: StartDeps): Promise<number> {
     deps.held?.([...heldJobs.values()]);
     try { await run(); } finally { heldJobs.delete(job.jobId); deps.held?.([...heldJobs.values()]); }
   };
-  const shared: Shared = { pool, execute, savedSessions, secrets, chromePath: chrome.path, signal: all.signal, track };
+  const takeAccount = async (p: Product, now: AccountProduct): Promise<void> => {
+    if (p.served === undefined) return;
+    const lines = await deps.takeAccount?.(p.served, now) ?? [];
+    for (const line of lines) log(`${p.prefix}${line}`);
+    if (lines.length > 0) reload();
+  };
+  const shared: Shared = { pool, execute, savedSessions, secrets, chromePath: chrome.path, signal: all.signal, track, takeAccount };
 
   // Every loop still going (one being drained among them), and the one serving each product now.
   const going = new Set<Promise<number>>();
@@ -230,7 +243,7 @@ export async function startRunner(deps: StartDeps): Promise<number> {
         if (serving.has(id) || ended.get(id) === w.options.config.key) continue;
         const again = ended.delete(id) || redone.has(id);
         launch(w);
-        log(`${w.prefix}${again ? 'Serving it again with what setup changed.' : `Serving it now, testing ${w.options.app.origin}.`}`);
+        log(`${w.prefix}${again ? `Serving it again with what changed, testing ${w.options.app.origin}.` : `Serving it now, testing ${w.options.app.origin}.`}`);
       }
       return undefined;
     } finally {
@@ -320,6 +333,8 @@ interface Shared {
   /** Aborted: this loop asks for no more work, and ends once its jobs are over. */
   drain?: AbortSignal;
   track: (name: string, job: Job, run: () => Promise<void>) => Promise<void>;
+  /** Told what the account says of a product now: served otherwise from then on, when that changed. */
+  takeAccount: (product: Product, now: AccountProduct) => Promise<void>;
 }
 
 /** One product's claim loop, its lines starting with its key. Resolves to its exit code, as `startRunner`'s. */
@@ -329,7 +344,13 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
   const log = (line: string): void => { deps.log(`${prefix}${line}`); };
   const one = deps.products === undefined;
   const looping = shared.drain !== undefined ? AbortSignal.any([shared.signal, shared.drain]) : shared.signal;
-  const wait = (): Promise<boolean> => waitForApp(app, { signal: looping, log, ...(deps.check ? { check: deps.check } : {}), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
+  // Why this product's work waits. Hoʻike is told at once: it passes that on to whoever waits for this runner.
+  let waitingFor: string | undefined;
+  const onProblem = (problem: string | undefined): void => {
+    waitingFor = problem;
+    if (problem !== undefined) void askAccount();
+  };
+  const wait = (): Promise<boolean> => waitForApp(app, { signal: looping, log, onProblem, ...(deps.check ? { check: deps.check } : {}), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
   const productId = product.served?.productId;
   // The loop of one product runs that product's jobs only: a job naming another is never run, and never sees its secrets or sessions.
   const execute: JobExecutor = async (job, run) => {
@@ -343,12 +364,24 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
   };
 
   const inner = deps.client?.(options) ?? new RunnerClient({ baseUrl: config.url, key: config.key, behindProxy: config.egressProxy !== undefined, ...(config.egressProxy !== undefined ? { egressProxy: config.egressProxy } : {}) });
+  // Asked apart from the claims: a runner whose app isn't answering makes none, and the address may be what changed.
+  const askAccount = async (): Promise<void> => {
+    if (inner.account === undefined || looping.aborted) return;
+    try {
+      const asOf = Date.now();
+      const { product: now, ownSessions } = await inner.account(waitingFor, looping);
+      if (now === undefined || looping.aborted) return;
+      if (ownSessions !== undefined) dropForgottenSessions(shared.savedSessions, now.id, ownSessions, asOf, log);
+      await shared.takeAccount(product, now);
+    } catch { /* asked again soon; a Hoʻike that doesn't answer, or refuses the key, is said by the claims */ }
+  };
   let connected = false;
   let refusal: string | undefined;
   const client: Client = {
     heartbeat: (jobs) => inner.heartbeat(jobs),
     events: (lease, events) => inner.events(lease, events),
     ...(inner.session ? { session: inner.session.bind(inner) } : {}),
+    ...(inner.ownSignIn ? { ownSignIn: inner.ownSignIn.bind(inner) } : {}),
     ...(inner.sendPicture ? { sendPicture: inner.sendPicture.bind(inner) } : {}),
     ...(inner.release ? { release: inner.release.bind(inner) } : {}),
     claim: async (req, signal) => {
@@ -379,6 +412,9 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
   // It signs in once per role and site, and keeps the session beside its secrets (PW1). Only this product's are looked at: the others' Hoʻikes say what theirs need.
   const own = productId !== undefined && product.served !== undefined ? { id: productId, key: product.served.name } : undefined;
   dropRetiredSessions(shared.savedSessions, own, await warnMissingSecrets({ ...(inner.signInNames !== undefined ? { signInNames: () => inner.signInNames!() } : {}) }, shared.secrets, log), log);
+  void askAccount();
+  const asking = setInterval(() => { void askAccount(); }, deps.accountEveryMs ?? ACCOUNT_EVERY_MS);
+  asking.unref();
   try {
     const served = await serve({
       client, config, version: deps.version, platform: `${platform()}-${arch()}`,
@@ -406,5 +442,7 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
     }
     log(`The runner stopped: ${describeError(err, shared.secrets.values())}`);
     return 1;
+  } finally {
+    clearInterval(asking);
   }
 }

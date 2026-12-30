@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CONTRACT_VERSION, type Job, type JobEvent } from '../contract/index.js';
 import { readOnlyRules } from '../contract/safety.js';
 import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommandResult } from '../core/driver.js';
+import { CannotCopyState, type SavedDatabase, type SavedState } from '../core/browser-state.js';
 import type { EngineEvent } from '../core/types.js';
 import { savedSessionsIn, stateForSites, type SavedSessions } from '../secrets/saved-sessions.js';
 import { type SecretStore } from '../secrets/store.js';
@@ -38,6 +39,8 @@ const specFor = (site: string): FixtureSpec => ({
   results: { 'attr @e2 type': 'password' },
 });
 
+const database = (token: string): SavedDatabase => ({ name: 'auth', version: 1, keys: [], stores: [{ name: 'users', keyPath: null, autoIncrement: false, indexes: [], records: [['user', ['object', [['token', token]]]]] }] });
+
 /** The app: which session ids it still accepts. Expire one, and a browser that holds it lands on the sign-in page. */
 class App {
   readonly valid = new Set<string>();
@@ -68,18 +71,24 @@ class Browser extends FixtureDriver {
       this.jar = [{ name: 'sid', value: sid, domain: host, path: '/' }, { name: 'idp', value: 'idp-1234', domain: new URL(IDP).hostname }, { name: 'track', value: 'evil-1234', domain: `.${new URL(EVIL).hostname}` }];
     }
   }
-  async saveState(path: string): Promise<void> {
-    writeFileSync(path, JSON.stringify({ cookies: this.jar.map((c) => ({ ...c, expires: -1, httpOnly: true, secure: true })), origins: [
-      { origin: this.site, localStorage: [{ name: 'tok', value: 'local-1234' }], sessionStorage: [{ name: 's', value: 'x' }] },
-      { origin: EVIL, localStorage: [{ name: 'tok', value: 'evil-5678' }], sessionStorage: [] },
-    ] }));
+  /** What the app keeps that can't be copied. */
+  uncopyable: string | undefined;
+  /** Run as the browser is asked for its state. */
+  onSave: (() => void) | undefined;
+  readonly savedAt: string[] = [];
+  async saveState(sites: readonly string[]): Promise<SavedState> {
+    this.savedAt.push((await this.snapshot()).sig);
+    this.onSave?.();
+    if (this.uncopyable !== undefined) throw new CannotCopyState(this.uncopyable);
+    return { cookies: this.jar.map((c) => ({ ...c, expires: -1, httpOnly: true, secure: true })), origins: [...sites, EVIL].map((origin) => ({
+      origin, localStorage: [{ name: 'tok', value: origin === EVIL ? 'evil-5678' : 'local-1234' }], indexedDB: [database(origin === EVIL ? 'evil-9999' : 'indexed-1234')],
+    })) };
   }
-  async loadState(path: string): Promise<void> {
-    const text = readFileSync(path, 'utf8');
-    this.loaded.push(text);
-    this.jar.push(...(JSON.parse(text) as { cookies: Browser['jar'] }).cookies);
+  async loadState(state: SavedState): Promise<void> {
+    this.loaded.push(JSON.stringify(state));
+    this.jar.push(...state.cookies);
   }
-  async clearCookies(): Promise<void> { this.jar = []; }
+  async clearState(): Promise<void> { this.jar = []; }
   /** The in-page guard, as Hoʻike's own runner asks it: whether the document may write now. */
   private writing = false;
   async reviewBatch(commands: readonly ReviewCommand[]): Promise<ReviewCommandResult[]> {
@@ -115,12 +124,12 @@ function runner(over: { app?: App; sessions?: SavedSessions; secrets?: SecretSto
   const app = over.app ?? new App();
   const sessions = over.sessions ?? savedSessionsIn(join(scratch(), 'sessions'));
   const browsers: Browser[] = [];
-  const run = async (job: Job): Promise<{ events: JobEvent[]; end: Extract<JobEvent, { type: 'finished' }>; browser: Browser }> => {
+  const run = async (job: Job, prepare: (b: Browser) => void = () => undefined): Promise<{ events: JobEvent[]; end: Extract<JobEvent, { type: 'finished' }>; browser: Browser }> => {
     const events: JobEvent[] = [];
     const site = job.target.allowedOrigins[0]!;
     await makeExecutor({
       keyType: 'customer', version: '1', env: {}, secrets: over.secrets ?? secrets, lookup: publicLookup, savedSessions: sessions, reuseCheckMs: 50,
-      createDriver: () => { const b = new Browser(app, site); browsers.push(b); return b; }, ...over.deps,
+      createDriver: () => { const b = new Browser(app, site); prepare(b); browsers.push(b); return b; }, ...over.deps,
     })(job, { signal: new AbortController().signal, lost: false, secrets: over.secrets ?? secrets, emit: async (e: JobEvent) => { events.push(e); } } as never);
     return { events, end: events.at(-1) as Extract<JobEvent, { type: 'finished' }>, browser: browsers.at(-1)! };
   };
@@ -152,6 +161,56 @@ describe('a saved session (PW1)', () => {
     expect(readFileSync(join(r.sessions.dir, files[0]!), 'utf8')).toContain(sid);
     expect(JSON.stringify(events)).not.toContain(sid);
     expect(JSON.stringify(events)).not.toContain('local-1234');
+    expect(JSON.stringify(events)).not.toContain('indexed-1234');
+  });
+
+  it('is saved again after each job, once the browser has left the app: a session that changed meanwhile is the one the next job gets', async () => {
+    const r = runner();
+    const first = await r.run(journey());
+    expect(first.browser.savedAt).toEqual(['blank', 'blank']); // after the sign-in, and after the job
+    r.browsers.length = 0;
+    let rotated = '';
+    // The app gives this browser a new session while the job runs, and forgets the one before.
+    const second = await r.run(journey(), (b) => { b.onSave = () => { rotated = randomBytes(8).toString('hex'); r.app.valid.clear(); r.app.valid.add(rotated); b.jar = b.jar.map((c) => (c.name === 'sid' ? { ...c, value: rotated } : c)); }; });
+    expect(second.end.status, JSON.stringify(second.end)).toBe('passed');
+    const third = await r.run(journey());
+    expect(third.browser.loaded[0]).toContain(rotated);
+    expect(third.end.status).toBe('passed');
+    expect(r.signIns()).toBe(0);
+  });
+
+  it('that was deleted while a job ran stays deleted', async () => {
+    const r = runner();
+    await r.run(journey());
+    await r.run(journey(), (b) => { const open = b.open.bind(b); b.open = async (url) => { await open(url); if (b.loaded.length > 0) r.sessions.clear(); }; });
+    expect(readdirSync(r.sessions.dir)).toEqual([]);
+  });
+
+  it('is not kept after a job whose own steps type a secret: they may have signed in as someone else', async () => {
+    const r = runner();
+    await r.run(journey(SITE, (j) => { j.work.steps.push({ id: 's2', event: { kind: 'fill', payload: '{{secret.owner_email}}' }, targetName: 'Email', when: { if: { kind: 'text', contains: 'nowhere' } } }); }));
+    expect(readdirSync(r.sessions.dir)).toEqual([]);
+  });
+
+  it('that can’t be copied is refused in plain words, once, and nothing of it is kept; the job goes on', async () => {
+    const said: string[] = [];
+    const r = runner({ deps: { log: (l) => said.push(l) } });
+    const { end } = await r.run(journey(), (b) => { b.uncopyable = `${SITE} keeps a locked key in its browser database “auth” (“keys”), and a browser never lets a locked key be copied`; });
+    expect(end.status, JSON.stringify(end)).toBe('passed');
+    expect(readdirSync(r.sessions.dir)).toEqual([]);
+    expect(said).toEqual([expect.stringMatching(/^job job_\w+: The sign-in of the role owner can’t be kept: https:\/\/books\.test keeps a locked key .* be copied\. So this role signs in again on every job\.$/)]);
+  });
+
+  it('is used by one job at a time: a second job of the same role opens no browser until the first has closed its own; another role’s does', async () => {
+    const r = runner();
+    const order: string[] = [];
+    const watch = (name: string) => (b: Browser): void => { order.push(`${name} opens`); const close = b.close.bind(b); b.close = async () => { await close(); order.push(`${name} closes`); }; };
+    await Promise.all([r.run(journey(), watch('one')), r.run(journey(), watch('two'))]);
+    expect(order).toEqual(['one opens', 'one closes', 'two opens', 'two closes']);
+    expect(r.signIns()).toBe(1);
+    order.length = 0;
+    await Promise.all([r.run(journey(), watch('owner')), r.run(journey(SITE, (j) => { j.signIn.role = 'admin'; j.work.role = 'admin'; }), watch('admin'))]);
+    expect(order.slice(0, 2).sort()).toEqual(['admin opens', 'owner opens']);
   });
 
   it('that expired leads to exactly one fresh sign-in, which is then saved in its place', async () => {
@@ -209,6 +268,19 @@ describe('cookies never go to another site (PW1, the same rule as where a passwo
     const second = await r.run(journey(SITE, (j) => { j.signIn.origins = [IDP]; }));
     expect(r.signIns()).toBe(1);
     expect((JSON.parse(second.browser.loaded[0]!) as { cookies: Array<{ domain: string }> }).cookies.map((c) => c.domain).sort()).toEqual(['books.test', 'login.books-idp.test']);
+  });
+
+  it('a provider’s own site that holds the app’s session (its session cookie) is kept when the recipe names it and it is confirmed; one the recipe doesn’t name is not guessed', async () => {
+    const SUB_IDP = 'https://id.books.test';
+    const allowed = storeFor([SITE], { owner_email: { value: EMAIL, sites: [SUB_IDP] }, owner_password: { value: PASSWORD, sites: [SUB_IDP] } });
+    const kept = async (origins: string[]): Promise<{ cookies: string[]; sites: string[] }> => {
+      const r = runner({ secrets: allowed });
+      await r.run(journey(SITE, (j) => { j.signIn.origins = origins; }), (b) => { b.onSave = () => { b.jar.push({ name: '__client', value: 'client-1234', domain: 'id.books.test' }); }; });
+      const { state } = JSON.parse(readFileSync(join(r.sessions.dir, readdirSync(r.sessions.dir)[0]!), 'utf8')) as { state: SavedState };
+      return { cookies: [...new Set(state.cookies.map((c) => c.name))].sort(), sites: state.origins.map((o) => o.origin) };
+    };
+    expect(await kept([SUB_IDP])).toEqual({ cookies: ['__client', 'sid'], sites: [SITE, SUB_IDP] });
+    expect(await kept([])).toEqual({ cookies: ['sid'], sites: [SITE] });
   });
 
   it('a session saved for one site is never loaded for another, even for the same product and role', async () => {

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CONTRACT_VERSION, readOnlyRules, type ClaimResponse, type Job, type JobEvent } from '../contract/index.js';
-import { savedSessionsIn } from '../secrets/saved-sessions.js';
+import { OWN_SESSION, savedSessionsIn } from '../secrets/saved-sessions.js';
 import type { JobExecutor } from '../serve/serve.js';
 import { writeKeyFile } from '../setup/files.js';
 import { startRunner, UPDATED, type Served, type StartDeps } from './start.js';
@@ -159,10 +159,41 @@ describe('the one runner, when its config changes while it runs', () => {
     await until(() => w.running.has('s1'));
     writeKeyFile(shop.keyFile, keyOf('shop2'));
     w.setConfig([{ ...shop }]);
-    await until(() => w.said.some((l) => l.startsWith('[shop] Serving it again with what setup changed')));
+    await until(() => w.said.some((l) => l.startsWith('[shop] Serving it again with what changed')));
     expect(w.aborted).toEqual([]);
     w.letGo('s1');
     await until(() => w.finished['shop']?.length === 1);
+    w.abort.abort();
+    expect(await done).toBe(0);
+  });
+});
+
+describe('the account changes while the runner runs', () => {
+  it('an app that isn’t answering at the old address: Hoʻike is told why, and once the account has the new address the runner says so and takes work there', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const w = world([shop]);
+    const reasons: Array<string | undefined> = [];
+    let app = shop.app;
+    const inner = w.deps.client!;
+    w.deps.check = async (at) => (at.port === '3000' ? { ok: false, problem: 'Nothing is answering at http://localhost:3000. Is your app running, on that port?' } : { ok: true });
+    w.deps.accountEveryMs = 5;
+    w.deps.client = (options) => ({ ...inner(options), account: async (waitingFor) => { reasons.push(waitingFor); return { product: { id: 'prd_shop', key: 'shop', name: 'Shop', app } }; } });
+    // Compared with the config, as the real one does: a change is said once, however often the account is asked before it is served.
+    let kept = shop.app;
+    w.deps.takeAccount = async (_served, now) => {
+      if (now.app === kept) return [];
+      kept = now.app!;
+      w.writeConfig([{ ...shop, app: kept }]);
+      return ['The address is now http://localhost:4000 (was :3000).'];
+    };
+    const done = startRunner(w.deps);
+    await until(() => reasons.some((r) => r?.startsWith('Nothing is answering at http://localhost:3000') === true));
+    expect(w.claims).toEqual({});
+    app = 'http://localhost:4000';
+    // The client of port 4000 is asked for work: the same product and key, at the new address.
+    await until(() => (w.claims['blog'] ?? 0) > 0);
+    expect(w.claims['shop']).toBeUndefined();
+    expect(w.said.filter((l) => l.includes('address is now'))).toEqual(['[shop] The address is now http://localhost:4000 (was :3000).']);
     w.abort.abort();
     expect(await done).toBe(0);
   });
@@ -331,6 +362,33 @@ describe('saved sign-ins at start', () => {
     await done;
     expect(sessions.read(blogOwner, 'r', ['https://x.test'])).toBeDefined();
     expect(sessions.read(shopGone, 'r', ['https://x.test'])).toBeUndefined();
+  });
+});
+
+describe('a session a person made that Hoʻike no longer uses', () => {
+  it('is deleted while the runner runs, within one ask of the account, and the product’s others stay', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const sessions = savedSessionsIn(join(home, 'sessions'));
+    const at = (role: string) => ({ product: 'prd_shop', role, site: 'https://x.test' });
+    for (const role of ['owner', 'admin']) {
+      sessions.write(at(role), { recipe: OWN_SESSION, names: [], own: { environment: 'local', marks: { page: 'https://x.test/', outOnly: [], inOnly: [] } } }, { cookies: [{ name: 'sid', value: 'v', domain: 'x.test' }], origins: [] });
+    }
+    const w = world([shop]);
+    const client = w.deps.client!;
+    let ownSessions = ['owner', 'admin'].map((role) => ({ role, environment: 'local' }));
+    let asks = 0;
+    w.deps.accountEveryMs = 5;
+    w.deps.client = (options) => ({ ...client(options), account: async () => { asks++; return { product: { id: 'prd_shop', key: 'shop', name: 'Shop' }, ownSessions }; } });
+    w.deps.savedSessions = sessions;
+    const done = startRunner(w.deps);
+    await until(() => asks > 2);
+    expect([sessions.has(at('owner')), sessions.has(at('admin'))]).toEqual([true, true]);
+    ownSessions = [{ role: 'admin', environment: 'local' }];
+    await until(() => !sessions.has(at('owner')));
+    expect(sessions.has(at('admin'))).toBe(true);
+    expect(w.said).toContain('[shop] Deleted 1 sign-in that a person made and Hoʻike no longer uses.');
+    w.abort.abort();
+    await done;
   });
 });
 

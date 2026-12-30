@@ -1,15 +1,14 @@
 import { execFile } from 'node:child_process';
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { originOf, originSchema } from '../contract/parts.js';
 import type { Job } from '../contract/job.js';
 import { SECRET_REF } from '../control/step-schema.js';
 import type { BrowserDriver } from '../core/driver.js';
-import { stateForSites, type SavedCookie, type SavedState } from '../secrets/saved-sessions.js';
+import type { SavedCookie, SavedState } from '../core/browser-state.js';
+import { stateForSites } from '../secrets/saved-sessions.js';
 import { SECRET_NAME, type SecretStore } from '../secrets/store.js';
-import { writePrivateFile } from '../setup/files.js';
 import { redactSecrets } from './redact.js';
 import { SignInFailed } from './sign-in.js';
 
@@ -240,7 +239,7 @@ export async function sessionFromLoginService(s: LoginService, deps: GetSessionD
     if ('cookie' in p) {
       state.cookies.push({ name: p.cookie, value: v as string, domain: host, path: '/', secure: site.startsWith('https:'), httpOnly: p.httpOnly !== false, sameSite: 'Lax', ...(expiresIn !== undefined ? { expires: Math.floor(now / 1000) + expiresIn } : {}) });
     } else {
-      const o = state.origins.find((x) => x.origin === site) ?? (state.origins.push({ origin: site, localStorage: [], sessionStorage: [] }), state.origins.at(-1)!);
+      const o = state.origins.find((x) => x.origin === site) ?? (state.origins.push({ origin: site, localStorage: [], indexedDB: [] }), state.origins.at(-1)!);
       o.localStorage = [...o.localStorage.filter((i) => i.name !== p.localStorage), { name: p.localStorage, value: v as string }];
     }
   }
@@ -362,15 +361,8 @@ async function fromCommand(s: LoginService, f: Extract<LoginService['from'], { k
   return fail(`The command that gets a session for the role ${s.role} (${clip(file!)}) printed neither JSON nor a single token.`);
 }
 
-/** Puts a session into the browser, through a file only this user can read that is gone straight after. */
+/** Puts a session into the browser. */
 export async function putSession(driver: BrowserDriver, state: SavedState): Promise<void> {
   if (driver.loadState === undefined) throw new SignInFailed('This browser cannot take a session from outside it, so it cannot sign in from the login service.');
-  const dir = mkdtempSync(join(tmpdir(), 'hoike-signin-'));
-  try {
-    const path = join(dir, 'state.json');
-    writePrivateFile(path, JSON.stringify(state));
-    await driver.loadState(path);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  await driver.loadState(state);
 }

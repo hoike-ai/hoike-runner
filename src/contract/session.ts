@@ -179,8 +179,8 @@ const seen = {
   refused: z.array(refusedAddress).optional(),
 };
 
-/** `session_lost`: the browser is gone and nothing in it can be recovered. `session_ended`: it was closed, sat idle, or ran out of time. */
-export const SESSION_ERROR_CODES = ['contract_version', 'invalid', 'not_found', 'lease_lost', 'not_open', 'busy', 'session_lost', 'session_ended', 'env_refused', 'env_not_public', 'writes_not_allowed', 'open_failed', 'save_point_unreachable', 'invalid_step', 'unsupported_action', 'sensitive_field', 'browser_error'] as const;
+/** `session_lost`: the browser is gone and nothing in it can be recovered. `session_ended`: it was closed, sat idle, or ran out of time. `own_session_expired`: `OWN_SESSION_EXPIRED`, of `open`. */
+export const SESSION_ERROR_CODES = ['contract_version', 'invalid', 'not_found', 'lease_lost', 'not_open', 'busy', 'session_lost', 'session_ended', 'env_refused', 'env_not_public', 'writes_not_allowed', 'open_failed', 'own_session_expired', 'save_point_unreachable', 'invalid_step', 'unsupported_action', 'sensitive_field', 'browser_error'] as const;
 export type SessionErrorCode = (typeof SESSION_ERROR_CODES)[number];
 
 /** How a closed session's browser ended. `not_killed`: something of it may still be running. */

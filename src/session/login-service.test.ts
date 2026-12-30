@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { CONTRACT_VERSION, type Job, type JobEvent } from '../contract/index.js';
 import { readOnlyRules } from '../contract/safety.js';
 import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommandResult } from '../core/driver.js';
+import type { SavedState } from '../core/browser-state.js';
 import type { EngineEvent } from '../core/types.js';
 import { savedSessionsIn } from '../secrets/saved-sessions.js';
 import { type SecretStore } from '../secrets/store.js';
@@ -102,13 +103,11 @@ class Browser extends FixtureDriver {
     await super.dispatch(e);
     if (before === 'signin' && (await this.snapshot()).sig === 'home') { const sid = randomBytes(8).toString('hex'); this.app.valid.add(sid); this.jar = [{ name: 'sid', value: sid, domain: 'books.test' }]; }
   }
-  async saveState(path: string): Promise<void> { writeFileSync(path, JSON.stringify({ cookies: this.jar, origins: [] })); }
-  async loadState(path: string): Promise<void> {
-    const t = readFileSync(path, 'utf8');
-    this.loaded.push(t);
-    const state = JSON.parse(t) as { cookies: Browser['jar']; origins?: Array<{ localStorage: Array<{ name: string; value: string }> }> };
+  async saveState(): Promise<SavedState> { return { cookies: this.jar, origins: [] }; }
+  async loadState(state: SavedState): Promise<void> {
+    this.loaded.push(JSON.stringify(state));
     this.jar.push(...state.cookies);
-    for (const o of state.origins ?? []) for (const i of o.localStorage) this.storage[i.name] = i.value;
+    for (const o of state.origins) for (const i of o.localStorage) this.storage[i.name] = i.value;
   }
   /** The page's local storage. */
   storage: Record<string, string> = {};
@@ -125,7 +124,7 @@ class Browser extends FixtureDriver {
     const s = await super.snapshot();
     return { ...s, elements: [...s.elements, ...this.shown.map((name, i) => ({ ref: `@e${String(20 + i)}`, role: 'paragraph', name }))] };
   }
-  async clearCookies(): Promise<void> { this.jar = []; }
+  async clearState(): Promise<void> { this.jar = []; }
   /** The in-page guard, as Hoʻike's own runner asks it: whether the document may write now. */
   private writing = false;
   async reviewBatch(commands: readonly ReviewCommand[]): Promise<ReviewCommandResult[]> {

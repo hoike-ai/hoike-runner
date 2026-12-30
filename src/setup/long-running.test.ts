@@ -49,7 +49,8 @@ describe('setup', () => {
     const said: string[] = [];
     const code = await runSetup({
       argv: ['--runner-only', '--product', 'shop'], env: {}, cwd: home, home, hostname: 'laptop', say: (l) => said.push(l), sleep: async () => undefined, now: () => 0,
-      openBrowser: () => undefined, runner, claude: { find: () => undefined, addMcp: () => ({ ok: true, already: true }), launch: async () => 0 },
+      openBrowser: () => undefined, runner, claude: { find: () => undefined, addMcp: () => ({ ok: true, already: true }) },
+      ask: undefined, out: () => undefined, browser: () => ({ ok: true }), appAnswers: async () => ({ ok: true }),
       fetch: (async () => { throw new Error('offline'); }) as typeof fetch, ...over,
     });
     return { code, said };

@@ -99,7 +99,7 @@ describe('driver wrappers and the escape-hatch capabilities', () => {
   it('the origin guard refuses a raw open outside the environment and resolves a relative one', async () => {
     const raw = new FixtureDriver(spec);
     const w = stacked(raw);
-    await expect(w.raw!(['open', 'https://example.com/'])).rejects.toThrow(/outside this environment/);
+    await expect(w.raw!(['open', 'https://ewaloa.ai/'])).rejects.toThrow(/outside this environment/);
     await expect(w.raw!(['open', '//evil.example/'])).rejects.toThrow(/outside this environment/);
     await expect(w.raw!(['tab', 'new', 'http://169.254.169.254/'])).rejects.toThrow(/outside this environment/);
     expect(raw.rawCalls).toEqual([]);

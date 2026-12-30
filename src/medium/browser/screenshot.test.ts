@@ -85,10 +85,10 @@ describe('hrefOf', () => {
   it('accepts a bare string result and keeps an absolute href', async () => {
     const cli: CliRunner = {
       async run<T>(args: string[]): Promise<T> {
-        return (args[1] === 'attr' ? 'https://example.com/' : { url: 'https://staging.example.com/' }) as T;
+        return (args[1] === 'attr' ? 'https://ewaloa.ai/' : { url: 'https://staging.example.com/' }) as T;
       },
     };
-    expect(await new AgentBrowserDriver({ cli }).hrefOf('@e1')).toBe('https://example.com/');
+    expect(await new AgentBrowserDriver({ cli }).hrefOf('@e1')).toBe('https://ewaloa.ai/');
   });
 
   it('wrappers forward hrefOf, and leave it absent when the inner driver has none', async () => {

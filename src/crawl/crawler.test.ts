@@ -77,7 +77,7 @@ describe('how far a crawl goes', () => {
 
 describe('crawl never loads a page outside the allowed origins', () => {
   const pages = {
-    [`${STAGING}/`]: [{ name: 'Story', href: `${STAGING}/story` }, { name: 'Footer: example.com', href: 'https://example.com/' }, { name: 'Metadata', href: 'http://169.254.169.254/latest/' }, { name: 'Mail', href: 'mailto:a@b.test' }],
+    [`${STAGING}/`]: [{ name: 'Story', href: `${STAGING}/story` }, { name: 'Footer: ewaloa.ai', href: 'https://ewaloa.ai/' }, { name: 'Metadata', href: 'http://169.254.169.254/latest/' }, { name: 'Mail', href: 'mailto:a@b.test' }],
     [`${STAGING}/story`]: [],
   };
 

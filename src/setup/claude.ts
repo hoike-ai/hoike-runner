@@ -1,15 +1,14 @@
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { delimiter, dirname, join } from 'node:path';
 
 // Claude Code's side of setup: Hoʻike's MCP server added for this folder only ("local" scope, kept in the user's own Claude Code settings, not in the project). Setup's own
 // sign-in gives it an access token for the one product, sent as an Authorization header, so Claude Code never runs a sign-in of its own (whose answer would go to a port on
-// this computer, out of reach when the browser is on another). Without that token it is added bare, and signs in over OAuth the first time it is used. Then Claude Code is
-// started here with the first prompt.
+// this computer, out of reach when the browser is on another). Without that token it is added bare, and signs in over OAuth the first time it is used.
 //
 // The token reaches Claude Code on its standard input (`claude mcp add-json hoike -`), so it is never in a process list or printed. Claude Code refuses standard input when
-// it is itself the caller (setup run from inside a Claude Code session); then, and only then, the header goes as an argument, for the second or so the command runs. Any other
-// failure stops setup, which writes the entry to a file only this user can read and says how to add it by hand.
+// it is itself the caller (setup run from inside a Claude Code session); then, and only then, the header goes as an argument, for the second or so the command runs. After any
+// other failure setup writes the entry to a file only this user can read and says how to add it by hand.
 
 export const MCP_NAME = 'hoike';
 
@@ -31,8 +30,6 @@ export interface ClaudeCode {
   addMcp(bin: string, url: string, cwd: string, token?: string): { ok: true; already: boolean } | { ok: false; said: string };
   /** Is Hoʻike there for this folder, at this address, with a token of its own that Hoʻike has not turned away? */
   hasToken?(bin: string, url: string, cwd: string): boolean;
-  /** Runs Claude Code in the terminal, and resolves to its exit code. */
-  launch(bin: string, prompt: string, cwd: string): Promise<number>;
 }
 
 /** What uninstalling everything needs of Claude Code. */
@@ -155,18 +152,6 @@ export function claudeCode(env: NodeJS.ProcessEnv, home: string): ClaudeCode & C
     hasToken(bin, url, cwd) {
       const got = get(bin, cwd);
       return got.url === url && got.local && got.header && !got.refused;
-    },
-
-    launch(bin, prompt, cwd) {
-      return new Promise((resolve) => {
-        const child = spawn(bin, [prompt], { cwd, env: childEnv, stdio: 'inherit' });
-        // Ctrl+C belongs to Claude Code now; this process only waits for it.
-        const ignore = (): void => undefined;
-        process.on('SIGINT', ignore);
-        const done = (code: number): void => { process.off('SIGINT', ignore); resolve(code); };
-        child.once('error', () => { done(1); });
-        child.once('exit', (code, signal) => { done(code ?? (signal !== null ? 1 : 0)); });
-      });
     },
   };
 }

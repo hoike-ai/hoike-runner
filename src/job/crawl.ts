@@ -1,4 +1,5 @@
 import type { FinishedEvent, JobEvent, StartedEvent, StepEvent, StepPicture } from '../contract/result.js';
+import type { SignIn } from '../contract/sign-in.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import type { CaptureLevel } from '../control/types.js';
 import type { BrowserDriver } from '../core/driver.js';
@@ -36,7 +37,7 @@ export interface CrawlJob {
   /** Only shares out the pages it may open, and keeps the map's own words in the addresses. Absent: the product has none. */
   map?: ProductMap | undefined;
   /** How the browser was signed in. Absent: as the role, unless it is a visitor's. */
-  signIn?: { how: 'visitor' | 'recipe' } | undefined;
+  signIn?: Pick<SignIn, 'how'> | undefined;
   /** The job ends by itself after this long. Absent: it does not. */
   maxSeconds?: number | undefined;
   /** `maxStates`: the most pages. The crawl always stops there, whatever `stopWhenFull` says: each page is opened once, so there is nothing to go on for. */

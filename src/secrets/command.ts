@@ -2,7 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { originOf } from '../contract/parts.js';
 import { confirmLine } from '../session/sign-in.js';
-import type { SignInNeed } from '../contract/transport.js';
+import type { OwnSessions, SignInNeed } from '../contract/transport.js';
 import { ownFolder, writePrivateFile } from '../setup/files.js';
 import { savedSessionsOf, type SavedSessions } from './saved-sessions.js';
 import { STORE_NAMES, SecureStoreError, secureStoreFor, storeOf, type SecureStore, type StoreKind } from './secure-store.js';
@@ -199,7 +199,12 @@ async function planFor(args: readonly string[], sub: 'set' | 'confirm', deps: Se
       say(`${products[0]!.key} has no saved sign-in steps for a role ${asked.role.slice(0, 100)}${roles.length > 0 ? ` (it has them for ${roles.join(', ')})` : ''}. Ask your agent to record and save them, then run this again. ${NOTHING_SAVED}`);
       return 1;
     }
-    return { asked, products, names: [...new Set(its.flatMap((r) => r.names))], needs: its, environment, sites: sitesOfNeeds(its) };
+    const names = [...new Set(its.flatMap((r) => r.names))];
+    if (names.length === 0) {
+      say(`A person signs in as ${its[0]!.roleName} themselves, so there is no value to save for it. ${NOTHING_SAVED}`);
+      return 1;
+    }
+    return { asked, products, names, needs: its, environment, sites: sitesOfNeeds(its) };
   }
   // A value by name: the sites of every role that signs in with it, else the app's own addresses. The person may add others at the prompt.
   const its = needs.filter((r) => asked.names.some((n) => r.names.includes(n)));
@@ -574,6 +579,12 @@ export function dropRetiredSessions(sessions: SavedSessions | undefined, product
   if (sessions === undefined || product === undefined || needs === undefined) return;
   const n = sessions.keepRoles(product.id, new Set(needs.filter((r) => r.product === product.key).map((r) => r.role)));
   if (n > 0) log(`Deleted ${String(n)} saved sign-in${n === 1 ? '' : 's'} of roles that no longer sign in here.`);
+}
+
+/** The sessions that people made for the product `id` and that its account no longer lists are deleted: somebody said to stop using one, or signed in on another runner. `asOf`: when the account was asked, in ms. */
+export function dropForgottenSessions(sessions: SavedSessions | undefined, id: string, listed: OwnSessions, asOf: number, log: (line: string) => void): void {
+  const n = sessions?.keepOwn(id, listed, asOf) ?? 0;
+  if (n > 0) log(`Deleted ${String(n)} sign-in${n === 1 ? '' : 's'} that a person made and Hoʻike no longer uses.`);
 }
 
 /**

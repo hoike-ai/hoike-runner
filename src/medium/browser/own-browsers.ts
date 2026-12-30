@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { readFile, readdir, rm } from 'node:fs/promises';
-import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { chromeProfilesOf, isDeadState, listProcesses, looksLikeAgentBrowser, processRunning, socketDirOf, treeTopDown, type ProcessInfo } from './session-kill.js';
+import { ownFolderAs, ownerGone, startOf } from './owner.js';
+import { chromeProfilesOf, isDeadState, listProcesses, looksLikeAgentBrowser, socketDirOf, treeTopDown, type ProcessInfo } from './session-kill.js';
+import { sweepSignInChromes } from './sign-in-chrome.js';
 
 // No browser outlives the runner that started it. agent-browser's daemon and its Chrome each lead a process group of their own, so ending the runner, its terminal or its service ends neither. So:
 //   - a runner keeps its sessions' files in a folder of its own, with a file that says whose it is. Everything it starts has that folder in its environment, which is how its browsers are known: never by
@@ -12,27 +13,13 @@ import { chromeProfilesOf, isDeadState, listProcesses, looksLikeAgentBrowser, pr
 //   - it ends them when it stops, whichever way it is asked to (SIGTERM, SIGINT, SIGHUP; a second time at once). Node ends at a SIGHUP under `nohup` too, so hearing it takes
 //     nothing away;
 //   - a runner that starts ends what is left in the folder of one that is gone (it was killed, or the computer had no time for it);
+//   - the Chrome a person signs in with is no daemon's: it has a folder and a watcher of its own (`sign-in-chrome.ts`), and is looked for at the same start;
 //   - and a daemon that hears nothing for a while ends by itself, with its Chrome (`AGENT_BROWSER_IDLE_TIMEOUT_MS`, set for each job in `session/browser.ts`).
 
 const FOLDER = /^hoike-[0-9a-f]{8}$/;
-const OWNER = 'owner.json';
 const VARIABLE = 'AGENT_BROWSER_SOCKET_DIR';
 /** A Unix socket's whole path may be about 100 bytes: the folder, a session's name of up to 30, and `.sock`. */
 const MAX_FOLDER = 66;
-
-interface Owner { pid: number; started: string; host: string }
-
-/** When a process started, as a number that no later process of the same id has, and that no time zone changes. Undefined: it is not there, or that can't be read. */
-async function startOf(pid: number): Promise<string | undefined> {
-  if (existsSync('/proc/self/stat')) {
-    // The 22nd field, counted after the name, which may hold spaces.
-    return readFile(`/proc/${String(pid)}/stat`, 'utf8').then((t) => t.slice(t.lastIndexOf(')') + 2).split(' ')[19], () => undefined);
-  }
-  return new Promise((done) => { execFile('ps', ['-o', 'lstart=', '-p', String(pid)], { env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }, (err, out) => {
-    const at = err ? Number.NaN : Date.parse(`${out.trim()} UTC`);
-    done(Number.isNaN(at) ? undefined : String(at / 1000));
-  }); });
-}
 
 /** The processes that were started with this folder in their environment. */
 async function startedFrom(dir: string): Promise<Set<number>> {
@@ -74,19 +61,13 @@ export async function endBrowsersOf(dir: string): Promise<{ ended: number; left:
   return { ended: ended.size, left: left.length };
 }
 
-/** Ends what runners that are gone left behind. A folder of another computer (a shared disk, another container) is not judged: whether its runner is there can't be known from here. */
+/** Ends what runners that are gone left behind. */
 export async function sweepBrowsers(base: string): Promise<number> {
   let ended = 0;
   for (const name of await readdir(base).catch(() => [] as string[])) {
     if (!FOLDER.test(name)) continue;
     const dir = join(base, name);
-    let owner: Owner;
-    try { owner = JSON.parse(readFileSync(join(dir, OWNER), 'utf8')) as Owner; } catch { continue; } // being made, or not a runner's
-    if (owner.host !== hostname() || !Number.isInteger(owner.pid)) continue;
-    if (await processRunning(owner.pid)) {
-      const started = await startOf(owner.pid);
-      if (started === undefined || started === owner.started || !/^\d+$/.test(owner.started)) continue; // it runs, or that can't be told
-    }
+    if (!await ownerGone(dir)) continue;
     const done = await endBrowsersOf(dir);
     ended += done.ended;
     if (done.left === 0) rmSync(dir, { recursive: true, force: true });
@@ -110,7 +91,7 @@ export async function ownBrowsers(o: { env: NodeJS.ProcessEnv; stop: () => void;
   const before = o.env[VARIABLE];
   let dir: string | undefined = join(base, `hoike-${randomBytes(4).toString('hex')}`);
   try {
-    const swept = await sweepBrowsers(base);
+    const swept = await sweepBrowsers(base) + await sweepSignInChromes();
     if (swept > 0) o.log(`Ended a browser that a runner before this one left running (${String(swept)} process${swept === 1 ? '' : 'es'}).`);
   } catch { /* the next start tries again */ }
   try {
@@ -118,7 +99,7 @@ export async function ownBrowsers(o: { env: NodeJS.ProcessEnv; stop: () => void;
     if (Buffer.byteLength(dir) > MAX_FOLDER || started === undefined) dir = undefined;
     else {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      writeFileSync(join(dir, OWNER), JSON.stringify({ pid: process.pid, started, host: hostname() } satisfies Owner), { mode: 0o600 });
+      ownFolderAs(dir, started);
       o.env[VARIABLE] = dir;
     }
   } catch { dir = undefined; }

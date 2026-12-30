@@ -25,7 +25,9 @@ import type { ExtraName, StepContext, StepEngine, StepOutcome } from '../steps/t
 import { openSessionBrowser, type OpenBrowserDeps, type SessionBrowser, type SessionJob } from './browser.js';
 import { readExtras } from './extras.js';
 import { resolveInspectTarget } from './inspect-target.js';
-import { secretsAt, type SecretStore } from '../secrets/store.js';
+import { sessionKeyOf } from '../secrets/saved-sessions.js';
+import { jobSecretsOf, secretStoreOf, secretsAt, type JobSecrets, type SecretStore } from '../secrets/store.js';
+import { OwnSessionExpired } from './own-session.js';
 import { redactSecrets } from './redact.js';
 import { SignInFailed, cannotSignIn } from './sign-in.js';
 import { browserStopped, ranOutOfTime, type Doing } from './stopped.js';
@@ -74,6 +76,8 @@ interface Held {
   openWrites: boolean;
   /** The values it may type. */
   secrets: SecretStore | undefined;
+  /** Only of a session that a person made themselves: its tokens, taken out of every answer, and what gives it back to the role's other jobs. */
+  own?: { tokens: JobSecrets; release?: () => void };
   /** Steps the command in hand has done: they may have changed something in the app, so an answer that loses them says how many. */
   did: number;
   templates: StepContext['templates'];
@@ -164,6 +168,11 @@ export class SessionService {
       templates: { gen: { tag: tagFor(job.jobId), now: () => new Date() } }, words: job.map !== undefined ? wordsOf(job.map.entries) : undefined,
       life: setTimeout(() => void this.finish(held, 'time_up'), Math.min(job.maxSeconds * 1000, 2 ** 31 - 1)),
     };
+    if (job.signIn.how === 'own_session') {
+      const tokens = jobSecretsOf(forJob ?? secretStoreOf({}));
+      held.own = { tokens };
+      held.secrets = tokens;
+    }
     held.life.unref();
     this.held.set(job.jobId, held);
     this.rest(held);
@@ -254,11 +263,13 @@ export class SessionService {
     h.abort.abort();
     let browser: BrowserEnding | undefined;
     try {
+      if (!force && h.own !== undefined) await h.browser?.keepSession();
       browser = h.browser === undefined ? await h.opening?.kill() : force ? await h.browser.kill() : await this.closeOrKill(h.browser);
     } catch (err) {
       if (h.browser !== undefined || h.opening !== undefined) browser = 'not_killed';
       console.error('session: the browser did not close cleanly:', messageOf(err));
     }
+    h.own?.release?.();
     h.answers.clear(); // pictures are in them
     const ended = [...this.held.values()].filter((x) => x.end !== undefined);
     for (const x of ended.slice(0, Math.max(0, ended.length - ENDED_KEPT))) this.held.delete(x.job.jobId);
@@ -310,7 +321,7 @@ export class SessionService {
 
   /** No secret in an answer. One whose shape a secret's removal broke is not sent at all. The picture is as it was taken: the browser's wall has kept values out of it (`secrets/pictures.ts`). */
   private clean(h: Held, answer: SessionAnswer): SessionAnswer {
-    const secrets = this.deps.secrets?.values() ?? {};
+    const secrets = { ...this.deps.secrets?.values(), ...h.own?.tokens.values() };
     if (Object.keys(secrets).length === 0) return answer;
     const { picture, ...rest } = answer as SessionAnswer & { picture?: SessionPicture };
     const out = { ...redactSecrets(rest, secrets), ...(picture !== undefined ? { picture: { ...redactSecrets({ ...picture, data: '' }, secrets), data: picture.data } } : {}) };
@@ -330,9 +341,12 @@ export class SessionService {
     if (first) {
       try {
         h.openedAt = Date.now();
-        h.browser = await openSessionBrowser(h.job, { ...this.deps, secrets: h.secrets, env: this.env, settings: this.settings, engine: this.engine, signal: h.signal }, (b) => { h.opening = b; }, h.openWrites ? 'open' : h.job.safety.writes);
+        await this.takeOwn(h);
+        // A recipe signs in every time here; only a person's own session is loaded, and kept.
+        const own = h.own === undefined ? { savedSessions: undefined } : { redactToo: (values: readonly string[]) => h.own!.tokens.redactToo(values) };
+        h.browser = await openSessionBrowser(h.job, { ...this.deps, ...own, secrets: h.secrets, env: this.env, settings: this.settings, engine: this.engine, signal: h.signal }, (b) => { h.opening = b; }, h.openWrites ? 'open' : h.job.safety.writes);
       } catch (err) {
-        throw new Failure('open_failed', messageOf(err), err);
+        throw new Failure(err instanceof OwnSessionExpired ? 'own_session_expired' : 'open_failed', messageOf(err), err);
       } finally {
         delete h.opening;
       }
@@ -354,6 +368,15 @@ export class SessionService {
       }
     }
     return this.look(open, {}, { picture: false, moved: true, opened: true });
+  }
+
+  /** Waits until no job uses the role's own session, and holds it until this session is over: a token that works once must not be used by two browsers. */
+  private async takeOwn(h: Held): Promise<void> {
+    const { savedSessions } = this.deps;
+    if (h.own === undefined || h.own.release !== undefined || savedSessions === undefined) return;
+    const release = await savedSessions.hold(sessionKeyOf(h.job)!, h.signal);
+    if (release === undefined) throw new Error('The wait for the role’s sign-in, which another job was using, was given up.');
+    if (h.end !== undefined) release(); else h.own.release = release;
   }
 
   private async execute(h: Open, c: SessionCommandOf<'execute'>): Promise<Body<'execute'>> {

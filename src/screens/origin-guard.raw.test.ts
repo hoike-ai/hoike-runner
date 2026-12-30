@@ -27,7 +27,7 @@ const setup = () => {
 describe('raw addresses without a scheme', () => {
   it('refuses a bare host for diff url, tab new, vitals and open before the browser is asked', async () => {
     const { guarded, inner } = setup();
-    for (const argv of [['diff', 'url', 'example.com', 'staging.example.test'], ['tab', 'new', 'example.com'], ['vitals', 'example.com'], ['open', 'example.com'], ['window', 'new', '//evil.example/']]) {
+    for (const argv of [['diff', 'url', 'ewaloa.ai', 'staging.example.test'], ['tab', 'new', 'ewaloa.ai'], ['vitals', 'ewaloa.ai'], ['open', 'ewaloa.ai'], ['window', 'new', '//evil.example/']]) {
       await expect(guarded.raw!(argv), argv.join(' ')).rejects.toThrow(/outside this environment/);
     }
     expect(inner.rawCalls).toEqual([]);
@@ -52,9 +52,9 @@ describe('raw addresses without a scheme', () => {
 
 describe('a page opened off the environment in another tab', () => {
   it('is closed after a script or a raw command, and the command says so', async () => {
-    for (const run of [(g: BrowserDriver) => g.evalScript!("window.open('https://example.com')"), (g: BrowserDriver) => g.raw!(['press', 'Enter'])]) {
+    for (const run of [(g: BrowserDriver) => g.evalScript!("window.open('https://ewaloa.ai')"), (g: BrowserDriver) => g.raw!(['press', 'Enter'])]) {
       const { guarded, inner } = setup();
-      inner.extraTabs.push({ id: 't2', url: 'https://example.com/', active: false }, { id: 't3', url: `${ORIGIN}/ok`, active: false }, { id: 't4', url: 'about:blank', active: false });
+      inner.extraTabs.push({ id: 't2', url: 'https://ewaloa.ai/', active: false }, { id: 't3', url: `${ORIGIN}/ok`, active: false }, { id: 't4', url: 'about:blank', active: false });
       await expect(run(guarded)).rejects.toThrow(/outside this environment.*closed|closed.*outside this environment/);
       expect(inner.closedTabs).toEqual(['t2']); // the other environment tab and the blank one stay
     }
@@ -62,7 +62,7 @@ describe('a page opened off the environment in another tab', () => {
 
   it('is not looked for after a read-only raw command, a tab list, or when every tab is on the environment', async () => {
     const { guarded, inner } = setup();
-    inner.extraTabs.push({ id: 't2', url: 'https://example.com/', active: false });
+    inner.extraTabs.push({ id: 't2', url: 'https://ewaloa.ai/', active: false });
     await guarded.raw!(['get', 'title']);
     await guarded.raw!(['tab', 'list']);
     expect(inner.closedTabs).toEqual([]);
@@ -80,9 +80,9 @@ describe('a popup that loads after the sweep', () => {
     await guarded.snapshot();
     expect(counts.tabs).toBe(0);
     // The script opened a popup that was still blank when the sweep looked (twice) and loaded the other origin a moment later.
-    await guarded.evalScript!("window.open('https://example.com')");
+    await guarded.evalScript!("window.open('https://ewaloa.ai')");
     const afterScript = counts.tabs;
-    inner.extraTabs.push({ id: 't2', url: 'https://example.com/', active: false });
+    inner.extraTabs.push({ id: 't2', url: 'https://ewaloa.ai/', active: false });
     await guarded.snapshot(); // the next step starts with a read
     expect(inner.closedTabs).toEqual(['t2']);
     expect(counts.tabs).toBeGreaterThan(afterScript);

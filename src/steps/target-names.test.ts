@@ -34,7 +34,7 @@ describe('names are compared by how they read, not how the page spells punctuati
     // Only that: case, letters and words still make a different name.
     expect(sameName('Send', 'send')).toBe(false);
     expect(sameName('Send', 'Send it')).toBe(false);
-    expect(sameName('Plan with Echo', 'Plan with Echo →')).toBe(false); // an arrow is not punctuation of this kind: it stays a near miss
+    expect(sameName('Plan with Nene', 'Plan with Nene →')).toBe(false); // an arrow is not punctuation of this kind: it stays a near miss
     expect(sameName('', '')).toBe(true);
   });
 
@@ -68,15 +68,15 @@ describe('a name that is only nearly right fails in a moment, with the suggestio
     let slept = 0;
     return { now: () => t, sleep: async (ms: number) => { t += ms; slept += ms; }, slept: () => slept };
   }
-  const page = spec([st('a', { elements: [{ ref: '@e1', role: 'button', name: 'Plan with Echo →', region: MAIN }, { ref: '@e2', role: 'link', name: 'Back', region: MAIN }] })]);
+  const page = spec([st('a', { elements: [{ ref: '@e1', role: 'button', name: 'Plan with Nene →', region: MAIN }, { ref: '@e2', role: 'link', name: 'Back', region: MAIN }] })]);
 
   it('waits the short grace, not the step\'s long wait, and names the near element', async () => {
     const clock = fakeClock();
     const d = spyDriver(page);
-    const step: JourneyStep = { event: { kind: 'click' }, targetName: 'Plan with Echo', guards: { actionTimeoutMs: 90_000 } };
+    const step: JourneyStep = { event: { kind: 'click' }, targetName: 'Plan with Nene', guards: { actionTimeoutMs: 90_000 } };
     const o = await engine({ now: clock.now, sleep: clock.sleep, pollMs: 250 }).execute(step, stepCtx(d.driver, { deadline: clock.now() + 300_000 }));
     expect(o.status).toBe('fail');
-    expect(o.reason).toContain('did you mean "Plan with Echo →"');
+    expect(o.reason).toContain('did you mean "Plan with Nene →"');
     expect(clock.slept()).toBeLessThanOrEqual(2_000); // not 90 000
     expect(d.dispatched).toEqual([]);
   });
@@ -104,7 +104,7 @@ describe('a name that is only nearly right fails in a moment, with the suggestio
   });
 
   it('a name that reads the same but for case, punctuation or an arrow is still a fast near miss', async () => {
-    for (const [target, onPage] of [['plan with echo', 'Plan with Echo →'], ['Plan  with Echo!', 'Plan with Echo']] as const) {
+    for (const [target, onPage] of [['plan with nene', 'Plan with Nene →'], ['Plan  with Nene!', 'Plan with Nene']] as const) {
       const clock = fakeClock();
       const here = spec([st('a', { elements: [{ ref: '@e1', role: 'button', name: onPage, region: MAIN }] })]);
       const d = spyDriver(here);

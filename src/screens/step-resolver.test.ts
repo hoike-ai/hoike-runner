@@ -77,7 +77,7 @@ describe('resolveStep', () => {
     });
 
     it('fails the step for production, internal, protocol-relative and odd-scheme targets', () => {
-      for (const bad of ['https://example.com/', 'http://169.254.169.254/latest/', '//evil.example/x', 'file:///etc/passwd', 'javascript:alert(1)', 'pricing']) {
+      for (const bad of ['https://ewaloa.ai/', 'http://169.254.169.254/latest/', '//evil.example/x', 'file:///etc/passwd', 'javascript:alert(1)', 'pricing']) {
         const r = nav(bad);
         expect(r.ok, bad).toBe(false);
         if (!r.ok) expect(r.diff.message).toMatch(/outside this environment/);

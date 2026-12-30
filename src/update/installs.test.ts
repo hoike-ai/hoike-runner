@@ -205,6 +205,11 @@ describe('the computer’s update lock', () => {
     expect(takeLock(dir, { boot: () => 'boot-now' }).ok).toBe(true);
   });
 
+  it('a lock of this boot with the asking process’s own id, which it doesn’t hold, is taken over: in a container each start may have the same id', () => {
+    writeFileSync(join(dir, 'update.lock'), `${JSON.stringify({ pid: 111, at: Date.now(), token: 'crashed', boot: 'boot-now' })}\n`);
+    expect(takeLock(dir, { pid: 111, alive: () => true, boot: () => 'boot-now' }).ok).toBe(true);
+  });
+
   it('a lock with no boot in it (an older runner’s) made before the computer started is taken over; one made after it is held', () => {
     const booted = Date.now() - 60 * 60_000;
     writeFileSync(join(dir, 'update.lock'), `${JSON.stringify({ pid: 111, at: booted - 86_400_000, token: 'old' })}\n`);

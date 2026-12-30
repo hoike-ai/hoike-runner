@@ -103,13 +103,12 @@ export interface SignInDeps {
   device?: DeviceSpec | undefined;
   /** A seam for tests. */
   doneMs?: number | undefined;
-  /** Called once the sign-in shows that it worked, while the browser is still on the page it landed on: where a customer's runner saves the session (PW1). */
-  signedIn?: (() => Promise<void>) | undefined;
 }
 
 /**
  * The sites a customer's runner signs in on for this job, and the only ones whose cookies and storage it keeps and loads again (PW1): the app's own, and each site of the recipe
- * that is confirmed for every secret it names.
+ * that is confirmed for every secret it names. The recipe's are the sign-in provider's own, and an app's session may live there: some providers keep the cookie that renews
+ * it on their own subdomain of the app's domain, and the token the app itself holds lasts a minute. A provider's site the recipe doesn't name is never guessed.
  */
 export function signInSites(job: { signIn: SignIn; target: Pick<Job['target'], 'allowedOrigins'> }, secrets: SecretStore): string[] {
   const own = job.target.allowedOrigins;
@@ -340,7 +339,6 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
     if (done && home) {
       await holdToReads();
       await mark(false, true);
-      await deps.signedIn?.().catch(() => undefined);
       break;
     }
     missing = done ? `the browser is still on ${originOf(state.url) ?? 'another site'}` : unmet.join('; ');
@@ -352,9 +350,14 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
     await abortableSleep(POLL_MS, deps.signal);
   }
 
-  // The documents that could write are left, in every tab, and what was sent to them (the key) is forgotten.
-  const tabs = await raw.tabs?.().catch(() => []) ?? [];
-  for (const t of tabs) if (!t.active) await raw.closeTab?.(t.id);
-  await raw.open('about:blank');
+  // The documents that could write are left, and what was sent to them (the key) is forgotten.
+  await leavePages(raw);
   raw.takeCommandLog?.();
+}
+
+/** Leaves every page the browser has open: other tabs are closed, and this one is blank. */
+export async function leavePages(browser: BrowserDriver): Promise<void> {
+  const tabs = await browser.tabs?.().catch(() => []) ?? [];
+  for (const t of tabs) if (!t.active) await browser.closeTab?.(t.id);
+  await browser.open('about:blank');
 }

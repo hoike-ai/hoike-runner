@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { CONTRACT_VERSION, type Job, type JobEvent } from '../contract/index.js';
 import { readOnlyRules, secretForms } from '../contract/safety.js';
 import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommandResult, type ScreenshotImage } from '../core/driver.js';
+import type { SavedState } from '../core/browser-state.js';
 import type { EngineEvent } from '../core/types.js';
 import { savedSessionsIn } from '../secrets/saved-sessions.js';
 import { storeFor } from '../secrets/test-kit.js';
@@ -57,14 +58,17 @@ class Leaky extends FixtureDriver {
     png.data.fill(200);
     return { bytes: PNG.sync.write(png), contentType: 'image/png', width: 4, height: 4 };
   }
-  async saveState(path: string): Promise<void> {
-    writeFileSync(path, JSON.stringify({
+  async saveState(): Promise<SavedState> {
+    return {
       cookies: [{ name: 'sid', value: 'session-1234', domain: 'books.test', path: '/' }, { name: 'echo', value: encodeURIComponent(PASSWORD), domain: 'books.test', path: '/' }],
-      origins: [{ origin: SITE, localStorage: [{ name: 'last', value: PASSWORD }, { name: 'who', value: JSON.stringify({ email: EMAIL }) }, { name: 'theme', value: 'dark' }], sessionStorage: [] }],
-    }));
+      origins: [{
+        origin: SITE, localStorage: [{ name: 'last', value: PASSWORD }, { name: 'who', value: JSON.stringify({ email: EMAIL }) }, { name: 'theme', value: 'dark' }],
+        indexedDB: [{ name: 'app', version: 1, keys: [], stores: [{ name: 'form', keyPath: null, autoIncrement: false, indexes: [], records: [['last', ['object', [['typed', PASSWORD]]]], ['size', 12]] }] }],
+      }],
+    };
   }
-  async loadState(_path: string): Promise<void> { this.jar = true; }
-  async clearCookies(): Promise<void> { this.jar = false; }
+  async loadState(): Promise<void> { this.jar = true; }
+  async clearState(): Promise<void> { this.jar = false; }
 }
 
 const recipe = {

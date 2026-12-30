@@ -22,7 +22,7 @@ describe('linkLeavesEnvironment', () => {
   });
 
   it('blocks an off-origin address and allows an on-origin one', async () => {
-    expect((await linkLeavesEnvironment(agent('https://example.com/'), '@e1', ALLOWED)).leaves).toBe(true);
+    expect((await linkLeavesEnvironment(agent('https://ewaloa.ai/'), '@e1', ALLOWED)).leaves).toBe(true);
     expect((await linkLeavesEnvironment(agent('/story'), '@e1', ALLOWED)).leaves).toBe(false);
   });
 

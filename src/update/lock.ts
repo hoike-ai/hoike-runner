@@ -14,6 +14,7 @@ import { ownFolder } from '../setup/files.js';
 // A file found left over (half written by a crash, or a takeover file whose maker ended) is moved aside before it is removed, and removed only if it is still the one found: one
 // made meanwhile by another process is put back.
 // The process that holds it may take it again (setup moving the old runners writes the config): the lock is given back when the outer hold ends.
+// A saved sign-in is held by the same rules, with a file of its own (`takeLockFile`, `secrets/saved-sessions.ts`).
 
 export interface Who {
   pid?: number;
@@ -146,12 +147,17 @@ function holderGoing(h: Holder, who: Required<Pick<Who, 'alive' | 'boot' | 'boot
 
 /** Takes the computer's lock in the config folder `dir`, or says who holds it. */
 export function takeLock(dir: string, who: Who = {}): Lock {
+  ownFolder(dir);
+  return takeLockFile(lockFileOf(dir), who);
+}
+
+/** Takes the lock that is `file`, by the rules above, or says who holds it. Its folder must exist. */
+export function takeLockFile(file: string, who: Who = {}): Lock {
   const pid = who.pid ?? process.pid;
   const now = who.now ?? Date.now;
   const check = { alive: who.alive ?? pidAlive, boot: who.boot ?? bootOf, bootedAt: who.bootedAt ?? bootedAt };
-  const going = (h: Holder): boolean => holderGoing(h, check);
-  ownFolder(dir);
-  const file = lockFileOf(dir);
+  // This process knows what it holds, and that is answered below. Its own id in any other lock is an ended process's: in a container each start may have the same one.
+  const going = (h: Holder): boolean => h.pid !== pid && holderGoing(h, check);
 
   /** One hold of `hold`: the file goes when the last one is given back. */
   const holding = (hold: { pid: number; token: string; count: number }): Lock => {

@@ -407,14 +407,14 @@ describe('AgentBrowserDriver tabs', () => {
     const cli: CliRunner = {
       async run<T>(args: string[]): Promise<T> {
         calls.push(args);
-        if (args.length === 1 && args[0] === 'tab') return { tabs: [{ active: false, tabId: 't1', url: 'https://staging.example.test/?__clerk_db_jwt=abcdef0123456789abcdef' }, { active: true, tabId: 't2', url: 'https://example.com/', title: 'x' }, { tabId: 7 }] } as T;
+        if (args.length === 1 && args[0] === 'tab') return { tabs: [{ active: false, tabId: 't1', url: 'https://staging.example.test/?__clerk_db_jwt=abcdef0123456789abcdef' }, { active: true, tabId: 't2', url: 'https://ewaloa.ai/', title: 'x' }, { tabId: 7 }] } as T;
         return { closed: true } as T;
       },
     };
     const d = new AgentBrowserDriver({ cli });
     expect(await d.tabs()).toEqual([
       { id: 't1', url: 'https://staging.example.test/?__clerk_db_jwt=abcdef0123456789abcdef', active: false },
-      { id: 't2', url: 'https://example.com/', active: true },
+      { id: 't2', url: 'https://ewaloa.ai/', active: true },
     ]);
     await d.closeTab('t2');
     expect(calls.at(-1)).toEqual(['tab', 'close', 't2']);

@@ -42,6 +42,9 @@ export type RecipeStep = z.infer<typeof recipeStepSchema>;
 
 const roleSchema = z.string().min(1).max(100);
 
+/** The most sites, besides the app's own, that a session a person made is kept for. */
+export const MAX_OWN_SITES = 20;
+
 /** One sign-in call, kept as `POST /api/auth/signin/:provider`. */
 export const signInCallSchema = callLineSchema('sign_in');
 
@@ -62,12 +65,21 @@ export const signInSchema = z.discriminatedUnion('how', [
      */
     calls: z.array(signInCallSchema).max(MAX_CALLS.sign_in).optional(),
   }).strict(),
+  /**
+   * A person signed in themselves, in a browser on the runner's computer, and that runner keeps the session. Nothing is typed. `origins`: the sites besides the target's that the
+   * session is kept for, as the runner said when it was made.
+   */
+  z.object({ how: z.literal('own_session'), role: roleSchema, origins: z.array(originSchema).max(MAX_OWN_SITES) }).strict(),
 ]);
 export type SignIn = z.infer<typeof signInSchema>;
 
+/** Sites where people have an account of their own at another company. A recipe types no password there: it would open far more than the app. */
+const ACCOUNT_PROVIDER = /(^|\.)(google\.com|googleusercontent\.com|microsoftonline\.com|live\.com|microsoft\.com|apple\.com|github\.com|gitlab\.com|facebook\.com|linkedin\.com|twitter\.com|x\.com|okta\.com|slack\.com|yahoo\.com)$/i;
+export const isAccountProvider = (host: string): boolean => ACCOUNT_PROVIDER.test(host);
+
 /** The names of the secrets a sign-in needs, so a runner can say which one is missing before it opens a browser. */
 export function secretsNamed(signIn: SignIn): string[] {
-  if (signIn.how === 'visitor') return [];
+  if (signIn.how !== 'recipe') return [];
   return [...new Set(signIn.steps.flatMap((s) => ('payload' in s.event ? SECRET_REF.exec(s.event.payload)?.[1] ?? [] : [])))];
 }
 
@@ -82,4 +94,4 @@ export function recipeSites(recipe: { origins: readonly string[]; steps: Readonl
 
 /** Every site a sign-in that starts at `baseUrl` types on, or may: the app's own address there, and the recipe's sites. A value must be confirmed for each of them. */
 export const sitesTypedOn = (signIn: SignIn, baseUrl: string): string[] =>
-  signIn.how === 'visitor' ? [] : [...new Set([originOf(baseUrl) ?? baseUrl, ...recipeSites(signIn, [baseUrl])])];
+  signIn.how !== 'recipe' ? [] : [...new Set([originOf(baseUrl) ?? baseUrl, ...recipeSites(signIn, [baseUrl])])];

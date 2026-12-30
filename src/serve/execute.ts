@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { acceptJob, jobSecrets, type AcceptContext, type FinishedEvent, type Job, type JobEvent, type RunnerKeyType } from '../contract/index.js';
+import { OWN_SESSION_EXPIRED, acceptJob, jobSecrets, type AcceptContext, type FinishedEvent, type Job, type JobEvent, type JobOf, type RunnerKeyType } from '../contract/index.js';
 import { DEFAULT_RUNNER_SETTINGS, sitesWritten, type RunnerSettings } from '../contract/safety.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import { runJob } from '../job/run.js';
@@ -9,10 +9,15 @@ import { PageUnsettledError } from '../medium/browser/settle.js';
 import type { HostAccess } from '../net/host-forwarder.js';
 import { withSecretPathSegments } from '../replay/scrub.js';
 import { measurementInitParts } from '../review/measure/init-parts.js';
-import type { SavedSessions } from '../secrets/saved-sessions.js';
-import { jobSecretsOf, secretsAt, type SecretStore } from '../secrets/store.js';
+import { turns } from '../core/turns.js';
+import { sessionKeyOf, type SavedSessions } from '../secrets/saved-sessions.js';
+import { jobSecretsOf, secretStoreOf, secretsAt, type JobSecrets, type SecretStore } from '../secrets/store.js';
 import { allProducts, configDirOf } from '../setup/files.js';
-import { Unreachable, openSessionBrowser, type SessionBrowser, type SessionDriverFactory } from '../session/browser.js';
+import { findChrome, thisMachine } from '../start/preflight.js';
+import { OwnSessionExpired } from '../session/own-session.js';
+import { OwnWindowFailed, signInYourself } from '../session/own-window.js';
+import { Unreachable } from '../session/page-status.js';
+import { openSessionBrowser, type SessionBrowser, type SessionDriverFactory } from '../session/browser.js';
 import { PreviewProtected, cannotOpenPreview, sentence } from '../session/preview-access.js';
 import { redactSecrets } from '../session/redact.js';
 import { SessionService, type SessionEnd } from '../session/service.js';
@@ -21,6 +26,7 @@ import { SignInFailed, cannotSignIn } from '../session/sign-in.js';
 import { secretsForJob } from '../secrets/named-secrets.js';
 import { LoginServicesError, cannotUseLoginService, loadLoginServices, loginServiceFor, type LoginService, type LoginServices } from '../session/login-service.js';
 import { cannotTypeStepSecrets, secretNamesOf } from '../secrets/step-secrets.js';
+import { runOwnSignInJob, type OwnSignInDeps, type OwnWindow } from './own-sign-in.js';
 import type { JobExecutor, JobRun } from './serve.js';
 import { serveSession, sessionEnds } from './session.js';
 import { KEEP_MS, errorInFull, keepFolder, keepTidy, resultHere, saidHere, type Here } from './stopped-log.js';
@@ -49,6 +55,10 @@ export interface ExecutorDeps {
   savedSessions?: SavedSessions;
   /** How long a reused session has to show it is signed in. A seam for tests. */
   reuseCheckMs?: number;
+  /** The wait between two reads of a page that tells whether a person's own session works, the window a person signs in with, and the Chrome it is. Seams for tests. */
+  pageReadMs?: number;
+  ownWindow?: OwnWindow;
+  chrome?: OwnSignInDeps['chrome'];
   /** This computer's sign-in file. Default: read from `env` for each job (`loadLoginServices`). A customer's runner only. */
   loginServices?: () => LoginServices | undefined;
   /** In a container: the way to apps on the computer around it. */
@@ -84,31 +94,6 @@ function failed(job: Job, error: string, reason: string): FinishedEvent {
   return { contract: CONTRACT_VERSION, jobId: job.jobId, type: 'finished', at: Date.now(), status: 'error', summary: { steps, error, reason }, usage: NO_USAGE };
 }
 
-/**
- * One writing journey at a time per site. Hoʻike already holds the second one back; this is the runner's own wall, for a job that comes anyway. A job takes all its sites at
- * once or waits, so two can't each hold what the other needs. Answers undefined when the wait was given up.
- */
-export function siteTurns(): (sites: readonly string[], signal: AbortSignal) => Promise<(() => void) | undefined> {
-  const busy = new Set<string>();
-  const waiting = new Set<() => void>();
-  return async (sites, signal) => {
-    while (sites.some((s) => busy.has(s))) {
-      if (signal.aborted) return undefined;
-      await new Promise<void>((resolve) => {
-        const done = (): void => { waiting.delete(done); signal.removeEventListener('abort', done); resolve(); };
-        waiting.add(done);
-        signal.addEventListener('abort', done, { once: true });
-      });
-    }
-    if (signal.aborted) return undefined;
-    for (const s of sites) busy.add(s);
-    return () => {
-      for (const s of sites) busy.delete(s);
-      for (const wake of [...waiting]) wake();
-    };
-  };
-}
-
 export function makeExecutor(deps: ExecutorDeps): JobExecutor {
   const env = deps.env ?? process.env;
   const settings = deps.settings ?? DEFAULT_RUNNER_SETTINGS;
@@ -120,9 +105,12 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
   const here = (): Here => ({ load: (deps.load ?? loadNow)(), logFile: log !== undefined ? deps.logFile : undefined });
   const log = deps.keyType === 'customer' ? deps.log : undefined;
   const tidy = deps.keyType === 'customer' ? keepTidy() : () => undefined;
-  const turn = siteTurns();
+  /** One writing journey at a time per site. Hoʻike already holds the second one back; this is the runner's own wall, for a job that comes anyway. */
+  const siteTurn = turns();
+  /** Where signed-in sessions are kept. Hoʻike's own runner keeps none, whatever it was given. */
+  const savedSessions = deps.keyType === 'customer' ? deps.savedSessions : undefined;
   const sessions = deps.sessions?.(ends.onEnd) ?? new SessionService({
-    keyType: deps.keyType, env, settings, secrets: ownSecrets, productNamed, onEnd: ends.onEnd,
+    keyType: deps.keyType, env, settings, secrets: ownSecrets, savedSessions, productNamed, onEnd: ends.onEnd, pageReadMs: deps.pageReadMs, reuseCheckMs: deps.reuseCheckMs,
     ...(deps.keyType === 'customer' ? {
       stopped: (jobId: string, err: unknown, values: Readonly<Record<string, string>>, message: string): string => {
         log?.(`job ${jobId}: its session's browser failed: ${errorInFull(err, values)}`);
@@ -132,11 +120,62 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
     ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}), ...(deps.maxSessions !== undefined ? { maxSessions: deps.maxSessions } : {}),
   });
+  /**
+   * Waits for what this job may not share: the sites it writes on, then its role's saved session. Always in that order, so two jobs can't each wait for the other. Answers what gives
+   * them back; undefined when the wait was given up.
+   */
+  async function jobTurn(job: Job, signal: AbortSignal): Promise<(() => void) | { problem: string } | undefined> {
+    const site = job.safety.writes === 'open' ? await siteTurn(sitesWritten([...job.target.allowedOrigins, ...job.safety.rules.identityOrigins]), signal) : () => undefined;
+    const key = sessionKeyOf(job);
+    if (site === undefined || savedSessions === undefined || key === undefined) return site;
+    try {
+      const session = await savedSessions.hold(key, signal);
+      if (session !== undefined) return () => { session(); site(); };
+    } catch {
+      site();
+      return { problem: `The folder where this runner keeps its sign-ins can’t be written: ${savedSessions.dir}. Make it a folder of the user the runner runs as.` };
+    }
+    site();
+    return undefined;
+  }
+
+  /** The window a person signs in with, then a headless browser of the job's own that tries what they made. Its folder never outlives the job: a session was in it. */
+  async function signInByPerson(job: JobOf<'own_sign_in'>, run: Pick<JobRun, 'emit' | 'mayKeep' | 'signal' | 'lost'>, held: JobSecrets | undefined): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), 'hoike-job-'));
+    let release: (() => void) | undefined;
+    let since = Date.now();
+    const write = (line: string): void => log?.(redactSecrets(`job ${job.jobId}: ${line}`, held?.values() ?? {}));
+    try {
+      await runOwnSignInJob(job, run, {
+        version: deps.version, where: deps.keyType, env, window: deps.ownWindow ?? signInYourself, chrome: deps.chrome ?? (() => findChrome(thisMachine(env))),
+        noScreen: deps.hostAccess !== undefined ? 'This runner runs in a container, where no window can be opened. Run the runner on your own computer to sign in yourself.'
+          : savedSessions === undefined ? 'This runner has nowhere to keep a sign-in, so nobody can sign in here.' : undefined,
+        tryIt: async (ready, made) => {
+          const turn = await jobTurn(ready, run.signal);
+          if (typeof turn !== 'function') throw new OwnWindowFailed(turn?.problem ?? 'The sign-in was stopped, and nothing was kept.');
+          release = turn;
+          since = Date.now();
+          return openSessionBrowser(ready, {
+            settings, env: { ...env, TMPDIR: dir }, secrets: held, savedSessions, madeByPerson: made, signal: run.signal, keyType: deps.keyType, load: deps.load, pageReadMs: deps.pageReadMs, log: write,
+            redactToo: (values) => held?.redactToo(values),
+            ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
+          }, () => undefined);
+        },
+        heard: (err) => write(errorInFull(err, held?.values() ?? {})),
+        stopped: (err) => (err instanceof BrowserStopped ? err : browserStopped(err, { phase: 'open', since, address: job.target.baseUrl, keyType: deps.keyType, load: deps.load })).message,
+      });
+    } finally {
+      release?.();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   // Whatever a job says of an address leaves out the segments its environment calls secret.
   return (claimed, run) => withSecretPathSegments(claimed.target.secretPathSegments, () => execute(claimed, run));
 
   async function execute(claimed: Job, run: JobRun): Promise<void> {
-    const given = deps.keyType === 'customer' ? ownSecrets : run.secrets;
+    // A session a person made has tokens to take out of everything, whether or not this computer has secrets.
+    const given = deps.keyType === 'customer' ? ownSecrets ?? (claimed.signIn.how === 'own_session' ? secretStoreOf({}) : undefined) : run.secrets;
     // This job's own: every saved value, and the values of a session from the login service once it has one.
     const held = given !== undefined ? jobSecretsOf(given) : undefined;
     // The last wall: nothing with a secret's value in it leaves this computer. The browser's own wall took it out of everything the page said already.
@@ -168,6 +207,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
         return;
       }
     }
+    if (job.kind === 'own_sign_in') return signInByPerson(job, { emit, ...(run.mayKeep !== undefined ? { mayKeep: run.mayKeep } : {}), signal: run.signal, get lost() { return run.lost; } }, held);
     // A protected preview is opened with a secret of this computer's own. Without it nothing here could pass, and nothing would be the app's fault.
     const locked = cannotOpenPreview(job.target.previewAccess, secrets);
     if (locked !== undefined) {
@@ -188,9 +228,9 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       return;
     }
 
-    const release = job.safety.writes === 'open' ? await turn(sitesWritten([...job.target.allowedOrigins, ...job.safety.rules.identityOrigins]), run.signal) : () => undefined;
-    if (release === undefined) {
-      if (!run.lost) await emit({ ...failed(job, '', ''), summary: { steps: stepsOf(job), cancelled: true, cancelledAt: 0, failed: false, failedSteps: [] } });
+    const release = await jobTurn(job, run.signal);
+    if (typeof release !== 'function') {
+      if (!run.lost) await emit(release !== undefined ? failed(job, 'runner_error', release.problem) : { ...failed(job, '', ''), summary: { steps: stepsOf(job), cancelled: true, cancelledAt: 0, failed: false, failedSteps: [] } });
       return;
     }
 
@@ -222,8 +262,9 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     try {
       browser = await openSessionBrowser(job, {
         settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, keyType: deps.keyType, load: deps.load, secretsFromHoike: deps.keyType === 'hosted',
-        ...(deps.keyType === 'customer' && deps.savedSessions !== undefined ? { savedSessions: deps.savedSessions, reuseCheckMs: deps.reuseCheckMs } : {}),
-        ...(loginService !== undefined ? { loginService, redactToo: (values: readonly string[]) => held?.redactToo(values) } : {}),
+        ...(savedSessions !== undefined ? { savedSessions, reuseCheckMs: deps.reuseCheckMs, log: (line: string) => log?.(redactSecrets(`job ${job.jobId}: ${line}`, held?.values() ?? {})) } : {}),
+        redactToo: (values: readonly string[]) => held?.redactToo(values), pageReadMs: deps.pageReadMs,
+        ...(loginService !== undefined ? { loginService } : {}),
         ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
         ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}),
         // The page's vitals and how long it loaded can be seen only by what was there before it.
@@ -249,12 +290,14 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       heard(err);
       const [code, why] = err instanceof SignInFailed ? ['sign_in_failed', err.message] : err instanceof Unreachable ? ['app_unreachable', err.message]
         : err instanceof PreviewProtected ? ['preview_protected', err.message]
+        : err instanceof OwnSessionExpired ? [OWN_SESSION_EXPIRED, err.message]
         : ['runner_error', (err instanceof BrowserStopped || err instanceof NotSent ? err
           : stoppedOn(err)).message];
       await send(failed(job, code!, why!)).catch(() => undefined);
     } finally {
       clearTimeout(over);
       run.signal.removeEventListener('abort', stopOnRun);
+      await browser?.keepSession();
       await browser?.close().catch(() => undefined);
       const bad = deps.keyType === 'customer' && !run.lost && !run.signal.aborted && result !== undefined && result.status !== 'passed' && result.summary.cancelled !== true;
       const kept = bad ? keepFolder(dir) : undefined;

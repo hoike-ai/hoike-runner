@@ -1,11 +1,14 @@
+import type { z } from 'zod';
 import {
-  CONTRACT_VERSION, claimResponseSchema, eventsResponseSchema, heartbeatResponseSchema, releaseResponseSchema, sessionResponseSchema, signInNamesResponseSchema, uploadResponseSchema,
-  type ClaimRequest, type ClaimResponse, type EventsResponse, type HeartbeatResponse, type JobEvent, type ReleaseResponse, type RunnerInfo, type SessionAnswer, type SessionResponse, type SignInNeed,
+  CONTRACT_VERSION, accountResponseSchema, claimResponseSchema, eventsResponseSchema, heartbeatResponseSchema, ownSignInResponseSchema, reachCheckResponseSchema, releaseResponseSchema,
+  sessionResponseSchema, signInNamesResponseSchema, uploadResponseSchema, visitorJourneyResponseSchema,
+  type AccountResponse, type ClaimRequest, type ClaimResponse, type EventsResponse, type HeartbeatResponse, type JobEvent, type OwnSignInResponse, type ReachCheckResponse, type ReleaseResponse,
+  type RunnerInfo, type SessionAnswer, type SessionResponse, type SignInNeed, type VisitorJourneyResponse,
 } from '../contract/index.js';
 import type { KeptPicture, PictureSink } from '../job/picture.js';
 import { sendThroughProxy } from './proxy-put.js';
 
-// The runner's side of `/runner/v1`: five POSTs with the key in `Authorization`. It never sends the key anywhere else and never puts it in an error. A picture's bytes go to the
+// The runner's side of `/runner/v1`: POSTs with the key in `Authorization`. It never sends the key anywhere else and never puts it in an error. A picture's bytes go to the
 // link Hoʻike gives for them, which is its own credential: it gets no key, and is never in an error either.
 
 /** The key was refused (revoked, or not a runner key), in Hoʻike's own words. Nothing a retry would change. */
@@ -131,7 +134,32 @@ export class RunnerClient {
     return parsed.data.roles;
   }
 
-  async heartbeat(jobs: Array<{ jobId: string; leaseId: string }>): Promise<HeartbeatResponse> {
+  /** What the account says now of this key's product. `waitingFor`: why this runner takes no work at the moment. */
+  async account(waitingFor?: string, signal?: AbortSignal): Promise<AccountResponse> {
+    return this.asked('account', waitingFor !== undefined ? { waitingFor: waitingFor.slice(0, 500) } : {}, accountResponseSchema, signal);
+  }
+
+  /** Has the key's runner open its product's address, and waits up to `waitMs` for what it found. */
+  async reach(waitMs: number): Promise<ReachCheckResponse> {
+    return this.asked('reach', { waitMs }, reachCheckResponseSchema, undefined, waitMs);
+  }
+
+  /** Starts setup's visitor journey, or reads the one named. */
+  async visitorJourney(journeyRunId?: string): Promise<VisitorJourneyResponse> {
+    return this.asked('visitor-journey', journeyRunId !== undefined ? { journeyRunId } : {}, visitorJourneyResponseSchema);
+  }
+
+  /** Posts one question and reads its answer. */
+  private async asked<T>(path: string, body: object, answer: z.ZodType<T, z.ZodTypeDef, unknown>, signal?: AbortSignal, waitMs = 0): Promise<T> {
+    const { status, json } = await this.post(path, { contract: CONTRACT_VERSION, ...body }, signal, waitMs);
+    checkAccess(status, json);
+    if (status >= 500) throw new Unavailable(`status ${String(status)}`);
+    const parsed = answer.safeParse(json);
+    if (status !== 200 || !parsed.success) throw new RequestRefused(status, codeOf(json));
+    return parsed.data;
+  }
+
+  async heartbeat(jobs:Array<{ jobId: string; leaseId: string }>): Promise<HeartbeatResponse> {
     const { status, json } = await this.post('heartbeat', { contract: CONTRACT_VERSION, jobs });
     checkAccess(status, json);
     if (status >= 500) throw new Unavailable(`status ${String(status)}`);
@@ -193,6 +221,17 @@ export class RunnerClient {
     if (res.status >= 500) throw new Unavailable(`picture storage answered ${String(res.status)}`);
     if (!res.ok) throw new PictureNotSent(`storage answered ${String(res.status)}`);
     return { pictureId: link.pictureId, sent: true };
+  }
+
+  /** Asks whether the session a person made may be kept, before it is. `lost` is an answer here too. */
+  async ownSignIn(lease: { jobId: string; leaseId: string }, told: { followed: string[]; sites: string[] }, signal?: AbortSignal): Promise<OwnSignInResponse> {
+    const { status, json } = await this.post('own-sign-in', { contract: CONTRACT_VERSION, ...lease, ...told }, signal);
+    checkAccess(status, json);
+    if (status === 409) return { state: 'lost' };
+    if (status >= 500) throw new Unavailable(`status ${String(status)}`);
+    const parsed = ownSignInResponseSchema.safeParse(json);
+    if (status !== 200 || !parsed.success) throw new RequestRefused(status, codeOf(json));
+    return parsed.data;
   }
 
   /** A live session's commands and answers. `lost` is an answer here too. */

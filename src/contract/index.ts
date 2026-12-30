@@ -7,8 +7,8 @@ export * from './sign-in-calls.js';
 export * from './job.js';
 export { COMPARE_LIMITS, LAYOUT_PINS, type CompareSettings, type LayoutItem, type LayoutPin } from './compare.js';
 export {
-  MAX_WRITES_LISTED, eventKey, jobEventSchema,
-  type FinishedEvent, type JobEvent, type PageElement, type ReachResult, type ReportedObservation, type ScreenCheckOutcome, type StartedEvent, type PendingPicture, type PictureEvent, type StepEvent, type StepPicture, type Visit, type Written,
+  MAX_WRITES_LISTED, OWN_SESSION_EXPIRED, eventKey, jobEventSchema,
+  type FinishedEvent, type JobEvent, type OwnSignInResult, type PageElement, type ReachResult, type ReportedObservation, type ScreenCheckOutcome, type StartedEvent, type PendingPicture, type PictureEvent, type StepEvent, type StepPicture, type Visit, type Written,
 } from './result.js';
 export * from './transport.js';
 export * from './session.js';

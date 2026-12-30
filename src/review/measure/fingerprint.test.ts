@@ -3,7 +3,7 @@ import { fingerprintOf, makeFingerprinter, normalizeAnchor } from './fingerprint
 
 // "the same issue in the same place" ignores the wording and the volatile parts of the anchor, and differs by device class and category.
 
-const base = { productId: 'example', screenKey: 'scr_1', deviceClass: 'phone' as const, categoryLeaf: 'UX.INPUT.TARGETS', anchor: 'button "Save" in main' };
+const base = { productId: 'ewaloa', screenKey: 'scr_1', deviceClass: 'phone' as const, categoryLeaf: 'UX.INPUT.TARGETS', anchor: 'button "Save" in main' };
 
 describe('normalizeAnchor', () => {
   it('turns digits into #, dates into @date, removes the scope tag and folds case and whitespace', () => {

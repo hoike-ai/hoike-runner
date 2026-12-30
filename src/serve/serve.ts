@@ -20,6 +20,8 @@ export interface JobRun {
   readonly lost: boolean;
   /** For a `session` job: gives Hoʻike answers and takes commands (`RunnerClient.session`). Says `lost` rather than throwing when the job can't go on. */
   exchange(body: { have: string[]; answers: SessionAnswer[]; waitMs: number }, signal?: AbortSignal): Promise<SessionResponse>;
+  /** Only of an `own_sign_in` job: asks Hoʻike whether the session a person made may be kept. Throws when the job can't go on, as `emit` does. */
+  mayKeep?(told: { followed: string[]; sites: string[] }): Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Puts a step's picture into Hoʻike's storage and gives its id. A throw says why it is not there, in words for whoever reads the run. Absent: pictures can't be sent. */
   keepPicture?: PictureSink['keep'];
   /** What came with the lease for this job's sign-in. Only Hoʻike's own runner is ever sent any, and only it uses them. */
@@ -29,7 +31,7 @@ export interface JobRun {
 export type JobExecutor = (job: Job, run: JobRun) => Promise<void>;
 
 export interface ServeOptions {
-  client: Pick<RunnerClient, 'claim' | 'heartbeat' | 'events'> & Partial<Pick<RunnerClient, 'session' | 'sendPicture' | 'release'>>;
+  client: Pick<RunnerClient, 'claim' | 'heartbeat' | 'events'> & Partial<Pick<RunnerClient, 'session' | 'ownSignIn' | 'sendPicture' | 'release'>>;
   config: Pick<ServeConfig, 'concurrency'>;
   version: string;
   platform?: string;
@@ -210,6 +212,24 @@ export async function serve(opts: ServeOptions): Promise<Served> {
       abort.abort();
       return gone;
     };
+    const mayKeep: JobRun['mayKeep'] = job.kind !== 'own_sign_in' || opts.client.ownSignIn === undefined ? undefined : async (told) => {
+      for (let attempt = 0; attempt < retry.attempts && !h.lost; attempt++) {
+        try {
+          const res = await opts.client.ownSignIn!({ jobId: job.jobId, leaseId: job.leaseId }, told, abort.signal);
+          if (res.state === 'lost') break;
+          return res.state === 'keep' ? { ok: true } : { ok: false, reason: res.reason };
+        } catch (err) {
+          // Stopped, and not lost: the job still says how it ended.
+          if (abort.signal.aborted) throw err;
+          if (err instanceof KeyRefused) { fatal = err; break; }
+          if (!(err instanceof Unavailable)) throw err;
+          await sleep(retry.baseMs * 2 ** attempt, abort.signal);
+        }
+      }
+      h.lost = true;
+      abort.abort();
+      throw new Error('the lease is lost');
+    };
     const { client } = opts;
     const keepPicture: JobRun['keepPicture'] = client.sendPicture === undefined ? undefined : async (picture) => {
       for (let attempt = 1; ; attempt++) {
@@ -223,7 +243,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
       }
     };
     const leased = answer.secrets !== undefined ? secretStoreOf(answer.secrets) : undefined;
-    const run: JobRun = { emit, exchange, ...(keepPicture !== undefined ? { keepPicture } : {}), ...(leased !== undefined ? { secrets: leased } : {}), signal: abort.signal, get lost() { return h.lost; } };
+    const run: JobRun = { emit, exchange, ...(mayKeep !== undefined ? { mayKeep } : {}), ...(keepPicture !== undefined ? { keepPicture } : {}), ...(leased !== undefined ? { secrets: leased } : {}), signal: abort.signal, get lost() { return h.lost; } };
     held.set(job.jobId, h);
     h.done = (async (): Promise<void> => {
       log(`job ${job.jobId}: ${job.kind} started`);

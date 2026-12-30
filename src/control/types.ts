@@ -456,7 +456,7 @@ export interface ComparisonRun {
  * for all of them; it takes no hosted browser. `hosted`: Hoʻike's own runner, and the run takes a hosted browser place like any other.
  * `runnerKeyId`: only the runner with that key may take it, because what it opens is on that runner's own computer.
  */
-export type RunnerPlace = { productId: string; kind: 'journey' | 'sweep' | 'crawl' | 'sign_in_check' | 'session' | 'reach' } & ({ runsOn: 'customer'; workspace: string; runnerKeyId?: string } | { runsOn: 'hosted' });
+export type RunnerPlace = { productId: string; kind: 'journey' | 'sweep' | 'crawl' | 'sign_in_check' | 'session' | 'reach' | 'own_sign_in' } & ({ runsOn: 'customer'; workspace: string; runnerKeyId?: string } | { runsOn: 'hosted' });
 
 /** At most `limit` of a `group`'s runs hold a browser at once: a product's comparisons, so they never take every browser. */
 export interface BrowserShare {

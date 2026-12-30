@@ -24,6 +24,9 @@ const calls = (client: RunnerClient): Array<[string, () => Promise<unknown>]> =>
   ['events', () => client.events(lease, [])],
   ['release', () => client.release(runner)],
   ['sign-in-names', () => client.signInNames()],
+  ['account', () => client.account()],
+  ['reach', () => client.reach(0)],
+  ['visitor-journey', () => client.visitorJourney()],
   ['session', () => client.session(lease, { have: [], answers: [], waitMs: 0 })],
 ];
 

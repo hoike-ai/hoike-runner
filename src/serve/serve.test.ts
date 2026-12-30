@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CONTRACT_VERSION, type ClaimResponse, type Job } from '../contract/index.js';
+import { CONTRACT_VERSION, type ClaimResponse, type Job, type OwnSignInResponse } from '../contract/index.js';
 import { readOnlyRules } from '../contract/safety.js';
 import { KeyRefused, RunnerClient, Unavailable } from './client.js';
 import { ConfigError, readServeConfig } from './config.js';
@@ -120,6 +120,34 @@ describe('serve', () => {
     expect(sent).toEqual(['stage', 'finished']);
   });
 
+  it('asks whether a person’s session may be kept until Hoʻike answers; one that lost the job is told nothing and sends nothing more', async () => {
+    const told = { followed: ['https://idp.test'], sites: [] };
+    const asking = async (answers: Array<OwnSignInResponse | Error>): Promise<{ said: unknown; asked: unknown[]; sent: string[] }> => {
+      const [asked, sent]: [unknown[], string[]] = [[], []];
+      let said: unknown;
+      const own = jobOf(1);
+      await serve({
+        ...opts, kinds: ['own_sign_in'], signal: new AbortController().signal, stopAfterJobs: 1,
+        client: {
+          claim: async () => ({ ...own, job: { ...own.job, kind: 'own_sign_in' } as unknown as Job }),
+          heartbeat: async (jobs) => ({ jobs: jobs.map((j) => ({ ...j, state: 'active' as const })) }),
+          events: async (_lease, events) => { sent.push(...events.map((e) => e.type)); return { accepted: 1, repeated: 0, state: 'active' as const }; },
+          ownSignIn: async (lease, body) => { asked.push([lease, body]); const next = answers.shift()!; if (next instanceof Error) throw next; return next; },
+        },
+        execute: async (job, run) => {
+          said = await run.mayKeep!(told).catch((err: Error) => err.message);
+          if (!run.lost) await run.emit(finishedEvent(job.jobId));
+        },
+      });
+      return { said, asked, sent };
+    };
+    const lease = { jobId: 'job1', leaseId: 'lease1' };
+    expect(await asking([new Unavailable('status 503'), { state: 'keep' }])).toEqual({ said: { ok: true }, asked: [[lease, told], [lease, told]], sent: ['finished'] });
+    expect(await asking([{ state: 'refused', reason: 'Production.' }])).toMatchObject({ said: { ok: false, reason: 'Production.' }, sent: ['finished'] });
+    expect(await asking([{ state: 'lost' }])).toMatchObject({ said: 'the lease is lost', sent: [] });
+    expect(await asking(Array.from({ length: 3 }, () => new Unavailable('down')))).toMatchObject({ said: 'the lease is lost', sent: [] });
+  });
+
   it('asks for every kind of job, a check that an environment answers and a crawl among them', async () => {
     const { kinds: _seam, ...rest } = opts;
     const asked: string[][] = [];
@@ -132,7 +160,7 @@ describe('serve', () => {
       },
       execute: async (job, run) => { await run.emit(finishedEvent(job.jobId)); },
     });
-    expect(asked[0]).toEqual(['journey', 'sweep', 'crawl', 'sign_in_check', 'session', 'reach']);
+    expect(asked[0]).toEqual(['journey', 'sweep', 'crawl', 'sign_in_check', 'session', 'reach', 'own_sign_in']);
   });
 
   it('claims one job at a time, sends its events with its lease, and ends with the job', async () => {

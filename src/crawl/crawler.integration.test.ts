@@ -6,7 +6,7 @@ import { withSettleOnNavigate } from '../medium/browser/settle.js';
 import { AgentBrowserCli } from '../medium/browser/cli.js';
 
 /**
- * Live anonymous crawl of the public surface of the local example stack.
+ * Live anonymous crawl of the public surface of the local EwaLoa stack.
  * Gated on ENGINE_LIVE_CRAWL=1 so the full test suite stays offline-safe.
  * Reads ONLY: the crawler follows links without typing, filling, or submitting,
  * so it cannot mutate app state by construction.

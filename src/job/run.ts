@@ -11,7 +11,7 @@ import { runSignInCheckJob } from './sign-in-check.js';
 /** What every kind of job needs; a kind takes what it reads. */
 export type RunJobDeps = JourneyJobDeps & CrawlJobDeps & Pick<ReachJobDeps, 'waiting' | 'load'>;
 
-/** A `session` is not run here: its commands arrive one at a time, not in a job. */
+/** A `session` is not run here: its commands arrive one at a time, not in a job. Nor is an `own_sign_in`, which is a person's to do before there is a browser to run it in. */
 export class NotRunHere extends Error {
   constructor(readonly kind: Job['kind']) {
     super(`a ${kind} job is not run in one go`);
@@ -33,6 +33,7 @@ export function runJob(job: Job, rawDeps: RunJobDeps): Promise<FinishedEvent> {
     case 'reach':
       return runReachJob(job, deps);
     case 'session':
+    case 'own_sign_in':
       return Promise.reject(new NotRunHere(job.kind));
   }
 }

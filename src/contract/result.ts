@@ -16,8 +16,9 @@ import type { CaptureElement, CaptureTimings } from '../review/contracts/capture
 import type { ReviewDevice } from '../review/contracts/device.js';
 import { parseBundleResult, type BundleResult } from '../review/measure/result.js';
 import { COMPARE_LIMITS, REVIEW_SEGMENTS, layoutSchema } from './compare.js';
-import { countSchema, idSchema, objectOf, sha256Schema, timeSchema, type SchemaOf } from './parts.js';
+import { countSchema, idSchema, objectOf, originSchema, sha256Schema, timeSchema, type SchemaOf } from './parts.js';
 import { box, engineEvent, landmark, refusedAddress, sizeSchema } from './shared.js';
+import { MAX_OWN_SITES } from './sign-in.js';
 import { CONTRACT_VERSION } from './version.js';
 
 // The result: `started`, one `step` for each step, and `finished`; while a journey's step runs, a `stage` for each stage it reaches; and after it, a `picture` for its picture. The runner reports what it saw; Hoʻike decides what counts. Every object is
@@ -322,6 +323,21 @@ const reachSchema = z.object({
 }).strict().refine((r) => r.ok || r.reason !== undefined, { message: 'one that did not get there says why', path: ['reason'] });
 export type ReachResult = z.infer<typeof reachSchema>;
 
+/** How a person's own sign-in went, in the window the runner opened (`own_sign_in`). It never holds anything of the session. */
+const ownSignInSchema = z.object({
+  ok: z.boolean(),
+  /** Why it didn't take, in words for a person. */
+  reason: z.string().min(1).max(500).optional(),
+  /** The sites besides the app's own that the window was on meanwhile, by origin. */
+  followed: z.array(originSchema).max(MAX_OWN_SITES),
+  /** The sites besides the app's own that the session is kept for: what later jobs say as `signIn.origins`. */
+  sites: z.array(originSchema).max(MAX_OWN_SITES),
+}).strict().refine((r) => r.ok || r.reason !== undefined, { message: 'one that didn’t take says why', path: ['reason'] });
+export type OwnSignInResult = z.infer<typeof ownSignInSchema>;
+
+/** `summary.error` of a job that was not begun because the session a person made no longer works. It says nothing of the app. */
+export const OWN_SESSION_EXPIRED = 'own_session_expired';
+
 const finishedSchema = z.object({
   ...keyed,
   type: z.literal('finished'),
@@ -333,6 +349,8 @@ const finishedSchema = z.object({
   skipped: z.array(objectOf<Skipped>()({ address: visitedAddress, reason: z.enum(SKIP_REASONS), link: z.string().max(MAX_SKIPPED_TEXT).optional() })).max(MAX_SKIPPED).optional(),
   /** Only of a `reach` job. */
   reach: reachSchema.optional(),
+  /** Only of an `own_sign_in` job. */
+  ownSignIn: ownSignInSchema.optional(),
   usage: z.object({ browserSeconds: z.number().min(0), bytesCaptured: countSchema, bytesUploaded: countSchema, picturesTaken: countSchema, picturesKept: countSchema }).strict(),
 }).strict();
 

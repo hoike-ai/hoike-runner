@@ -4,6 +4,7 @@ import { jobSecrets, type Job, type JobOf } from '../contract/job.js';
 import type { BrowserEnding } from '../contract/session.js';
 import { addressVerdict, guardSpecOf, liveHosts, writePolicyOf, type ContractWriteMode, type RunnerSettings } from '../contract/safety.js';
 import type { DeviceSpec } from '../control/types.js';
+import { CannotCopyState } from '../core/browser-state.js';
 import { NAMED_DEVICES } from '../control/devices.js';
 import type { BrowserDriver, RequestGuardSpec } from '../core/driver.js';
 import type { WritePolicy } from '../core/write-policy.js';
@@ -17,22 +18,23 @@ import type { LookupAll } from '../net/public-address.js';
 import { deviceClassOf } from '../review/contracts/device.js';
 import { withOriginGuard } from '../screens/origin-guard.js';
 import { secretsForJob, withNamedSecrets } from '../secrets/named-secrets.js';
-import { recipeHashOf, stateForSites, type SavedSessions, type SessionKey } from '../secrets/saved-sessions.js';
+import { recipeHashOf, sessionKeyOf, stateForSites, type SavedSessions } from '../secrets/saved-sessions.js';
+import { secretNamesOf } from '../secrets/step-secrets.js';
 import { savedValuesOf, withoutSecrets, type SecretStore } from '../secrets/store.js';
-import { originOf } from '../contract/parts.js';
 import { secretsFoundIn } from '../contract/safety.js';
 import { secretsNamed } from '../contract/sign-in.js';
-import { readFileSync } from 'node:fs';
-import { writePrivateFile } from '../setup/files.js';
 import type { StepEngine } from '../steps/types.js';
 import { startNetworkFence, type NetworkFence } from './network-fence.js';
 import { NotHeld, browserStopped, watched, type Load, type Phase, type Where } from './stopped.js';
 import { DidNotOpenError } from '../medium/browser/direct.js';
 import { withScriptFence } from './script-fence.js';
-import { withoutSecretEntries } from './redact.js';
+import { sessionValuesIn, withoutSecretEntries } from './redact.js';
 import { PreviewProtected, cannotOpenPreview, openProtectedPreview, sentence, withoutPicturesOf } from './preview-access.js';
 import { callsOf } from '../contract/calls.js';
-import { SignInFailed, SignInStepStopped, newSignInKey, signInSites, signInWithRecipe, signedInAlready, splitSignInSites } from './sign-in.js';
+import { SignInFailed, SignInStepStopped, leavePages, newSignInKey, signInSites, signInWithRecipe, signedInAlready, splitSignInSites } from './sign-in.js';
+import { NotKept, OwnSessionExpired, SignInDidNotTake } from './own-session.js';
+import { useOwnSession, type MadeByPerson, type OwnSession } from './own-session-browser.js';
+import { Unreachable } from './page-status.js';
 import { putSession, secretsOfLoginService, sessionFromLoginService, type LoginService } from './login-service.js';
 
 /** A browser that hears no command for this long ends by itself: its runner is gone. Longer than any quiet wait of a job, and than a live session may stay quiet (15 minutes, or that and 5 more). */
@@ -60,11 +62,18 @@ export interface OpenBrowserDeps {
   secretsFromHoike?: boolean | undefined;
   /**
    * A customer's runner: the signed-in sessions it keeps (PW1). A job that signs in loads the saved one for its product, role and site, checks it with the recipe's `doneWhen`, and
-   * signs in again only when that fails; a sign-in that worked is saved. Absent (Hoʻike's own runner, a live session): it signs in every time.
+   * signs in again only when that fails; a sign-in that worked is saved. Absent (Hoʻike's own runner, a live session that signs in by a recipe): it signs in every time. A session
+   * that a person made is here and nowhere else.
    */
   savedSessions?: SavedSessions | undefined;
+  /** For an `own_sign_in` job: what the window the person signed in with held. It is tried in this browser, and kept when it works. */
+  madeByPerson?: MadeByPerson | undefined;
+  /** This computer's log: why a session could not be kept. */
+  log?: ((line: string) => void) | undefined;
   /** How long a reused session has to show it is signed in. A seam for tests. */
   reuseCheckMs?: number | undefined;
+  /** The wait between two reads of a page that tells whether a person's own session works. A seam for tests. */
+  pageReadMs?: number | undefined;
   /**
    * A customer's runner: how this computer gets this job's role a session from the login service, outside the browser (`login-service.ts`). Then nothing is typed: a saved
    * session is tried first, else one is asked for, once, and the recipe's `doneWhen` must hold. Absent: the recipe is typed.
@@ -95,6 +104,11 @@ export interface SessionBrowser {
   fence: NetworkFence;
   allowedOrigins: string[];
   writePolicy: WritePolicy;
+  /**
+   * After the job, before `close`: saves its signed-in session again, as the browser holds it now, for the next job of its role. The browser has left the app then. Never throws. Does
+   * nothing when no session is kept, or the browser is gone.
+   */
+  keepSession(): Promise<void>;
   close(): Promise<void>;
   /** Ends it whatever it is doing, and says how it ended. */
   kill(): Promise<BrowserEnding>;
@@ -104,62 +118,77 @@ export interface SessionBrowser {
   where(err?: unknown): Where;
 }
 
+/** This job's signed-in session (PW1), on the browser itself and in this computer's folder. */
+interface SessionReuse {
+  /** Loads the saved one. False: there is none to load. */
+  restore(): Promise<boolean>;
+  /** It no longer works: it goes from the folder and from the browser. */
+  forget(): Promise<void>;
+  /** Leaves the app and saves what the browser holds now: after a sign-in that worked, and after the job. */
+  keep(): Promise<void>;
+}
+
+/** True when the job's own steps type a secret: they may have signed in as someone else, and that is not this role's session. */
+const mayHaveChangedPerson = (job: Job): boolean => (job.kind === 'journey' || job.kind === 'sweep') && secretNamesOf(job.work.steps).length > 0;
+
 /**
- * Saving and loading this job's signed-in session (PW1), on the browser itself. Undefined when there is nothing to do it with. Only the sites a password may be typed on are kept
- * and loaded (`signInSites`); a state with a secret's value anywhere in it is never kept. A failure to save or load costs a sign-in, never the job.
+ * Undefined when there is nothing to keep a session with. Only the sites a password may be typed on are kept and loaded (`signInSites`); a state with a secret's value anywhere in it
+ * is never kept. A failure to save or load costs a sign-in, never the job, and is said in this computer's log.
  */
-function sessionReuse(job: Job, raw: BrowserDriver, sessions: SavedSessions | undefined, secrets: SecretStore, service: LoginService | undefined, redactToo: ((values: readonly string[]) => void) | undefined): { restore(): Promise<boolean>; forget(): Promise<void>; keep(): Promise<void> } | undefined {
-  const { signIn, target } = job;
-  if (sessions === undefined || signIn.how !== 'recipe' || raw.saveState === undefined || raw.loadState === undefined) return undefined;
-  const site = originOf(target.baseUrl);
-  if (site === undefined) return undefined;
-  const key: SessionKey = { product: target.product.id, role: signIn.role, site };
+function sessionReuse(job: Job, raw: BrowserDriver, secrets: SecretStore, service: LoginService | undefined, deps: Pick<OpenBrowserDeps, 'savedSessions' | 'redactToo' | 'log'>): SessionReuse | undefined {
+  const { signIn } = job;
+  const { savedSessions: sessions, redactToo } = deps;
+  const key = sessionKeyOf(job);
+  if (sessions === undefined || key === undefined || signIn.how !== 'recipe' || raw.saveState === undefined || raw.loadState === undefined || raw.clearState === undefined) return undefined;
   // A session from the login service is kept under its entry too: another entry gets a new one. Its cookies are the entry's site's only.
   const recipe = recipeHashOf(service === undefined ? signIn : { signIn, service });
   const sites = service === undefined ? signInSites(job, secrets) : [service.site];
   const names = [...new Set([...secretsNamed(signIn), ...(service !== undefined ? secretsOfLoginService(service) : [])])];
+  /** It is in the folder, as far as this job knows. */
+  let filed = false;
+  let refused = false;
+  const drop = (): void => { sessions.drop(key); filed = false; };
   return {
     async restore() {
       const state = sessions.read(key, recipe, sites);
       if (state === undefined) return false;
       // The login service's tokens are as secret in a session kept from an earlier job as in a fresh one.
-      if (service !== undefined) redactToo?.([...state.cookies.map((c) => c.value), ...state.origins.flatMap((o) => o.localStorage.map((i) => i.value))]);
+      if (service !== undefined) redactToo?.(sessionValuesIn(state));
+      filed = true;
       try {
-        await sessions.withScratch(async (path) => {
-          writePrivateFile(path, JSON.stringify(state));
-          await raw.loadState!(path);
-        });
+        await raw.loadState!(state);
         return true;
       } catch {
-        sessions.drop(key);
+        await this.forget();
         return false;
       }
     },
     async forget() {
-      sessions.drop(key);
-      await raw.clearCookies?.().catch(() => undefined);
+      drop();
+      await raw.clearState!(sites);
     },
     async keep() {
+      // Deleted while the job ran (its password was set again, its role was retired, a person cleared them all): it stays deleted.
+      if (refused || (filed && !sessions.has(key))) return;
       try {
-        await sessions.withScratch(async (path) => {
-          await raw.saveState!(path);
-          // An app that keeps a value in a cookie or in storage: that entry is never kept (`withoutSecretEntries`), and what is left is checked once more. The session's own
-          // tokens are what is kept (in this user's own folder), so they are judged by the saved secrets alone: they stay redacted in everything the job sends.
-          const saved = savedValuesOf(secrets.values());
-          const state = withoutSecretEntries(stateForSites(JSON.parse(readFileSync(path, 'utf8')) as unknown, sites), saved);
-          if (secretsFoundIn(state, saved).length > 0 || (state.cookies.length === 0 && state.origins.length === 0)) { sessions.drop(key); return; }
-          sessions.write(key, { recipe, names }, state);
-        });
-      } catch {
-        sessions.drop(key);
+        // Nothing of the app runs from here on, so it can't use up the token that is saved.
+        await leavePages(raw);
+        // An app that keeps a value in a cookie or in storage: that entry is never kept (`withoutSecretEntries`), and what is left is checked once more. The session's own
+        // tokens are what is kept (in this user's own folder), so they are judged by the saved secrets alone: they stay redacted in everything the job sends.
+        const saved = savedValuesOf(secrets.values());
+        const state = withoutSecretEntries(stateForSites(await raw.saveState!(sites), sites), saved);
+        if (secretsFoundIn(state, saved).length > 0 || (state.cookies.length === 0 && state.origins.length === 0)) { drop(); return; }
+        sessions.write(key, { recipe, names }, state);
+        filed = true;
+      } catch (err) {
+        drop();
+        refused = err instanceof CannotCopyState;
+        deps.log?.(refused
+          ? `The sign-in of the role ${key.role} can’t be kept: ${(err as Error).message}. So this role signs in again on every job.`
+          : `The sign-in of the role ${key.role} could not be saved this time, so its next job signs in again.`);
       }
     },
   };
-}
-
-/** The app does not answer from here. The message says what to do about it. */
-export class Unreachable extends Error {
-  constructor(message: string, cause?: unknown) { super(message, { cause }); this.name = 'Unreachable'; }
 }
 
 function initContext(job: Job, mode: ContractWriteMode): InitScriptContext {
@@ -179,6 +208,8 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
   const { rules } = safety;
   const refusedHosts = [...target.refusedHosts, ...deps.settings.refusedHosts];
   const allowedOrigins = [...new Set([...target.allowedOrigins, ...rules.identityOrigins])];
+  /** The sites a sign-in goes to besides the target's. */
+  const signInOrigins = signIn.how === 'visitor' ? [] : signIn.origins;
   if (signIn.how === 'recipe' && deps.secrets === undefined) throw new SignInFailed('This runner has no named secrets, so it cannot sign in with a recipe.');
   const access = target.previewAccess;
   const locked = cannotOpenPreview(access, deps.secrets);
@@ -187,7 +218,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
   if (away !== undefined) throw new Unreachable(away);
   const upstream = deps.env['HOIKE_EGRESS_PROXY']?.trim();
   const fence = await startNetworkFence({
-    origins: [...new Set([...allowedOrigins, ...(signIn.how === 'recipe' ? signIn.origins : [])])],
+    origins: [...new Set([...allowedOrigins, ...signInOrigins])],
     refusedHosts,
     // Nobody watches a job, so a page that also calls a live site is stopped here. Direct use has a person, who was asked about the site.
     ...(safety.writes === 'open' ? { liveHosts: liveHosts(deps.settings) } : {}),
@@ -197,6 +228,17 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
   });
 
   let raw: BrowserDriver | undefined;
+  let reuse: SessionReuse | undefined;
+  let own: OwnSession | undefined;
+  const keepSession = async (): Promise<void> => {
+    if (raw?.closedReason?.() !== undefined) return;
+    // One a person made is left as it was before a job that may have signed in as someone else.
+    if (own !== undefined && !mayHaveChangedPerson(job)) await own.keep();
+    if (reuse === undefined) return;
+    // The browser may hold someone else's session now, and the saved one's token may be used up.
+    if (mayHaveChangedPerson(job)) deps.savedSessions?.drop(sessionKeyOf(job)!);
+    else await reuse.keep();
+  };
   let ours = false;
   const close = async (): Promise<void> => {
     ours = true;
@@ -216,8 +258,8 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
   let address = target.baseUrl;
   const now = (p: Phase): void => { phase = p; since = Date.now(); };
   try {
-    // The recipe's sign-in sites may be sent anything. One on the app's own host, at another port, is the app and is held to its rules.
-    const { provider, app } = splitSignInSites(signIn.how === 'recipe' ? signIn.origins.filter((o) => !allowedOrigins.includes(o)) : [], target.allowedOrigins);
+    // The sign-in's own sites may be sent anything. One on the app's own host, at another port, is the app and is held to its rules.
+    const { provider, app } = splitSignInSites(signInOrigins.filter((o) => !allowedOrigins.includes(o)), target.allowedOrigins);
     const spec = guardSpecOf(rules, mode);
     const signInCalls = signIn.how === 'recipe' ? callsOf('sign_in', signIn.calls ?? []) : [];
     const requestGuard: RequestGuardSpec = {
@@ -233,8 +275,8 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     let typingOpen = true;
     let signingIn = signIn.how === 'recipe';
     let here = [...allowedOrigins, ...(signIn.how === 'recipe' ? signIn.origins : [])];
-    // A session from the login service needs the wall too, secrets or none: what it holds is taken out of everything the page says.
-    const wall = deps.secrets !== undefined && (deps.secrets.names().length > 0 || deps.loginService !== undefined) ? withNamedSecrets(raw, { secrets: secretsForJob(deps.secrets, jobSecrets(job)), allowedOrigins: () => here, hosted: deps.secretsFromHoike === true, typing: () => typingOpen, signingIn: () => signingIn }) : raw;
+    // A session from the login service or from a person needs the wall too, secrets or none: what it holds is taken out of everything the page says.
+    const wall = deps.secrets !== undefined && (deps.secrets.names().length > 0 || deps.loginService !== undefined || signIn.how === 'own_session') ? withNamedSecrets(raw, { secrets: secretsForJob(deps.secrets, jobSecrets(job)), allowedOrigins: () => here, hosted: deps.secretsFromHoike === true, typing: () => typingOpen, signingIn: () => signingIn }) : raw;
     // With `access` the runner has a secret, so `wall` is the named-secrets one: a plain object, which can be spread.
     const d: BrowserDriver = access !== undefined ? { ...wall, ...withoutPicturesOf(raw, wall, deps.secrets!.get(access.secret)!.value) } : wall;
     started({ kill });
@@ -261,7 +303,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
       now('sign_in');
       const own = deps.secretsFromHoike !== true;
       const service = own ? deps.loginService : undefined;
-      const reuse = own ? sessionReuse(job, raw, deps.savedSessions, deps.secrets!, service, deps.redactToo) : undefined;
+      reuse = own ? sessionReuse(job, raw, deps.secrets!, service, deps) : undefined;
       // A saved session is trusted only once the recipe's own check says it is signed in. Otherwise it is dropped, and the sign-in runs once, as with none.
       let reused = false;
       if (reuse !== undefined && await reuse.restore()) {
@@ -272,14 +314,20 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
         // From the login service: asked once, put in, then checked as a saved one is. It never falls back to typing, so a refused password is one attempt, not two.
         await putSession(raw, await sessionFromLoginService(service, { secrets: deps.secrets!, redactToo: deps.redactToo, signal: deps.signal }));
         if (!await signedInAlready(job, { driver: d, refusedHosts, engine: deps.engine, signal: deps.signal, doneMs: deps.reuseCheckMs ?? LOGIN_SERVICE_CHECK_MS })) {
-          await raw.clearCookies?.().catch(() => undefined);
           throw new SignInFailed(`The login service gave the role ${signIn.role} a session, but the app does not show it signed in: what the sign-in's doneWhen looks for did not appear at ${target.baseUrl}. Check "put" in this computer's sign-in file: the cookie or storage key must be the one the app reads.`);
         }
-        await reuse?.keep();
-      } else if (!reused) await signInWithRecipe(job, { driver: d, key: signInKey, refusedHosts, engine: deps.engine, signal: deps.signal, signedIn: reuse?.keep, device: browser.device });
+      } else if (!reused) await signInWithRecipe(job, { driver: d, key: signInKey, refusedHosts, engine: deps.engine, signal: deps.signal, device: browser.device });
+      if (!reused) await reuse?.keep();
       here = allowedOrigins;
       signingIn = false;
       if (deps.secretsFromHoike === true || job.kind === 'session') typingOpen = false;
+    }
+    if (signIn.how === 'own_session') {
+      if (deps.savedSessions === undefined || deps.secrets === undefined) throw new OwnSessionExpired(signIn.role);
+      // What stops here is a page of the app that doesn't open: nothing is typed.
+      now('open');
+      own = await useOwnSession(job, deps.madeByPerson, { driver: d, raw, sessions: deps.savedSessions, secrets: deps.secrets, redactToo: deps.redactToo, log: deps.log, signal: deps.signal, checkMs: deps.reuseCheckMs, readMs: deps.pageReadMs });
+      if (job.kind === 'session') typingOpen = false;
     }
     now('setup');
     if (access === undefined) await blockRoutes();
@@ -295,13 +343,13 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
       withOriginGuard(withSemanticSig(withSettleOnNavigate(watch.driver)), allowedOrigins, target.baseUrl, refuse, { identityOrigins: rules.identityOrigins }),
       { beforeProgram: () => fence.freeze() },
     );
-    return { driver, fence, allowedOrigins, writePolicy: writePolicyOf(rules, mode), close, kill, lost: () => !ours && d.closedReason?.() !== undefined, where: watch.where };
+    return { driver, fence, allowedOrigins, writePolicy: writePolicyOf(rules, mode), keepSession, close, kill, lost: () => !ours && d.closedReason?.() !== undefined, where: watch.where };
   } catch (err) {
     const waiting = fence.waiting(); // before the proxy closes
     const [why, step] = err instanceof SignInStepStopped ? [err.cause, err.step] : [err, undefined];
     const stopped = browserStopped(why, { phase, since, address, role: signIn.role, step, keyType: deps.keyType, waiting, load: deps.load });
     await kill().catch(() => undefined);
-    if (err instanceof SignInFailed || err instanceof PreviewProtected || err instanceof Unreachable) throw err;
+    if (err instanceof SignInFailed || err instanceof PreviewProtected || err instanceof Unreachable || err instanceof OwnSessionExpired || err instanceof SignInDidNotTake || err instanceof NotKept || err instanceof CannotCopyState) throw err;
     // The preview itself did not open: that is said of the app, not of the runner.
     if (err instanceof DidNotOpenError) throw new Unreachable(err.code !== undefined ? stopped.message : `The preview ${address} did not open.`, err);
     throw stopped;

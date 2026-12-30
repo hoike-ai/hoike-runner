@@ -6,7 +6,7 @@ import { engine, spyDriver, stepCtx } from './test-kit.js';
 import { stepBudgetMs } from './execute-step.js';
 
 // Actionability auto-wait (the first live staging acceptance run): before a step acts on a target, it waits until the target
-// resolves (the unique-target rules) and is enabled. The replay acts at machine speed, so a button Echo's welcome message
+// resolves (the unique-target rules) and is enabled. The replay acts at machine speed, so a button Nene's welcome message
 // swaps for "Stop" for a few seconds is a wait, not a failure. Sessions and runs share the one executor, so they share this.
 
 const MAIN = [{ role: 'main' }];
@@ -81,10 +81,10 @@ describe('auto-wait: a target that is not there yet', () => {
 
   it('keeps the unique-target explanation (near names) when it gives up', async () => {
     const clock = fakeClock();
-    const d = spyDriver(spec([st('a', { elements: [{ ref: '@e1', role: 'button', name: 'Plan with Echo →', region: MAIN }] })]));
-    const o = await engine({ now: clock.now, sleep: clock.sleep }).execute(click('Plan with Echo'), stepCtx(d.driver, { deadline: clock.now() + 60_000 }));
+    const d = spyDriver(spec([st('a', { elements: [{ ref: '@e1', role: 'button', name: 'Plan with Nene →', region: MAIN }] })]));
+    const o = await engine({ now: clock.now, sleep: clock.sleep }).execute(click('Plan with Nene'), stepCtx(d.driver, { deadline: clock.now() + 60_000 }));
     expect(o.status).toBe('fail');
-    expect(o.reason).toContain('did you mean "Plan with Echo →"');
+    expect(o.reason).toContain('did you mean "Plan with Nene →"');
   });
 });
 
@@ -202,7 +202,7 @@ describe('auto-wait: the time limit', () => {
     const press = { event: { kind: 'press' as const } };
     const click = { event: { kind: 'click' as const }, targetName: 'Send' };
     expect(stepBudgetMs(press)).toBe(30_000); // nothing to wait for
-    expect(stepBudgetMs({ ...click, wait: { for: { kind: 'text', contains: 'x' }, timeoutMs: 120_000 } })).toBe(120_000 + 15_000 + 10_000); // a Echo answer still has its 15 s after a 10 s wait for Send
+    expect(stepBudgetMs({ ...click, wait: { for: { kind: 'text', contains: 'x' }, timeoutMs: 120_000 } })).toBe(120_000 + 15_000 + 10_000); // a Nene answer still has its 15 s after a 10 s wait for Send
     expect(stepBudgetMs(click)).toBe(30_000 + 10_000);
     expect(stepBudgetMs({ ...click, guards: { actionTimeoutMs: 60_000 } })).toBe(30_000 + 60_000);
     expect(stepBudgetMs(click, { actionTimeoutMs: 60_000 })).toBe(30_000 + 60_000);

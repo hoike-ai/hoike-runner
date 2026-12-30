@@ -11,7 +11,7 @@ import { CONTRACT_VERSION } from './version.js';
 // The job: everything a runner needs for one piece of work, so that it never asks Hoʻike a question while it works. It holds no secret
 // value, no storage key and no address of Hoʻike's own.
 
-export const JOB_KINDS = ['journey', 'sweep', 'crawl', 'sign_in_check', 'session', 'reach'] as const;
+export const JOB_KINDS = ['journey', 'sweep', 'crawl', 'sign_in_check', 'session', 'reach', 'own_sign_in'] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
 const roleSchema = z.string().min(1).max(100);
@@ -194,6 +194,12 @@ export const jobSchema = z.discriminatedUnion('kind', [
   }).strict(),
   /** Opens `target.baseUrl` as a visitor and says whether it got there (`finished.reach`). */
   z.object({ ...common, kind: z.literal('reach'), capture: z.literal('light'), work: z.object({ role: roleSchema }).strict() }).strict(),
+  /** Opens an ordinary browser window on the runner's computer, where a person signs in as the role themselves, and keeps the session there (`finished.ownSignIn`). */
+  z.object({
+    ...common, kind: z.literal('own_sign_in'), capture: z.literal('light'),
+    /** `roleName`: what the window calls the role. `startPath`: the page that must look different once signed in, a whole address when it is on another of the environment's apps. */
+    work: z.object({ role: roleSchema, roleName: z.string().min(1).max(200), startPath: z.string().min(1).max(500) }).strict(),
+  }).strict(),
 ]).superRefine((job, ctx) => {
   const { target, safety, signIn } = job;
   const bad = (message: string, path: Array<string | number>): void => refuseWith(ctx, 'invalid', message, path);
@@ -217,11 +223,15 @@ export const jobSchema = z.discriminatedUnion('kind', [
   }
 
   if (job.work.role !== signIn.role) bad(`the work is for the role ${job.work.role}, and the job signs in as ${signIn.role}`, ['signIn', 'role']);
-  if (job.kind === 'sign_in_check' && signIn.how !== 'recipe') bad('a sign-in check needs a sign-in recipe', ['signIn']);
+  if (job.kind === 'sign_in_check' && signIn.how === 'visitor') bad('a sign-in check needs a way to sign in', ['signIn']);
   if (job.kind === 'reach' && signIn.how !== 'visitor') bad('a reach check signs in as nobody', ['signIn']);
+  if (job.kind === 'own_sign_in') {
+    if (signIn.how !== 'own_session') bad('a person signs in here themselves, so the job has no other sign-in', ['signIn']);
+    inside(URL.canParse(job.work.startPath, target.baseUrl) ? new URL(job.work.startPath, target.baseUrl).href : job.work.startPath, ['work', 'startPath']);
+  }
   if (job.kind === 'crawl') job.work.startUrls.forEach((u, i) => inside(u, ['work', 'startUrls', i]));
   if (job.kind !== 'journey' && safety.writes === 'open') refuseWith(ctx, 'writes_not_allowed', `only a journey may change data on the site, and this job is a ${job.kind.replace(/_/g, ' ')}`, ['safety', 'writes']);
-  else if ((job.kind === 'crawl' || job.kind === 'sweep' || job.kind === 'reach') && safety.writes !== 'none') refuseWith(ctx, 'writes_not_allowed', `a ${job.kind} only looks: its write mode is none`, ['safety', 'writes']);
+  else if ((job.kind === 'crawl' || job.kind === 'sweep' || job.kind === 'reach' || job.kind === 'own_sign_in') && safety.writes !== 'none') refuseWith(ctx, 'writes_not_allowed', `a ${job.kind.replace(/_/g, ' ')} only looks: its write mode is none`, ['safety', 'writes']);
   else if (job.capture === 'compare' && safety.writes !== 'none') refuseWith(ctx, 'writes_not_allowed', 'a compare capture only looks: its write mode is none', ['safety', 'writes']);
   if (job.compare !== undefined && job.capture !== 'compare') bad('only a compare capture has compare settings', ['compare']);
 

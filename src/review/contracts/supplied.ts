@@ -26,7 +26,7 @@ export interface SuppliedElement {
 
 export interface SuppliedMeta {
   platform: Platform;
-  /** `echo-mobile`, `groups-mobile`, a mock's project. */
+  /** `nene-mobile`, `groups-mobile`, a mock's project. */
   app?: string;
   device?: SuppliedDevice;
   /** What the screen is called: the key a later upload of the same screen merges on. */

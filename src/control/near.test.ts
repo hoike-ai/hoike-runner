@@ -4,10 +4,10 @@ import { pickNamedElement } from '../screens/step-resolver.js';
 import type { A11ySnapshot } from '../core/driver.js';
 
 describe('nearNames: the names a missing target probably meant', () => {
-  const names = ['Plan with Echo →', 'Cancel', 'Add a study', '+ Add a study', 'Start prep', 'Save'];
+  const names = ['Plan with Nene →', 'Cancel', 'Add a study', '+ Add a study', 'Start prep', 'Save'];
   it('finds the same words with an arrow, other case, spacing or punctuation', () => {
-    expect(nearNames('Plan with Echo', names)).toEqual(['Plan with Echo →']);
-    expect(nearNames('plan  with echo →', names)).toEqual(['Plan with Echo →']);
+    expect(nearNames('Plan with Nene', names)).toEqual(['Plan with Nene →']);
+    expect(nearNames('plan  with nene →', names)).toEqual(['Plan with Nene →']);
     expect(nearNames('Add a study', names)).toEqual(['+ Add a study']); // the name it was written as is not offered back
   });
   it('finds a name that contains it, and a typo', () => {
@@ -27,11 +27,11 @@ describe('nearNames: the names a missing target probably meant', () => {
 });
 
 describe('a target that is not on the page names the near miss', () => {
-  const snap: A11ySnapshot = { url: 'https://s/x', sig: 's', elements: [{ ref: '@e1', role: 'button', name: 'Plan with Echo →' }, { ref: '@e2', role: 'button', name: 'Cancel' }] };
+  const snap: A11ySnapshot = { url: 'https://s/x', sig: 's', elements: [{ ref: '@e1', role: 'button', name: 'Plan with Nene →' }, { ref: '@e2', role: 'button', name: 'Cancel' }] };
   it('says which name to use, and that names are exact', () => {
-    const r = pickNamedElement('Plan with Echo', undefined, snap);
+    const r = pickNamedElement('Plan with Nene', undefined, snap);
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.diff.message).toBe('step target "Plan with Echo" was not found on the page; did you mean "Plan with Echo →"? Names are matched exactly');
+    if (!r.ok) expect(r.diff.message).toBe('step target "Plan with Nene" was not found on the page; did you mean "Plan with Nene →"? Names are matched exactly');
   });
   it('keeps the plain message when nothing is close', () => {
     const r = pickNamedElement('Nope', undefined, snap);

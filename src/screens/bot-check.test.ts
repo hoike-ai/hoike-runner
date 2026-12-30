@@ -35,7 +35,7 @@ describe('BOT_CHECK_SCRIPT', () => {
     expect(run([], 'Please verify you are human to continue')).toEqual({ found: true, signal: 'text "verify you are human"' });
     expect(run([], 'Are you a robot?')).toMatchObject({ found: true });
     expect(run([], "I'm not a robot")).toMatchObject({ found: true });
-    expect(run([], 'Sign in to Example App. Email address. Continue.')).toEqual({ found: false });
+    expect(run([], 'Sign in to Ewa Loa. Email address. Continue.')).toEqual({ found: false });
   });
 
   it('says none was found for a page it cannot read', () => {

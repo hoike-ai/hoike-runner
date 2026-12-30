@@ -28,7 +28,9 @@ import { parseTarget, selectorExpression } from './target-ref.js';
 import { REDACTED, scrubKeyed, scrubMessage, scrubValue } from './scrub-output.js';
 import { MODAL_BOX_SCRIPT, coveredBy, lonelyDialogs, parseSnapshot, type AgentSnapshotData } from './snapshot.js';
 import { startNetworkGuard, type NetworkGuard } from './network-guard.js';
+import type { SavedState } from '../../core/browser-state.js';
 import { bringToFront } from './cdp.js';
+import { clearState, readState, writeState } from './storage-state.js';
 import { WHICH_PAGE, readShownText } from './shown-text.js';
 import { allowDeniedScript, blockedKey, parseSentWrites, requestGuardScript, sentWritesScript, type KnownReadLine, type SentWrite } from './request-guard.js';
 import type { ReplayRequest } from '../../replay/types.js';
@@ -269,6 +271,8 @@ export class AgentBrowserDriver implements BrowserDriver {
     textReader?: () => Promise<string[]>;
     /** Brings a tab to the front (`cdp.ts`). */
     toFront?: (targetId: string) => Promise<void>;
+    /** Copies a signed-in session (`storage-state.ts`), past the command line and so past its log and the process list. */
+    state?: { read(sites: readonly string[]): Promise<SavedState>; write(state: SavedState): Promise<void>; clear(sites: readonly string[]): Promise<void> };
   }) {
     this.toFront = opts.toFront;
     this.connectWall = opts.networkGuard;
@@ -276,6 +280,16 @@ export class AgentBrowserDriver implements BrowserDriver {
     this.bare = { cli: opts.cli, guardCli: opts.guardCli };
     const { textReader } = opts;
     if (textReader !== undefined) this.shownText = () => this.through(textReader);
+    const { state } = opts;
+    if (state !== undefined) {
+      const changing = async (send: () => Promise<void>): Promise<void> => {
+        this.pageMayHaveChanged();
+        try { await this.through(send); } finally { this.pageMayHaveChanged(); }
+      };
+      this.saveState = (sites) => this.through(() => state.read(sites));
+      this.loadState = (saved) => changing(() => state.write(saved));
+      this.clearState = (sites) => changing(() => state.clear(sites));
+    }
     const { headerOpener } = opts;
     if (headerOpener !== undefined) {
       this.openWithHeaders = async (url, headers) => {
@@ -392,19 +406,10 @@ export class AgentBrowserDriver implements BrowserDriver {
   /** Present only when the driver can reach its browser without the command line (`createAgentBrowserDriver`). See BrowserDriver.openWithHeaders. */
   openWithHeaders?: (url: string, headers: Readonly<Record<string, string>>) => Promise<void>;
 
-  async saveState(path: string): Promise<void> {
-    await this.cli.run(['state', 'save', path]);
-  }
-
-  async loadState(path: string): Promise<void> {
-    this.pageMayHaveChanged();
-    await this.cli.run(['state', 'load', path]);
-  }
-
-  async clearCookies(): Promise<void> {
-    this.pageMayHaveChanged();
-    await this.cli.run(['cookies', 'clear']);
-  }
+  /** These three are present only when the driver can reach its browser beside the command line (`createAgentBrowserDriver`). See BrowserDriver.saveState and `storage-state.ts`. */
+  saveState?: (sites: readonly string[]) => Promise<SavedState>;
+  loadState?: (state: SavedState) => Promise<void>;
+  clearState?: (sites: readonly string[]) => Promise<void>;
 
   async applyAuth(state: BrowserAuthState): Promise<void> {
     this.pageMayHaveChanged();
@@ -1377,6 +1382,11 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
       }),
     } : {}),
     toFront: async (targetId) => bringToFront(await cdpUrl(), targetId),
+    state: {
+      read: async (sites) => readState(await cdpUrl(), sites),
+      write: async (saved) => writeState(await cdpUrl(), saved),
+      clear: async (sites) => clearState(await cdpUrl(), sites),
+    },
     textReader: async () => {
       const page = (await guardCli.run<{ result?: unknown } | null>(['eval', WHICH_PAGE]))?.result;
       return readShownText(await cdpUrl(), String(page));

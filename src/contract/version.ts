@@ -18,10 +18,12 @@
  * 15 says which visual faults a pictured page proves (`look`), on a visit and in a session's answer. It also names the calls that only read by method and path (`rules.readCalls`, in place of `readPaths`,
  * which let any method through). And it ties each secret's value to the sites a person confirmed for it: a hosted job's values come with theirs (`secrets`), and the names a role needs come with
  * the app's addresses (which is which, and who added it) and the sign-in's sites. A sign-in also carries the calls a person said are part of it (`calls`). A runner from before it can't read such
- * rules, and types a value on whatever address the job names, so none is given work. */
-export const CONTRACT_VERSION = 15;
+ * rules, and types a value on whatever address the job names, so none is given work.
+ * 16 lets a person sign in themselves on the runner's computer: a job that opens a browser window for it (`own_sign_in`, answered in `finished.ownSignIn`), and jobs that use the session
+ * that runner kept (`signIn.how` `own_session`). The runner asks before it keeps one, and the account says which it still has to keep. A runner from before it can't read either, so none is given work. */
+export const CONTRACT_VERSION = 16;
 /** The oldest version Hoʻike still takes from a runner. Every message is read in the current version only, so it is that one. A plain number: `scripts/check-runner-pin.sh` reads it. */
-export const MIN_CONTRACT_VERSION = 15;
+export const MIN_CONTRACT_VERSION = 16;
 
 export interface RunnerVersion {
   /** The contract version the runner speaks. */

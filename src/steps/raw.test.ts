@@ -7,10 +7,10 @@ const env = { allowedOrigins: ['https://staging.example.test'], baseUrl: 'https:
 describe('checkRaw addresses', () => {
   it('refuses a bare host or protocol-relative address that is off the environment, for every verb that loads one', () => {
     for (const argv of [
-      ['open', 'example.com'], ['goto', 'example.com/groups'], ['navigate', '//evil.example/x'], ['pushstate', 'example.com'],
-      ['diff', 'url', 'example.com', 'staging.example.test'], ['diff', 'url', 'https://staging.example.test', 'example.com'],
-      ['tab', 'new', 'example.com'], ['tab', 'new', '--label', 'docs', 'example.com'], ['window', 'new', 'example.com'],
-      ['vitals', 'example.com'], ['vitals', 'http://staging.example.test/'], ['open', 'localhost:3000'], ['tab', 'new', 'about:blank'],
+      ['open', 'ewaloa.ai'], ['goto', 'ewaloa.ai/groups'], ['navigate', '//evil.example/x'], ['pushstate', 'ewaloa.ai'],
+      ['diff', 'url', 'ewaloa.ai', 'staging.example.test'], ['diff', 'url', 'https://staging.example.test', 'ewaloa.ai'],
+      ['tab', 'new', 'ewaloa.ai'], ['tab', 'new', '--label', 'docs', 'ewaloa.ai'], ['window', 'new', 'ewaloa.ai'],
+      ['vitals', 'ewaloa.ai'], ['vitals', 'http://staging.example.test/'], ['open', 'localhost:3000'], ['tab', 'new', 'about:blank'],
     ]) {
       expect(checkRaw(argv, env), argv.join(' ')).toMatchObject({ ok: false, code: 'unsupported_action', message: expect.stringContaining('outside this environment') });
     }
@@ -26,7 +26,7 @@ describe('checkRaw addresses', () => {
   });
 
   it('does not treat tab handles, typed text or selectors as addresses', () => {
-    for (const argv of [['tab'], ['tab', 'list'], ['tab', 't2'], ['tab', 'docs'], ['tab', 'close', 'docs'], ['fill', '@e1', 'plain words'], ['diff', 'snapshot'], ['click', '@e2'], ['find', 'text', 'example.com', 'click']]) {
+    for (const argv of [['tab'], ['tab', 'list'], ['tab', 't2'], ['tab', 'docs'], ['tab', 'close', 'docs'], ['fill', '@e1', 'plain words'], ['diff', 'snapshot'], ['click', '@e2'], ['find', 'text', 'ewaloa.ai', 'click']]) {
       expect(checkRaw(argv, env), argv.join(' ')).toMatchObject({ ok: true });
     }
   });
