@@ -84,15 +84,15 @@ export class RunnerClient {
   }
 
   /**
-   * Until when this runner says nothing of `release` and `updateWait`: a Hoʻike refused a message for naming one of them, so it is from before them. After an hour they are tried
-   * again, in case it was updated meanwhile.
+   * Until when this runner says nothing of `release`, `updateWait` and `updateProblem`: a Hoʻike refused a message for naming one of them, so it is from before them. After an hour
+   * they are tried again, in case it was updated meanwhile.
    */
   private plainUntil = 0;
 
-  /** Posts a message that says what this runner is: to a Hoʻike from before `release` and `updateWait`, without them. */
+  /** Posts a message that says what this runner is: to a Hoʻike from before `release`, `updateWait` and `updateProblem`, without them. */
   private async postInfo(path: string, body: { runner: RunnerInfo } & Record<string, unknown>, signal?: AbortSignal, waitMs = 0): Promise<{ status: number; json: unknown }> {
-    const { release: _r, updateWait: _w, ...plain } = body.runner;
-    const extra = body.runner.release !== undefined || body.runner.updateWait !== undefined;
+    const { release, updateWait, updateProblem, ...plain } = body.runner;
+    const extra = release !== undefined || updateWait !== undefined || updateProblem !== undefined;
     const plainNow = (this.opts.now ?? Date.now)() < this.plainUntil;
     if (plainNow || !extra) return this.post(path, { contract: CONTRACT_VERSION, ...body, runner: plainNow ? plain : body.runner }, signal, waitMs);
     const first = await this.post(path, { contract: CONTRACT_VERSION, ...body }, signal, waitMs);
@@ -246,10 +246,10 @@ export class RunnerClient {
   }
 }
 
-/** Whether a refusal's message names `release` or `updateWait`: what a Hoʻike from before them says of a message that has them. */
+/** Whether a refusal's message names `release`, `updateWait` or `updateProblem`: what a Hoʻike from before them says of a message that has them. */
 function namesInfoFields(json: unknown): boolean {
   const m = (json as { message?: unknown } | undefined)?.message;
-  return typeof m === 'string' && /\b(release|updateWait)\b/.test(m);
+  return typeof m === 'string' && /\b(release|updateWait|updateProblem)\b/.test(m);
 }
 
 function codeOf(json: unknown): string {

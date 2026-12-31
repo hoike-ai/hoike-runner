@@ -5,7 +5,7 @@ import { idSchema, originSchema, sha256Schema, timeSchema } from './parts.js';
 import { jobEventSchema } from './result.js';
 import { MIN_SECRET_LENGTH } from './safety.js';
 import { sessionAnswerSchema, sessionCommandSchema } from './session.js';
-import { MAX_OWN_SITES, secretRef } from './sign-in.js';
+import { MAX_OWN_SITES, MAX_SIGN_IN_SITES, acceptedSitesSchema, secretRef } from './sign-in.js';
 import { CONTRACT_VERSION } from './version.js';
 
 // The messages under `/runner/v1`. Shapes only. The key is in the `Authorization` header,
@@ -30,6 +30,9 @@ export const RUNNER_LIMITS = {
 const contract = z.literal(CONTRACT_VERSION);
 const lease = { jobId: idSchema, leaseId: idSchema };
 
+/** The most a runner says of why it takes no work or isn't updated. */
+export const MAX_REASON = 500;
+
 /** The commit of Hoʻike's source a runner release was exported from: 40 lower-case hex characters. */
 export const RUNNER_SOURCE_PATTERN = /^[0-9a-f]{40}$/;
 
@@ -43,19 +46,19 @@ export const runnerInfoSchema = z.object({
   /**
    * Optional and additive, like `source`. `release`: the release number stamped into it (UTC yyyymmddhhmmss), so that a Hoʻike pinned to an older release counts it as current
    * rather than offering it a step back. `updateWait`: why the update it was offered isn't installed yet, while it waits: `limited` (GitHub is limiting it), `busy` (another
-   * update of its computer's runner is under way) or `job` (it updates between jobs, and one is running). A Hoʻike from before them refuses a request that has them; the runner
-   * then asks again without.
+   * update of its computer's runner is under way) or `job` (it updates between jobs, and one is running). `updateProblem`: why its last try didn't install the update, or why it
+   * can't try, in words for a person; it goes on trying. A Hoʻike from before them refuses a request that has them; the runner then asks again without.
    */
   release: z.number().int().min(0).max(99_999_999_999_999).optional(),
   updateWait: z.enum(['limited', 'busy', 'job']).optional(),
+  updateProblem: z.string().min(1).max(MAX_REASON).optional(),
 }).strict();
 export type RunnerInfo = z.infer<typeof runnerInfoSchema>;
 
 /**
- * Hoʻike's current runner release, offered when it differs from the runner's `source`: the public package to install and the source commit it must carry. The runner checks both itself
- * before it installs anything (`update/release.ts`); this is a hint, never an authority.
- * `release` (optional and additive): the release number stamped into it, sent only to a runner that reports its own `release` (one that reads it), so that a runner can refuse an
- * older release before it waits for its jobs to end. The number in what it downloads is still checked.
+ * Hoʻike's current runner release (its pin), offered when it differs from the runner's `source`: the public package to install, and the source commit and the release number it must
+ * carry. The runner checks all three itself before it installs anything (`update/release.ts`): an offer says which release, never that it is a real one.
+ * `release` is sent only to a runner that reports its own `release` (one that reads it), and such a runner installs no offer without it.
  */
 export const runnerUpdateSchema = z.object({
   package: z.string().min(1).max(300), source: z.string().regex(RUNNER_SOURCE_PATTERN), release: z.number().int().min(0).max(99_999_999_999_999).optional(),
@@ -75,8 +78,6 @@ export type ClaimRequest = z.infer<typeof claimRequestSchema>;
 
 /** The longest value of a hosted test sign-in. */
 export const MAX_SECRET_LENGTH = 1000;
-/** The most sites one test account's values can be confirmed for. An environment has 100 apps and 20 other addresses at most, and a recipe 20 sites and 50 steps: never more than this. */
-export const MAX_SIGN_IN_SITES = 200;
 /** One value, and the only sites it may be typed on: the ones an Admin confirmed for it. */
 const leasedSecretSchema = z.object({ value: z.string().min(MIN_SECRET_LENGTH).max(MAX_SECRET_LENGTH), origins: z.array(originSchema).min(1).max(MAX_SIGN_IN_SITES) }).strict();
 export type LeasedSecret = z.infer<typeof leasedSecretSchema>;
@@ -162,21 +163,22 @@ export const signInNamesRequestSchema = z.object({ contract }).strict();
 export const signInNeedSchema = z.object({
   product: z.string().min(1).max(200), role: z.string().min(1).max(100), roleName: z.string().max(200),
   names: z.array(z.string().refine((n) => SECRET_REF.test(secretRef(n)), 'a secret name')).max(50),
-  /** The environment the values are for: its test account may have others than the next one's. Absent: any environment. */
-  environment: z.object({ id: idSchema, name: z.string().min(1).max(200) }).strict().optional(),
+  /** The environment the values are for: its test account may have others than the next one's. Absent: any environment. Values for a Production one are never read from a file. */
+  environment: z.object({ id: idSchema, name: z.string().min(1).max(200), production: z.boolean() }).strict().optional(),
+  /** The product's Admins approve what agents change: a person at the terminal says yes before values are read from a file. */
+  agentChangesWait: z.literal(true).optional(),
   /**
    * What a person is shown, and confirms, before a value is typed there. The environment's addresses: `main`, where one of its apps is, or another one it lists, with who added that
    * and when, where Hoʻike knows. And the sites the role's saved sign-in steps go to besides its apps', which may be some of the same.
    */
   addresses: z.array(z.object({ site: originSchema, main: z.boolean(), added: z.object({ by: z.enum(['agent', 'person']), at: timeSchema }).strict().optional() }).strict()).max(MAX_SIGN_IN_SITES),
   sites: z.array(originSchema).max(MAX_SIGN_IN_SITES),
+  /** Those of both that no person needs to confirm here. Absent: none. */
+  accepted: acceptedSitesSchema.optional(),
 }).strict();
 export const signInNamesResponseSchema = z.object({ roles: z.array(signInNeedSchema).max(500) }).strict();
 export type SignInNeed = z.infer<typeof signInNeedSchema>;
 export type SignInNamesResponse = z.infer<typeof signInNamesResponseSchema>;
-
-/** The most a runner says of why it takes no work, and Hoʻike of why something didn't happen. */
-const MAX_REASON = 500;
 
 /**
  * What the account says now of the product a key is for. Setup asks each time it runs, and a runner that is going every half minute, so neither goes on with a name or an address

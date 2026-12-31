@@ -158,6 +158,7 @@ describe('where a secret is typed', () => {
       open: async () => {}, applyAuth: async () => {}, close: async () => {},
       dispatch: async () => { throw new Error('a secret goes through typePrivately'); },
       snapshot: async (opts) => (opts?.maxAgeMs !== undefined ? old : now),
+      hideTyping: async () => 'secret',
       typePrivately: async (event, guard) => { typed.push({ event, guard }); },
     };
     const driver = withNamedSecrets(inner, { secrets: secretStoreOf({ app_password: { value: 'Summer2026!', origins: [APP] } }), allowedOrigins: () => [APP] });

@@ -196,7 +196,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     }
     const job = accepted.job;
     // A customer's secret saved for other products or another environment is, for this job, one that is not saved: the same words, the same code, before any browser opens.
-    const secrets = held !== undefined && deps.keyType === 'customer' ? secretsAt(held, { product: job.target.product.id, environment: job.target.environment.id }) : held;
+    const secrets = held !== undefined && deps.keyType === 'customer' ? secretsAt(held, { product: job.target.product.id, environment: job.target.environment.id, accepted: job.target.accepted }) : held;
     // A customer's runner may get this role's session from the login service instead of typing the recipe (`session/login-service.ts`). Its file is read for each job.
     let loginService: LoginService | undefined;
     if (deps.keyType === 'customer' && job.signIn.how === 'recipe') {

@@ -10,11 +10,11 @@ import { cannotSignIn } from '../session/sign-in.js';
 import { engine, stepCtx } from '../steps/test-kit.js';
 import { askShown, runSecretsCommand, setSecret, unconfirmedSites, type SecretsCommandDeps } from './command.js';
 import { withNamedSecrets } from './named-secrets.js';
-import { SecretsError, loadSecrets, secretStoreOf } from './store.js';
+import { SecretsError, loadSecrets, secretStoreOf, secretsAt } from './store.js';
 import { saysYes } from './test-kit.js';
 
-// Where a customer's own runner types a value is the customer's to say, never Hoʻike's: a value is typed only on the sites a person confirmed for it on this computer. An environment's
-// address and a recipe's sites are Hoʻike's to send and anyone may change them, so neither is ever enough: a job that needs a site nobody confirmed ends before a browser opens.
+// Where a customer's own runner types a value: on the sites a person confirmed for it on this computer, and on a Local or Test environment on those Hoʻike accepts without one. An
+// environment's address and a recipe's sites are Hoʻike's to send and anyone may change them, so neither is ever enough: a job that needs any other site ends before a browser opens.
 
 const PASSWORD = 'correct-horse-battery';
 const EMAIL = 'admin@books.test';
@@ -91,6 +91,52 @@ describe('a job that needs a site nobody confirmed', () => {
     expect(cannotSignIn({ signIn: signIn([IDP]), target }, 'customer', one)).toContain(`may not type admin_password on ${IDP}`);
   });
 
+  describe('and Hoʻike accepts it, on a Local or Test environment', () => {
+    const LIVE = 'https://www.books.test';
+    const accepted = { sites: [SITE, IDP], production: [LIVE] };
+    const why = (entries: Parameters<typeof secretStoreOf>[0], over: { accepted?: typeof accepted | undefined; origins?: string[] } = {}): string | undefined =>
+      cannotSignIn({ signIn: signIn(over.origins ?? [IDP]), target }, 'customer', secretsAt(secretStoreOf(entries), { product: 'prod_books', environment: 'env_1', accepted: 'accepted' in over ? over.accepted : accepted }), { product: 'books' });
+    const both = (e: object, at = '') => ({ [`admin_email${at}`]: { value: EMAIL, ...e }, [`admin_password${at}`]: { value: PASSWORD, ...e } });
+
+    it('a role set up by a runner from before signs in as it is, with no new step for a person', () => {
+      // Kept as text, as a value with no sites, and with the one site a person allowed by name then.
+      expect(why({ admin_email: EMAIL, admin_password: PASSWORD })).toBeUndefined();
+      expect(why(both({ products: ['prod_books'] }))).toBeUndefined();
+      const other = 'https://sso.partner.test';
+      expect(why(both({ sites: [other], products: ['prod_books'] }), { origins: [IDP, other] })).toBeUndefined();
+      // The same values where Hoʻike accepts nothing, as on Production, still wait for a person.
+      expect(why({ admin_email: EMAIL, admin_password: PASSWORD }, { accepted: undefined })).toContain('hoike-runner secrets confirm --role admin --product books');
+    });
+
+    it('the threat: a site it doesn’t accept gets no value, whoever named it', () => {
+      expect(why(both({}, '@env_1'), { origins: [IDP, EVIL] })).toContain(`on ${EVIL}: nobody confirmed that site`);
+    });
+
+    it('a value that Production or another product uses too is typed there only after a person’s yes; the environment’s own isn’t held up by it', () => {
+      expect(why(both({ origins: [LIVE], products: ['prod_books'] }))).toContain(`on ${SITE} or ${IDP}`);
+      expect(why(both({ products: ['prod_books', 'prod_payroll'] }))).toContain(`on ${SITE} or ${IDP}`);
+      expect(why({ ...both({ origins: [LIVE], products: ['prod_books'] }), ...both({}, '@env_1') })).toBeUndefined();
+    });
+
+    it('is typed there at the keystroke, and `list`, the start and `confirm` ask nothing about it', async () => {
+      const at = secretsAt(secretStoreOf({ admin_password: PASSWORD }), { product: 'prod_books', environment: 'env_1', accepted });
+      expect((await typeOn(IDP, { secrets: at, allowed: [SITE, IDP, EVIL] })).typed).toBe(true);
+      expect((await typeOn(EVIL, { secrets: at, allowed: [SITE, IDP, EVIL] })).typed).toBe(false);
+      const needs = [need({ accepted })];
+      const home = scratch();
+      setSecret({ path: fileIn(home), ownFolder: true }, 'admin_email', EMAIL);
+      setSecret({ path: fileIn(home), ownFolder: true }, 'admin_password', PASSWORD);
+      expect(unconfirmedSites(needs, loadSecrets({ HOME: home }))).toEqual([]);
+      const before = readIn(home);
+      const t = terminal({ home, needs });
+      expect(await runSecretsCommand(['confirm', ...ROLE], t.d)).toBe(0);
+      expect(t.order).toEqual(['Nothing new to confirm for Admin.']);
+      expect(readIn(home)).toEqual(before);
+      // The runner can still read what it left.
+      expect(loadSecrets({ HOME: home }).names()).toEqual(['admin_email', 'admin_password']);
+    });
+  });
+
   it('never puts a role or a product that isn’t one plain word in the line', () => {
     const said = cannotSignIn({ signIn: { ...signIn([]), role: 'admin; rm -rf ~' }, target }, 'customer', held(IDP), { product: '$(id)' })!;
     expect(said).toContain('hoike-runner secrets confirm --role <role> --product <key>');
@@ -98,7 +144,7 @@ describe('a job that needs a site nobody confirmed', () => {
   });
 });
 
-const staging = { id: 'env_1', name: 'Staging' };
+const staging = { id: 'env_1', name: 'Staging', production: false };
 const need = (over: Partial<SignInNeed> = {}): SignInNeed => ({ product: 'books', role: 'admin', roleName: 'Admin', names: ['admin_email', 'admin_password'], environment: staging, addresses: [{ site: SITE, main: true }], sites: [IDP], ...over });
 const ROLE = ['--role', 'admin', '--product', 'books'];
 const fileIn = (home: string): string => join(home, '.config', 'hoike-runner', 'secrets.json');
@@ -190,7 +236,7 @@ describe('secrets set --role', () => {
   });
 
   it('words from Hoʻike can’t move the terminal’s cursor to hide a site', async () => {
-    const t = terminal({ needs: [need({ roleName: 'Admin\u001b[2K\r', environment: { id: 'env_1', name: 'Staging\u001b[1A\u202e' } })] });
+    const t = terminal({ needs: [need({ roleName: 'Admin\u001b[2K\r', environment: { ...staging, name: 'Staging\u001b[1A\u202e' } })] });
     expect(await runSecretsCommand(['set', ...ROLE], t.d)).toBe(0);
     // eslint-disable-next-line no-control-regex
     expect(t.order.join('')).not.toMatch(/[\u0000-\u001f\u202e]/);
@@ -257,7 +303,7 @@ describe('secrets confirm', () => {
     const home = scratch();
     setSecret({ path: fileIn(home), ownFolder: true }, 'pw', PASSWORD);
     setSecret({ path: fileIn(home), ownFolder: true }, 'pw@env_1', PASSWORD);
-    const needs = [need({ names: ['pw'], sites: [] }), need({ names: ['pw'], sites: [], environment: { id: 'env_2', name: 'Local' }, addresses: [{ site: 'http://localhost:3000', main: true }] })];
+    const needs = [need({ names: ['pw'], sites: [] }), need({ names: ['pw'], sites: [], environment: { id: 'env_2', name: 'Local', production: false }, addresses: [{ site: 'http://localhost:3000', main: true }] })];
     expect(await runSecretsCommand(['confirm', ...ROLE], terminal({ home, needs }).d)).toBe(0);
     expect(readIn(home)).toMatchObject({ pw: { origins: ['http://localhost:3000'] }, 'pw@env_1': { origins: [SITE] } });
   });

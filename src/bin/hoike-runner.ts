@@ -27,7 +27,7 @@ import { allProducts, configDirOf, foldOldProductsWaiting, noteClaim, readKeyFil
 import { capLog } from '../setup/log-cap.js';
 import { storedNodes } from '../setup/stored-node.js';
 import type { AccountProduct, RunnerUpdate, SignInNeed } from '../contract/index.js';
-import { crashed, endOf, markPending, markWorking, readInstalls, skip, skippedWhy, startOf, stopAsked, unskip } from '../update/installs.js';
+import { endOf, markPending, markWorking, skippedWhy, startOf, stopAsked, unskip } from '../update/installs.js';
 import { CONFIG_WAIT_MS, LockBusy, lockFileOf, takeLock, unlock, waitForLock, withLockSync } from '../update/lock.js';
 import { heldJobs, take, writeJobs, type HeldJob } from '../start/requests.js';
 import { buildLabel } from '../update/build.js';
@@ -36,7 +36,7 @@ import { autoUpdateOf, manualUpdateOf, runUpdate, setupDirOf, startInPlace } fro
 import { installedReleaseOf, installedSourceOf, installUpdate, npmStage, refusedOffer, type UpdateOutcome } from '../update/update.js';
 import { moveToOneRunner, oldRunnersOf } from '../setup/migrate.js';
 import { runnerProcess, stopFrom, type Started } from '../setup/process.js';
-import { FULL_SPEED_AFTER_MS, ONE, launchdServices, runCommand, SERVICE_MARK, serviceRunner, systemdServices, toFullSpeed, type Exec } from '../setup/service.js';
+import { FULL_SPEED_AFTER_MS, ONE, launchdServices, runCommand, SERVICE_MARK, serviceExitOf, serviceRunner, systemdServices, toFullSpeed, type Exec } from '../setup/service.js';
 import { runSetup, runStatus, runStop, servedOf, SETUP_USAGE } from '../setup/setup.js';
 import { runUninstall } from '../setup/uninstall.js';
 
@@ -49,6 +49,7 @@ import { runUninstall } from '../setup/uninstall.js';
 // hoike-runner secrets set --role <role> --product <key> | set <name> | confirm --role <role> --product <key> | unset <name> | list | clear-sessions   a test password typed at a prompt that
 //                                          doesn't show it, after a y to the sites it may be typed on, kept in the computer's secure store (Keychain, Credential Manager, Secret Service) or
 //                                          else <config>/hoike-runner/secrets.json (mode 600); confirm shows a role's new sites and asks; list says names, holders and sites only
+// hoike-runner secrets set --product <key> --from-file <path>   every role's test values from a file of KEY=value lines, for Local and Test environments; prints none of them
 // hoike-runner serve   long-polls Hoʻike for jobs and runs them (the hosted runner's container and a customer's)
 // hoike-runner run --product <key> --environment <name> [--wait]   in a pipeline: asks Hoʻike for a run and exits with its verdict
 // hoike-runner mcp     Claude's tools on this machine, over stdio, with files in .hoike/ and no Hoʻike account
@@ -91,7 +92,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log, BUILD);
   // Asked for, the usage is the answer; otherwise it says what was wrong.
   const asked = command === undefined || command === '--help' || command === '-h';
-  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set --role <role> --product <key> | secrets confirm --role <role> --product <key> | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>] | run --product <key> --environment <name> [--wait] [--help]\n'
+  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set --role <role> --product <key> | secrets set --product <key> --from-file <path> | secrets confirm --role <role> --product <key> | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>] | run --product <key> --environment <name> [--wait] [--help]\n'
     + '\n  setup                    connects this folder, adds the product to this computer’s one runner, which serves every product set up here, and shows that it works.\n'
     + '  setup --no-auto-update   the runner doesn’t install Hoʻike’s new releases by itself; it says when one is available. --auto-update turns it on again.\n'
     + '  stop --product <key>     the runner stops serving that product and goes on for the others. Without --product it stops.\n'
@@ -132,7 +133,6 @@ const installer = (env: NodeJS.ProcessEnv, home: string, how: { manual?: boolean
       floor: () => Math.max(RELEASE, numberOf(installedReleaseOf(env, home)())),
       lock: () => takeLock(dir),
       skipped: (source) => skippedWhy(dir, source),
-      skip: (source, why) => { skip(dir, source, why); },
       unskip: (source) => { unskip(dir, source); },
     }, { manual: how.manual === true });
     // Not known to work until it has asked for work: one that crashes twice before that is switched back (installs.ts).
@@ -422,10 +422,7 @@ async function runStart(argv: string[]): Promise<number> {
     if (asService && real(launch.script) === real(SCRIPT)) return UPDATED;
     return startInPlace({ argv: ['start', ...argv], env: started, node: process.execPath, launch, log: say, spawn: (c, a, o) => spawn(c, a, o) });
   }
-  // A release not yet known to work that crashes: its service starts it again, so that a second crash switches back to the release before it.
-  if (asService && !works && dir !== undefined && readInstalls(dir).pending?.source === SOURCE && SOURCE !== undefined && crashed(code)) return 1;
-  // A refused key or something to fix (77, 78) is for a person: starting again every minute would not help.
-  return asService && (code === 77 || code === 78) ? 0 : code;
+  return asService ? serviceExitOf(code) : code;
 }
 
 async function runServe(): Promise<number> {

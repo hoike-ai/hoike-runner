@@ -37,6 +37,16 @@ describe('what the runner says of itself', () => {
     expect(h.sent.slice(3).map((r) => 'release' in r)).toEqual([true, false]);
   });
 
+  it('to a Hoʻike that refuses `updateProblem` by name: asked again without it, so a runner is never refused for saying why it isn’t updated', async () => {
+    const h = hoike((runner) => ('updateProblem' in runner
+      ? { status: 400, body: { error: 'invalid_request', message: 'runner: Unrecognized key(s) in object: \'updateProblem\'' } }
+      : { status: 200, body: { status: 'none' } }));
+    const client = new RunnerClient({ baseUrl: 'https://hoike.example.com', key: KEY, fetch: h.fetch });
+    const { release: _r, ...unnumbered } = INFO;
+    expect(await client.claim({ runner: { ...unnumbered, updateProblem: 'GitHub can’t be reached' }, kinds: ['journey'], free: 1, waitMs: 0 })).toEqual({ status: 'none' });
+    expect(h.sent.map((r) => 'updateProblem' in r)).toEqual([true, false]);
+  });
+
   it('a refusal for any other reason is not taken for that: it says nothing of `release` from then on only when it is', async () => {
     let n = 0;
     const h = hoike(() => (++n === 1 ? { status: 400, body: { error: 'invalid_request', message: 'free: Number must be less than or equal to 100' } } : { status: 200, body: { status: 'none' } }));

@@ -54,11 +54,11 @@ describe('versions', () => {
     expect(checkRunnerVersion({ contract: 4, version: '2.0.0' }, policy)).toMatchObject({ ok: false, code: 'runner_too_new' });
   });
 
-  it('a runner that knows nothing of a person signing in themselves (contract 15, and any before it) is told to update', () => {
-    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([16, 16]);
-    for (const contract of [7, 8, 9, 10, 11, 12, 13, 14, 15]) expect(checkRunnerVersion({ contract, version: '1.0.0' }), String(contract)).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
-    expect(checkRunnerVersion({ contract: 16, version: '1.0.0' })).toEqual({ ok: true });
-    expect(checkRunnerVersion({ contract: 17, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
+  it('a runner that can’t read which sites are accepted (contract 16, and any before it) is told to update', () => {
+    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([17, 17]);
+    for (const contract of [7, 8, 9, 10, 11, 12, 13, 14, 15, 16]) expect(checkRunnerVersion({ contract, version: '1.0.0' }), String(contract)).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
+    expect(checkRunnerVersion({ contract: 17, version: '1.0.0' })).toEqual({ ok: true });
+    expect(checkRunnerVersion({ contract: 18, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
   });
 
   it('a job has none of the fields that only older runners needed', async () => {

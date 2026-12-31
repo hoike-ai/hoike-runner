@@ -5,7 +5,7 @@ import { MAP_LIMITS, PatternError, parsePattern, patternText } from '../map/patt
 import { compareSettingsSchema } from './compare.js';
 import { hostSchema, httpUrlSchema, idSchema, originOf, originSchema, refuseWith, type SchemaOf } from './parts.js';
 import { jobWriteModeSchema, requestRulesSchema } from './safety.js';
-import { secretsNamed, signInSchema, type SignIn } from './sign-in.js';
+import { acceptedSitesSchema, secretsNamed, signInSchema, type SignIn } from './sign-in.js';
 import { CONTRACT_VERSION } from './version.js';
 
 // The job: everything a runner needs for one piece of work, so that it never asks Hoʻike a question while it works. It holds no secret
@@ -60,6 +60,8 @@ const targetSchema = z.object({
   secretPathSegments: z.array(z.string().min(1).max(100).regex(/^[^/?#\s]+$/)).min(1).max(50).optional(),
   /** A journey, or a compare capture's sweep, on a protected preview, on a customer's own runner. Absent: nothing is added to any request. */
   previewAccess: previewAccessSchema.optional(),
+  /** The sites a customer's runner may type this job's values on though nobody confirmed them there. Absent: none. */
+  accepted: acceptedSitesSchema.optional(),
 }).strict();
 export type JobTarget = z.infer<typeof targetSchema>;
 

@@ -45,8 +45,9 @@ export interface SignInFor { product?: string | undefined }
 
 /**
  * Why this runner cannot sign in as the job asks, said before any browser opens, or undefined. A customer's runner holds its own secrets; Hoʻike's own is given them with the job.
- * On both, each secret the recipe names must be confirmed for the address the job opens and for every other site of the recipe: the address and the recipe are Hoʻike's to
- * send and anyone may have changed them since, and where a value is typed is for the person who confirmed it. The answer names each new site, and the one command that shows it and asks.
+ * On both, each secret the recipe names must be confirmed for the address the job opens and for every other site of the recipe, or accepted there by Hoʻike on a Local or Test
+ * environment (both are its `origins` by now): the address and the recipe are Hoʻike's to send and anyone may have changed them since. The answer names each new site, and the one
+ * command that shows it and asks.
  */
 export function cannotSignIn(job: { signIn: SignIn; target: Pick<Job['target'], 'baseUrl'> }, keyType: RunnerKeyType, secrets: SecretStore | undefined, by: SignInFor = {}): string | undefined {
   const { signIn } = job;

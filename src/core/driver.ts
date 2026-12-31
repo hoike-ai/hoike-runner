@@ -648,6 +648,12 @@ export class FixtureDriver implements BrowserDriver {
     };
   }
 
+  /** A field named for a password is a password field here. Of any other it can't tell. */
+  async hideTyping(event: EngineEvent): Promise<'secret' | 'plain' | undefined> {
+    const field = (await this.snapshot()).elements.find((e) => e.ref === event.target?.ref);
+    return /password/i.test(field?.name ?? '') ? 'secret' : undefined;
+  }
+
   async shownText(): Promise<string[]> {
     const { elements, text = [] } = await this.snapshot();
     return [...elements.flatMap((e) => [e.name ?? '', e.value ?? '']), ...text.map((t) => t.text)];

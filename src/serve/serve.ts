@@ -1,5 +1,5 @@
 import { JOB_KINDS, RUNNER_LIMITS, type ClaimResponse, type FinishedEvent, type Job, type JobEvent, type RunnerInfo, type RunnerUpdate, type SessionAnswer, type SessionResponse } from '../contract/index.js';
-import type { UpdateOutcome } from '../update/update.js';
+import { toldOf, type UpdateOutcome } from '../update/update.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import type { PictureSink } from '../job/picture.js';
 import { secretStoreOf, type SecretStore } from '../secrets/store.js';
@@ -76,8 +76,6 @@ export interface Updates {
   refuses?(offer: RunnerUpdate): string | undefined;
   /** The line a person runs to update by hand. */
   manual: string;
-  /** How long to wait before trying again after an update that failed or couldn't be checked. Default 15 minutes. */
-  retryMs?: number;
   /** How long to wait before trying again when another update is under way on this computer. Default 1 minute. */
   busyMs?: number;
   /** How long to wait before starting an update: a moment between 0 and 60 seconds, so that the runners Hoʻike offers a release to don't all ask GitHub at once. */
@@ -85,15 +83,21 @@ export interface Updates {
   now?: () => number;
 }
 
-/** The longest a runner waits for GitHub to take its requests again. */
-export const LIMITED_MAX_MS = 60 * 60_000;
+/** The longest a runner waits before it tries an update again. */
+export const RETRY_MAX_MS = 60 * 60_000;
 
-/** How long to wait after GitHub limited this computer for the `times`-th time running: a minute, doubling, at most an hour, or when GitHub said if later; a little more at random. */
-export function limitedDelay(times: number, saidUntil: number | undefined, now: number, random: () => number = Math.random): number {
-  const doubling = Math.min(LIMITED_MAX_MS, 60_000 * 2 ** Math.max(0, times - 1));
+/** How often a runner Hoʻike refuses as too old asks again, whenever its next try is: Hoʻike hears why it isn't updated, and a new release it offers is tried at once. */
+export const ASK_AGAIN_MS = 5 * 60_000;
+
+/**
+ * How long to wait after an update didn't install for the `times`-th time running: a minute, doubling, at most an hour, or when GitHub said (`saidUntil`) if later; a little more at
+ * random.
+ */
+export function retryDelay(times: number, saidUntil: number | undefined, now: number, random: () => number = Math.random): number {
+  const doubling = Math.min(RETRY_MAX_MS, 60_000 * 2 ** Math.max(0, times - 1));
   const said = saidUntil !== undefined ? Math.max(0, saidUntil - now) : 0;
-  const base = Math.min(LIMITED_MAX_MS, Math.max(doubling, said));
-  return Math.min(LIMITED_MAX_MS, Math.round(base * (1 + 0.1 * random())));
+  const base = Math.min(RETRY_MAX_MS, Math.max(doubling, said));
+  return Math.min(RETRY_MAX_MS, Math.round(base * (1 + 0.1 * random())));
 }
 
 const clock = (t: number): string => new Date(t).toTimeString().slice(0, 5);
@@ -282,17 +286,32 @@ export async function serve(opts: ServeOptions): Promise<Served> {
   let notTryingBefore = 0;
   let updateSaid: string | undefined;
   let updated: string | undefined;
-  // Whether the wait before this update is over, and how many times running GitHub has limited this computer.
+  // Whether the wait before this update is over, and how many tries running didn't install it.
   let waited = false;
-  let limitedTimes = 0;
-  // Why the update offered isn't installed yet, while it waits: said to Hoʻike with each claim.
-  let updateWait: 'limited' | 'busy' | 'job' | undefined;
+  let failedTimes = 0;
+  // Said to Hoʻike with each claim, at most one of them: what the update offered waits for, or why it didn't install (or can't be tried).
+  let updateWait: RunnerInfo['updateWait'];
+  let updateProblem: RunnerInfo['updateProblem'];
+  // What Hoʻike last said when it refused this runner as too old: logged once while it says the same.
+  let refusedSaid: string | undefined;
   const sayOnce = (line: string): void => { if (line !== updateSaid) log(line); updateSaid = line; };
+  /** The update didn't install: it is tried again, after a longer wait each time. Hoʻike hears `told` with the next claim, which a runner that is too old makes at once. */
+  const tryLater = (told: string, line: string): void => {
+    failedTimes++;
+    notTryingBefore = now() + retryDelay(failedTimes, undefined, now());
+    updateWait = undefined;
+    updateProblem = told;
+    sayOnce(tooOld
+      ? `${line} Hoʻike no longer takes this version, so this runner gets no work until it is updated. I’ll try again at ${clock(notTryingBefore)}. To update by hand: ${updates?.manual ?? ''}`
+      : `${line} This version keeps working meanwhile, and I’ll try again later. To update by hand: ${updates?.manual ?? ''}`);
+    tooOld = false;
+  };
   const runnerInfo = (auto: boolean | undefined): RunnerInfo => ({
     version: opts.version, ...(opts.platform !== undefined ? { platform: opts.platform } : {}),
     ...(opts.source !== undefined ? { source: opts.source, autoUpdate: auto === true } : {}),
     ...(opts.source !== undefined && opts.release !== undefined && opts.release > 0 ? { release: opts.release } : {}),
     ...(opts.source !== undefined && updateWait !== undefined ? { updateWait } : {}),
+    ...(opts.source !== undefined && updateProblem !== undefined ? { updateProblem } : {}),
   });
   try {
   while (!stopping()) {
@@ -300,14 +319,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
       // A release this computer won't install is refused here, before anything waits for it.
       const refused = updates.refuses?.(offer);
       if (refused !== undefined) {
-        notTryingBefore = now() + (updates.retryMs ?? 15 * 60_000);
-        updateWait = undefined;
-        sayOnce(`Not installing ${offer.source}, which a Hoʻike offers: ${refused}. This runner goes on as it is.`);
-        if (tooOld) {
-          log(`This runner is too old for Hoʻike, and it can’t install the release Hoʻike offers. Update it by hand: ${updates.manual}`);
-          fatal = new RequestRefused(426, 'runner_too_old');
-          break;
-        }
+        tryLater(refused, `Not installing ${offer.source}, which a Hoʻike offers: ${refused}.`);
         continue;
       }
       if (!waited) {
@@ -323,6 +335,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
       const { release } = opts.client;
       if (!pool.idle && release !== undefined && opts.source !== undefined) {
         updateWait = 'job';
+        updateProblem = undefined;
         const info = runnerInfo(true);
         const tell = (): void => { void release.call(opts.client, info, stop.signal).catch(() => undefined); };
         tell();
@@ -339,37 +352,30 @@ export async function serve(opts: ServeOptions): Promise<Served> {
       if (out === undefined) break;
       if (out.kind === 'installed') { updated = out.source; break; }
       if (out.kind === 'busy') {
-        // Another update is under way here (`hoike-runner update`, say): it will do. Not a failure, even when this one is too old.
+        // Another update is under way here (`hoike-runner update`, say): it will do. Not a failure.
         notTryingBefore = now() + (updates.busyMs ?? 60_000);
         updateWait = 'busy';
+        updateProblem = undefined;
+        tooOld = false;
         sayOnce(`Not updating now: ${out.why}. I’ll try again in a minute.`);
         continue;
       }
       if (out.kind === 'limited') {
-        limitedTimes++;
-        updateWait = 'limited';
-        notTryingBefore = now() + limitedDelay(limitedTimes, out.until, now());
+        failedTimes++;
+        notTryingBefore = now() + retryDelay(failedTimes, out.until, now());
         // Said once, when it starts: the waits after that grow, up to an hour.
-        if (limitedTimes === 1) sayOnce(`GitHub is limiting how often this computer may ask it, so the update to ${wanted.source} waits. I’ll try again at ${clock(notTryingBefore)}.`);
+        if (updateWait !== 'limited') sayOnce(`GitHub is limiting how often this computer may ask it, so the update to ${wanted.source} waits. I’ll try again at ${clock(notTryingBefore)}.`);
+        updateWait = 'limited';
+        updateProblem = undefined;
+        tooOld = false;
         continue;
       }
-      limitedTimes = 0;
-      updateWait = undefined;
-      notTryingBefore = now() + (updates.retryMs ?? 15 * 60_000);
-      const why = out.kind === 'unreachable' ? `Not updating now: ${out.why}. I’ll try again later.` : `The update to ${wanted.source} didn’t install: ${out.why}.`;
-      if (tooOld && out.kind !== 'unreachable') {
-        // Hoʻike takes this version no more, and trying again won't change what was refused.
-        log(why);
-        log(`This runner is too old for Hoʻike, and it couldn’t update itself. Update it by hand: ${updates.manual}`);
-        fatal = new RequestRefused(426, 'runner_too_old');
-        break;
-      }
-      sayOnce(tooOld || out.kind === 'unreachable' ? why : `${why} This version keeps working meanwhile. To update by hand: ${updates.manual}`);
+      tryLater(toldOf(out), out.kind === 'unreachable' ? `Not updating now: ${out.why}.` : `The update to ${wanted.source} didn’t install: ${out.why}.`);
       continue;
     }
     if (tooOld) {
       // Refused, with an update that can't be tried yet: wait, then ask again.
-      await sleep(Math.max(1_000, notTryingBefore - now()), looping);
+      await sleep(Math.max(1_000, Math.min(ASK_AGAIN_MS, notTryingBefore - now())), looping);
       tooOld = false;
     }
     // A place for the job this claim may bring: given back when it brings none.
@@ -383,19 +389,41 @@ export async function serve(opts: ServeOptions): Promise<Served> {
       const answer = await opts.client.claim({ runner: runnerInfo(auto), kinds: [...(opts.kinds ?? JOB_KINDS)], free: Math.min(pool.free + 1, 100), waitMs }, looping);
       backoff = 1_000;
       problem = undefined;
+      if (answer.update?.source !== offer?.source) {
+        // Another release, or none any more: nothing that was so of the one before counts.
+        failedTimes = 0;
+        notTryingBefore = 0;
+        updateWait = undefined;
+        updateProblem = undefined;
+      }
       offer = answer.update;
-      if (offer === undefined) updateWait = undefined;
-      if (answer.status !== 'refused') opts.claimed?.();
-      if (offer !== undefined && auto !== true) {
+      if (answer.status !== 'refused') {
+        opts.claimed?.();
+        refusedSaid = undefined;
+        // It works as it is, and updating it is left to a person: no problem.
+        if (auto !== true) updateProblem = undefined;
+      }
+      if (offer !== undefined && auto !== true && answer.status !== 'refused') {
         sayOnce(`Update available: Hoʻike’s current runner is ${offer.source}, and this one is ${opts.source ?? opts.version}. ${updates !== undefined ? `Auto-update is off; to update: ${updates.manual}` : 'Get the newest runner release and start it again.'}`);
       }
       if (answer.status === 'job') { placeTaken = false; start(answer); }
       else if (answer.status === 'refused') {
-        if (answer.code === 'runner_too_old' && offer !== undefined && auto === true) { tooOld = true; log(answer.message); continue; }
-        // Too old, too new or revoked: waiting won't change it.
+        if (answer.code === 'runner_too_old' && updates !== undefined) {
+          // Never the end of a release: it updates itself, however many tries that takes, or goes on asking until a person has updated it.
+          tooOld = true;
+          if (answer.message !== refusedSaid) log(answer.message);
+          refusedSaid = answer.message;
+          if (offer === undefined || auto !== true) {
+            notTryingBefore = now() + ASK_AGAIN_MS;
+            updateWait = undefined;
+            updateProblem = offer === undefined ? 'Hoʻike offers it no release to install' : 'auto-update is off on that computer';
+            sayOnce(`This runner gets no work until it is updated: ${offer === undefined ? 'Hoʻike offers it no release to install' : 'auto-update is off'}. To update by hand: ${updates.manual}`);
+          }
+          continue;
+        }
+        // Too old and no release, too new, or revoked: waiting won't change it.
         fatal = answer.code === 'key_revoked' ? new KeyRefused(401) : new RequestRefused(426, answer.code);
         log(answer.message);
-        if (answer.code === 'runner_too_old' && updates !== undefined) log(`To update: ${updates.manual}`);
       }
     } catch (err) {
       if (placeTaken) { placeTaken = false; pool.release(); }

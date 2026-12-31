@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { writePrivateFile } from '../setup/files.js';
 
 // What this computer knows about the runner releases it installed: the one installed by an update and not yet known to work (`pending`), and the ones it won't install
-// (`skip`: one that was older than what ran, or one that was tried here and crashed twice before it ever asked for work). Kept in <config>/hoike-runner/installs.json.
+// (`skip`: one that was tried here and crashed twice before it ever asked for work). Kept in <config>/hoike-runner/installs.json.
 //
 // The copy an update replaced is kept beside the installed one (`app.previous`). A release that is pending and crashes twice before its first successful claim is switched back
 // to that copy. Only crashes count: a run that ends as it was asked to (stopped, restarted for an update or a change of its config, a reboot) is no sign the release is bad,
@@ -38,11 +38,6 @@ export function writeInstalls(dir: string, installs: Installs): void {
 
 /** Why a release is not installed here, when it isn't. */
 export const skippedWhy = (dir: string, source: string): string | undefined => readInstalls(dir).skip[source];
-
-export function skip(dir: string, source: string, why: string): void {
-  const now = readInstalls(dir);
-  writeInstalls(dir, { ...now, skip: { ...now.skip, [source]: why } });
-}
 
 /** A person asked for this release (`hoike-runner update`): it is installed again, whatever happened to it here before. */
 export function unskip(dir: string, source: string): void {

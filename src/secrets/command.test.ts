@@ -183,9 +183,9 @@ describe('secrets and products', () => {
 });
 
 describe('secrets and environments', () => {
-  const staging = { id: 'env_1', name: 'Staging' };
-  const local = { id: 'env_2', name: 'Local' };
-  const need = (environment: { id: string; name: string }, product = 'books') => ({ product, role: 'owner', roleName: 'Owner', names: ['owner_password'], environment, addresses: [{ site: APP, main: true }], sites: [] });
+  const staging = { id: 'env_1', name: 'Staging', production: false };
+  const local = { id: 'env_2', name: 'Local', production: false };
+  const need = (environment: typeof staging, product = 'books') => ({ product, role: 'owner', roleName: 'Owner', names: ['owner_password'], environment, addresses: [{ site: APP, main: true }], sites: [] });
   const needs = async () => [need(staging), need(local)];
   const fileOf = (home: string): Record<string, unknown> => JSON.parse(readFileSync(join(home, '.config', 'hoike-runner', 'secrets.json'), 'utf8')) as Record<string, unknown>;
 
@@ -198,6 +198,9 @@ describe('secrets and environments', () => {
     expect(await runSecretsCommand(['list'], d)).toBe(0);
     expect(out()).toMatch(/owner_password for Staging +\(file\)/);
     expect(out()).not.toContain('staging-pass-1');
+    // The plain one set again isn't what Staging uses, and the person is told.
+    expect(await runSecretsCommand(['set', 'owner_password'], { ...d, ask: async () => VALUE })).toBe(0);
+    expect(out()).toContain('Staging keeps a value of its own for owner_password, and goes on using it. To use the new one there too: hoike-runner secrets unset owner_password --environment Staging');
     expect(await runSecretsCommand(['unset', 'owner_password', '--environment', 'Staging'], d)).toBe(0);
     expect(fileOf(home)).toEqual({ owner_password: { value: VALUE, origins: [APP] } });
   });
@@ -207,7 +210,7 @@ describe('secrets and environments', () => {
     expect(await runSecretsCommand(['set', 'owner_password', '--environment', 'Preview'], unknown.d)).toBe(2);
     expect(unknown.out()).toContain('Preview is not an environment');
     expect(unknown.out()).toContain('Staging, Local');
-    const two = deps({ needs: async () => [need(staging), need({ id: 'env_9', name: 'Staging' }, 'ledger')] });
+    const two = deps({ needs: async () => [need(staging), need({ id: 'env_9', name: 'Staging', production: false }, 'ledger')] });
     expect(await runSecretsCommand(['set', 'owner_password', '--environment', 'Staging'], two.d)).toBe(2);
     expect(two.out()).toContain('--product');
     expect([...unknown.asked, ...two.asked]).toEqual([]);

@@ -7,7 +7,7 @@ import { readOnlyRules } from '../contract/safety.js';
 import { KeyRefused, RunnerClient, Unavailable } from './client.js';
 import { ConfigError, readServeConfig } from './config.js';
 import { refusedOffer } from '../update/update.js';
-import { LIMITED_MAX_MS, limitedDelay, Pool, serve, type JobExecutor } from './serve.js';
+import { ASK_AGAIN_MS, Pool, RETRY_MAX_MS, retryDelay, serve, type JobExecutor } from './serve.js';
 
 const KEY = 'hoike_rnk_0123456789abcdefghij';
 const base = { HOIKE_URL: 'https://app.example.test/', HOIKE_RUNNER_KEY: KEY };
@@ -284,28 +284,93 @@ describe('serve, when Hoʻike offers a newer release', () => {
     expect(said[0]).toContain(MANUAL);
   });
 
-  it('a runner refused as too old updates itself, and stops with the manual command when it can’t', async () => {
-    const answer = { status: 'refused' as const, code: 'runner_too_old' as const, message: 'This runner is 1.0.0, and Hoʻike needs at least 2.0.0.', update: OFFER };
-    const ok = await serve({
-      ...opts, signal: new AbortController().signal, execute: async () => undefined, client: { ...quiet, claim: async () => answer },
+  const TOO_OLD = { status: 'refused' as const, code: 'runner_too_old' as const, message: 'This runner is 1.0.0, and Hoʻike needs at least 2.0.0.' };
+
+  it('a runner refused as too old updates itself', async () => {
+    const out = await serve({
+      ...opts, signal: new AbortController().signal, execute: async () => undefined, client: { ...quiet, claim: async () => ({ ...TOO_OLD, update: OFFER }) },
       updates: { auto: () => true, manual: MANUAL, install: async (o) => ({ kind: 'installed' as const, source: o.source }) },
     });
-    expect(ok.updated).toBe(OFFER.source);
+    expect(out.updated).toBe(OFFER.source);
+  });
 
+  it('refused as too old with an update that fails: never ends, tries again after longer and longer waits, and says why in its log and to Hoʻike', async () => {
+    let t = 0;
     const lines: string[] = [];
-    await expect(serve({
-      ...opts, signal: new AbortController().signal, execute: async () => undefined, log: (l) => lines.push(l), client: { ...quiet, claim: async () => answer },
-      updates: { auto: () => true, manual: MANUAL, install: async () => ({ kind: 'refused' as const, why: 'commit is not on main' }) },
-    })).rejects.toMatchObject({ code: 'runner_too_old' });
-    expect(lines.join('\n')).toContain(`Update it by hand: ${MANUAL}`);
+    const tries: number[] = [];
+    const said: Array<{ at: number; problem: string | undefined }> = [];
+    const out = await serve({
+      ...opts, signal: new AbortController().signal, log: (l) => lines.push(l), sleep: clockSleep((ms) => { t += ms; }), execute: async () => undefined,
+      client: { ...quiet, claim: async (req) => { said.push({ at: t, problem: req.runner.updateProblem }); return { ...TOO_OLD, update: OFFER }; } },
+      updates: {
+        auto: () => true, manual: MANUAL, jitterMs: () => 0, now: () => t,
+        install: async (o) => {
+          tries.push(t);
+          if (tries.length === 1) return { kind: 'refused' as const, why: 'hoike-ai/hoike-runner has no release 7' };
+          return tries.length < 6 ? { kind: 'failed' as const, why: 'npm error code ENOSPC /Users/ana' } : { kind: 'installed' as const, source: o.source };
+        },
+      },
+    });
+    expect(out.updated).toBe(OFFER.source);
+    const gaps = tries.slice(1).map((x, i) => x - tries[i]!);
+    expect(gaps[0]!).toBeGreaterThanOrEqual(60_000);
+    for (let i = 1; i < gaps.length; i++) expect(gaps[i]!).toBeGreaterThan(gaps[i - 1]!);
+    // Hoʻike hears each reason at once, not after the wait, and in words that name nothing of this computer.
+    expect(said[0]).toEqual({ at: 0, problem: undefined });
+    expect(said[1]).toEqual({ at: tries[0], problem: 'hoike-ai/hoike-runner has no release 7' });
+    expect(said.find((s) => s.problem?.includes('ENOSPC'))?.at).toBe(tries[1]);
+    expect(said.some((s) => s.problem?.includes('ana'))).toBe(false);
+    // And goes on hearing from it, however long the wait.
+    for (let i = 1; i < said.length; i++) expect(said[i]!.at - said[i - 1]!.at).toBeLessThanOrEqual(ASK_AGAIN_MS);
+    const failed = lines.filter((l) => l.includes('gets no work until it is updated'));
+    expect(failed).toHaveLength(5);
+    expect(failed[1]).toContain('npm error code ENOSPC');
+    expect(failed[1]).toMatch(/I’ll try again at \d\d:\d\d\. To update by hand: /);
+    expect(failed[1]).toContain(MANUAL);
+    expect(lines.filter((l) => l === TOO_OLD.message)).toHaveLength(1);
+  });
 
-    // Auto-update off: refused, as before, with the command.
-    const off: string[] = [];
-    await expect(serve({
-      ...opts, signal: new AbortController().signal, execute: async () => undefined, log: (l) => off.push(l), client: { ...quiet, claim: async () => answer },
-      updates: { auto: () => false, manual: MANUAL, install: async () => { throw new Error('not called'); } },
-    })).rejects.toMatchObject({ code: 'runner_too_old' });
-    expect(off.join('\n')).toContain(MANUAL);
+  it('refused as too old, a new release offered while it waits is tried at once', async () => {
+    let t = 0;
+    const NEXT = { ...OFFER, source: 'd'.repeat(40) };
+    const tries: Array<{ at: number; source: string }> = [];
+    let claims = 0;
+    const out = await serve({
+      ...opts, signal: new AbortController().signal, sleep: clockSleep((ms) => { t += ms; }), execute: async () => undefined,
+      client: { ...quiet, claim: async () => { claims++; return { ...TOO_OLD, update: claims < 3 ? OFFER : NEXT }; } },
+      updates: {
+        auto: () => true, manual: MANUAL, jitterMs: () => 0, now: () => t,
+        install: async (o) => {
+          tries.push({ at: t, source: o.source });
+          return o.source === NEXT.source ? { kind: 'installed' as const, source: o.source } : { kind: 'limited' as const, why: 'GitHub is limiting how often this computer may ask it', until: 30 * 60_000 };
+        },
+      },
+    });
+    expect(out.updated).toBe(NEXT.source);
+    expect(tries).toEqual([{ at: 0, source: OFFER.source }, { at: ASK_AGAIN_MS, source: NEXT.source }]);
+  });
+
+  it.each([
+    ['auto-update is off', false, OFFER, 'auto-update is off on that computer'],
+    ['Hoʻike offers no release', true, undefined, 'Hoʻike offers it no release to install'],
+  ])('refused as too old when %s: goes on asking, says so once in its log with the command, and to Hoʻike', async (_what, auto, update, problem) => {
+    let t = 0;
+    const lines: string[] = [];
+    const said: Array<string | undefined> = [];
+    const stop = new AbortController();
+    const out = await serve({
+      ...opts, signal: stop.signal, log: (l) => lines.push(l), sleep: clockSleep((ms) => { t += ms; }), execute: async () => undefined,
+      client: { ...quiet, claim: async (req) => { said.push(req.runner.updateProblem); if (said.length === 4) stop.abort(); return { ...TOO_OLD, ...(update !== undefined ? { update } : {}) }; } },
+      updates: { auto: () => auto, manual: MANUAL, now: () => t, install: async () => { throw new Error('not called'); } },
+    });
+    expect(out.updated).toBeUndefined();
+    expect(said).toEqual([undefined, problem, problem, problem]);
+    expect(lines.filter((l) => l.includes(MANUAL))).toHaveLength(1);
+    expect(t).toBeGreaterThanOrEqual(3 * ASK_AGAIN_MS);
+  });
+
+  it('run from source, which can’t update itself, ends when it is refused as too old', async () => {
+    await expect(serve({ ...opts, signal: new AbortController().signal, execute: async () => undefined, client: { ...quiet, claim: async () => TOO_OLD } })).rejects.toMatchObject({ code: 'runner_too_old' });
   });
 
   it('when GitHub can’t be reached, says so once, keeps working, and tries again later', async () => {
@@ -317,13 +382,14 @@ describe('serve, when Hoʻike offers a newer release', () => {
       ...opts, signal: new AbortController().signal, log: (l) => lines.push(l), execute: async (job, run) => { await run.emit(finishedEvent(job.jobId)); },
       client: { ...quiet, claim: async () => { t += 60_000; n++; return n % 2 === 1 ? { ...jobOf(n), update: OFFER } : { status: 'none' as const, update: OFFER }; } },
       updates: {
-        auto: () => true, manual: MANUAL, retryMs: 5 * 60_000, now: () => t,
+        auto: () => true, manual: MANUAL, now: () => t,
         install: async (o) => { tries.push(t); return tries.length < 3 ? { kind: 'unreachable' as const, why: 'GitHub can’t be reached (TypeError)' } : { kind: 'installed' as const, source: o.source }; },
       },
     });
     expect(out.updated).toBe(OFFER.source);
     expect(tries).toHaveLength(3);
-    expect(tries[1]! - tries[0]!).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(tries[1]! - tries[0]!).toBeGreaterThanOrEqual(60_000);
+    expect(tries[2]! - tries[1]!).toBeGreaterThanOrEqual(120_000);
     expect(lines.filter((l) => l.startsWith('Not updating now'))).toHaveLength(1);
     expect(n).toBeGreaterThan(3);
   });
@@ -363,7 +429,7 @@ describe('serve, when Hoʻike offers a newer release', () => {
     expect(out.updated).toBe(OFFER.source);
     expect(tries[1]! - tries[0]!).toBe(60_000);
     expect(lines.filter((l) => l.startsWith('Not updating now: another update'))).toHaveLength(1);
-    expect(lines.join('\n')).not.toContain('Update it by hand');
+    expect(lines.join('\n')).not.toContain('To update by hand');
   });
 
   it('when GitHub limits this computer, waits longer each time up to an hour, says once when it tries again, and keeps working', async () => {
@@ -391,14 +457,14 @@ describe('serve, when Hoʻike offers a newer release', () => {
     expect(n).toBeGreaterThan(5);
   });
 
-  it('a wait after a limit is never more than an hour, and never less than GitHub said', () => {
+  it('a wait before the next try doubles from a minute, is never more than an hour, and never less than GitHub said', () => {
     const now = 0;
-    expect(limitedDelay(1, undefined, now, () => 0)).toBe(60_000);
-    expect(limitedDelay(3, undefined, now, () => 0)).toBe(240_000);
-    expect(limitedDelay(20, undefined, now, () => 1)).toBe(LIMITED_MAX_MS);
-    expect(limitedDelay(1, 15 * 60_000, now, () => 0)).toBe(15 * 60_000);
-    expect(limitedDelay(1, 5 * 60 * 60_000, now, () => 0)).toBe(LIMITED_MAX_MS);
-    expect(limitedDelay(1, undefined, now, () => 0.5)).toBe(63_000);
+    expect(retryDelay(1, undefined, now, () => 0)).toBe(60_000);
+    expect(retryDelay(3, undefined, now, () => 0)).toBe(240_000);
+    expect(retryDelay(20, undefined, now, () => 1)).toBe(RETRY_MAX_MS);
+    expect(retryDelay(1, 15 * 60_000, now, () => 0)).toBe(15 * 60_000);
+    expect(retryDelay(1, 5 * 60 * 60_000, now, () => 0)).toBe(RETRY_MAX_MS);
+    expect(retryDelay(1, undefined, now, () => 0.5)).toBe(63_000);
   });
 
   it('two products in one runner: the update waits until neither holds a job, and nothing more is claimed meanwhile', async () => {
@@ -467,7 +533,7 @@ describe('serve, when Hoʻike offers a newer release', () => {
     expect(alone).toBe(0);
     // Said once, and not as a failure: this runner is newer than what that Hoʻike offers.
     expect(lines.filter((l) => l.includes('older than release'))).toEqual([
-      `Not installing ${OFFER.source}, which a Hoʻike offers: it is release 20261101000000, older than release 20261201000000 that runs here. This runner goes on as it is.`,
+      `Not installing ${OFFER.source}, which a Hoʻike offers: it is release 20261101000000, older than release 20261201000000 that runs here. This version keeps working meanwhile, and I’ll try again later. To update by hand: ${MANUAL}`,
     ]);
     expect(lines.join('\n')).not.toContain('didn’t install');
   });

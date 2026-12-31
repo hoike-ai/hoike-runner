@@ -77,6 +77,17 @@ export type SignIn = z.infer<typeof signInSchema>;
 const ACCOUNT_PROVIDER = /(^|\.)(google\.com|googleusercontent\.com|microsoftonline\.com|live\.com|microsoft\.com|apple\.com|github\.com|gitlab\.com|facebook\.com|linkedin\.com|twitter\.com|x\.com|okta\.com|slack\.com|yahoo\.com)$/i;
 export const isAccountProvider = (host: string): boolean => ACCOUNT_PROVIDER.test(host);
 
+/** The most sites one test account's values can be confirmed for. An environment has 100 apps and 20 other addresses at most, and a recipe 20 sites and 50 steps: never more than this. */
+export const MAX_SIGN_IN_SITES = 200;
+
+/**
+ * The sites of an environment, never a Production one, that Hoʻike accepts without a person on the runner's computer: it checked that they are the app's, and says why in its own rules.
+ * `production`: the addresses the product's Production environments have or had, retired ones too. A value for any environment that a person confirmed for one of these is Production's too, so it is typed on none
+ * of `sites` without a person.
+ */
+export const acceptedSitesSchema = z.object({ sites: z.array(originSchema).min(1).max(MAX_SIGN_IN_SITES), production: z.array(originSchema).max(MAX_SIGN_IN_SITES) }).strict();
+export type AcceptedSites = z.infer<typeof acceptedSitesSchema>;
+
 /** The names of the secrets a sign-in needs, so a runner can say which one is missing before it opens a browser. */
 export function secretsNamed(signIn: SignIn): string[] {
   if (signIn.how !== 'recipe') return [];

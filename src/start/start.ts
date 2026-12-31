@@ -435,8 +435,7 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
       return 77;
     }
     if (err instanceof RequestRefused && refusal === 'runner_too_old') {
-      // With updates, it has tried and said why, and the command: starting it again would only try again.
-      if (deps.updates !== undefined) { log(`This runner is too old for Hoʻike now, and stopped. To update it: ${deps.updates.manual}`); return 78; }
+      // Only a runner that is no release (run from source) ends for this: a release goes on trying to update itself (`serve`).
       log('This runner is too old for Hoʻike now. Copy the command from Hoʻike and run it again to get the current one.');
       return 1;
     }

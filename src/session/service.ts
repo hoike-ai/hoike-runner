@@ -152,7 +152,7 @@ export class SessionService {
     // A live session on Hoʻike's own runner does not sign in: only a journey, a sweep and a sign-in check are given a test sign-in.
     // A job from Hoʻike has the values of its own product and environment. Used directly, the person's own are all for it.
     const forJob = this.deps.secrets === undefined || this.deps.keyType === 'hosted' ? undefined
-      : secretsAt(this.deps.secrets, direct ? undefined : { product: job.target.product.id, environment: job.target.environment.id });
+      : secretsAt(this.deps.secrets, direct ? undefined : { product: job.target.product.id, environment: job.target.environment.id, accepted: job.target.accepted });
     const unable = cannotSignIn(job, this.deps.keyType, forJob, direct ? {} : { product: this.deps.productNamed?.(job.target.product.id) ?? job.target.product.id });
     if (unable !== undefined) return no(unable);
     if (openWrites) {

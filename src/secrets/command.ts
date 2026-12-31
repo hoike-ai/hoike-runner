@@ -6,13 +6,17 @@ import type { OwnSessions, SignInNeed } from '../contract/transport.js';
 import { ownFolder, writePrivateFile } from '../setup/files.js';
 import { savedSessionsOf, type SavedSessions } from './saved-sessions.js';
 import { STORE_NAMES, SecureStoreError, secureStoreFor, storeOf, type SecureStore, type StoreKind } from './secure-store.js';
-import { ENV_PREFIX, ENV_SITES, SECRET_NAME, SecretsError, entryOf, isStored, loadSecrets, nameOfEntry, parseSecretsFile, placesOf, secretStoreOf, secretsFileOf, siteOf, type FileEntry, type NamedSecret, type SecretStore } from './store.js';
+import { readValuesFile } from './values-file.js';
+import { ENV_PREFIX, ENV_SITES, SECRET_NAME, SecretsError, acceptedFor, confirmedOf, entryOf, isStored, loadSecrets, nameOfEntry, parseSecretsFile, placesOf, secretStoreOf, secretsFileOf, siteOf, type FileEntry, type NamedSecret, type SecretStore } from './store.js';
 
 export { secretsFileOf } from './store.js';
 
 // `hoike-runner secrets set --role <role>`, `secrets set <name>`, `secrets confirm` and `secrets list`. The person types a test password at a prompt that does not show it, and
-// the runner keeps it in its secrets file, mode 600. Only names are ever said: by this command, by `list`, and by the runner when it starts. Never an agent: it takes no value from a
-// pipe or the command line, so a value never sits in a transcript, in shell history or in a process list.
+// the runner keeps it in its secrets file, mode 600. Only names are ever said: by this command, by `list`, and by the runner when it starts. It takes no value from a pipe or the
+// command line, so a value never sits in a transcript, in shell history or in a process list.
+// `secrets set --from-file <path>` is the one an agent may run: it reads the test accounts' values from a file on this computer (`values-file.ts`), for Local and Test environments only,
+// each kept for that environment alone. It confirms no site: a value read so is typed on the sites Hoʻike accepts there, and on another once a person confirmed it. Where Admins approve what
+// agents change, it asks yes or no at the terminal first. That is a prompt, not a control: a program that runs as the person can answer it, as it could write the runner's own files.
 // Before it takes a value it shows every site the value may be typed on (the app's addresses as they are now, and the sites the saved sign-in steps go to) and asks. The value is
 // tied to exactly those (`origins`): when an address or a recipe changes later, by anyone, it is typed on no new site until `secrets confirm` has shown that site and been told yes.
 // Where the computer has a secure store (the macOS Keychain, the Windows Credential Manager, the Secret Service), the value goes there and the file says only where (PW1).
@@ -44,9 +48,13 @@ const NOTHING_CHANGED = 'Nothing was changed.';
 
 const USAGE = `usage: hoike-runner secrets set --role <role> --product <key> [--environment <name>]   every value a role signs in with
        hoike-runner secrets set <name> [--product <key>]... [--environment <name>]     one value
+       hoike-runner secrets set --product <key> --from-file <path> [--environment <name>]   every role's values, from a file, for Local and Test environments
        hoike-runner secrets confirm --role <role> --product <key>                      a role's new sites, after an address or its sign-in changed
        hoike-runner secrets confirm <name>...                                          the same, for values by name
-       hoike-runner secrets unset <name> [--environment <name>] | secrets list | secrets clear-sessions`;
+       hoike-runner secrets unset <name> [--environment <name>] | secrets list | secrets clear-sessions
+
+The file of --from-file has one KEY=value a line, as a .env file does. The key is the value's name in capitals: a sign-in that types {{secret.leader_password}} reads LEADER_PASSWORD.
+Lines that start with # and other keys are passed over, and quotes around a value are taken off. The file is only read, no value is shown or sent anywhere, and Production is refused.`;
 type Named = { id: string; name: string };
 type Product = ReturnType<NonNullable<SecretsCommandDeps['products']>>[number];
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -59,6 +67,8 @@ const setLine = (r: SignInNeed, environment?: Named): string => confirmLine(r.ro
 /** 0 done, 2 asked wrongly, 78 something to fix first (the file, or Hoʻike not answering), 1 the person said no or the value was refused. */
 export async function runSecretsCommand(argv: readonly string[], deps: SecretsCommandDeps): Promise<number> {
   const [sub, ...rest] = argv;
+  if (rest.includes('--help') || rest.includes('-h')) { deps.say(USAGE); return 0; }
+  if (sub === 'set' && rest.includes('--from-file')) return setFromFile(rest, deps);
   if (sub === 'set') return set(rest, deps);
   if (sub === 'confirm') return confirmSites(rest, deps);
   if (sub === 'list' && rest.length === 0) return list(deps);
@@ -68,7 +78,7 @@ export async function runSecretsCommand(argv: readonly string[], deps: SecretsCo
   return sub === undefined || sub === '--help' || sub === '-h' ? 0 : 2;
 }
 
-interface Asked { names: string[]; role?: string; products: string[]; environment?: string }
+interface Asked { names: string[]; role?: string; products: string[]; environment?: string; fromFile?: string }
 
 /**
  * The names, then `--role`, `--product <key>` and one `--environment <name>`. A string: why it is none of that, never repeating what was there (it could be a value). There is no
@@ -84,6 +94,7 @@ function askedIn(args: readonly string[]): Asked | string {
     if (v === undefined || v.trim() === '') return USAGE;
     if (flag === '--environment' && out.environment === undefined) out.environment = v;
     else if (flag === '--role' && out.role === undefined) out.role = v;
+    else if (flag === '--from-file' && out.fromFile === undefined) out.fromFile = v;
     else if (flag === '--product' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/.test(v)) { if (!out.products.includes(v)) out.products.push(v); } else return USAGE;
   }
   return out;
@@ -295,15 +306,104 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
     if (saved.length > 0) savedSessionsOf(deps.env)?.dropNaming(names);
   }
   say(`Saved ${saved.join(', ')} in ${[...places].join(' and ')}. ${several ? 'They may' : 'It may'} be typed on ${origins.join(', ')}, and nowhere else.${forWhom} ${PICKED_UP}`);
+  // An environment's own value comes before the one just saved for all of them.
+  const own = new Map(environment !== undefined ? [] : plan.needs.flatMap((r) => (r.environment === undefined ? [] : names.filter((n) => all[entryOf(n, r.environment!.id)] !== undefined).map((n) => [entryOf(n, r.environment!.id), { name: n, environment: r.environment! }] as const))));
+  for (const o of own.values()) say(`${plain(o.environment.name)} keeps a value of its own for ${o.name}, and goes on using it. To use the new one there too: hoike-runner secrets unset ${o.name}${inEnvironment(o.environment)}`);
   return 0;
 }
 
-/** Keeps one value with its sites, in the secure store when there is one that takes it. Without a value: the one that is there, with these sites. */
-function keep(where: { path: string; ownFolder: boolean }, entry: string, value: string | undefined, products: readonly string[], origins: readonly string[], deps: SecretsCommandDeps): { at: string; fellBack?: string } {
+/** `secrets set --from-file`: the values of every role that signs in on the product's Local and Test environments, or on the one named, read from a file. All of them are judged before any is kept. */
+async function setFromFile(args: readonly string[], deps: SecretsCommandDeps): Promise<number> {
+  const { say } = deps;
+  const asked = askedIn(args);
+  if (typeof asked === 'string' || asked.fromFile === undefined || asked.names.length > 0 || asked.role !== undefined || asked.products.length !== 1) {
+    say(`--from-file takes the values of every role of one product: hoike-runner secrets set --product <key> --from-file <path>. ${NOTHING_SAVED}`);
+    return 2;
+  }
+  const products = productsFor(asked.products, deps);
+  if (products === undefined) return 2;
+  const [product] = products as [Product];
+  let needs: SignInNeed[];
+  try { needs = (await deps.needs?.(product.key) ?? []).filter((r) => r.product === product.key && r.names.length > 0); } catch {
+    say(`Hoʻike didn’t answer, so what the roles sign in with isn’t known. ${NOTHING_SAVED} Try again.`);
+    return 78;
+  }
+  if (needs.length === 0) { say(`No role of ${product.key} has saved sign-in steps that name a value. Save them first (save_sign_in_recipe), then run this again. ${NOTHING_SAVED}`); return 1; }
+  const named = asked.environment !== undefined ? environmentIn(asked.environment, needs, deps) : undefined;
+  if (asked.environment !== undefined && named === undefined) return 2;
+  const those = needs.filter((r) => named === undefined || r.environment?.id === named.id);
+  const open = those.filter((r) => r.environment?.production === false);
+  const production = new Map(those.flatMap((r) => (r.environment?.production === true ? [[r.environment.id, plain(r.environment.name)] as const] : [])));
+  if (open.length === 0) {
+    say(`${[...production.values()].join(' and ')} ${production.size === 1 ? 'is' : 'are'} Production, so a person types its values themselves: ${setLine(those[0]!, those[0]!.environment)}. ${NOTHING_SAVED}`);
+    return 2;
+  }
+  if (needs.some((r) => r.agentChangesWait === true)) {
+    if (!deps.interactive) { say(`The Admins of ${product.key} approve what agents change, so this asks first: a person runs it in a terminal and answers the prompt. ${NOTHING_SAVED}`); return 2; }
+    const where = [...new Set(open.map((r) => plain(r.environment!.name)))].join(' and ');
+    if (!/^y(es)?$/i.test((await deps.confirm(`Save the values of ${product.key}’s test accounts on ${where} from this file? [y/N] `))?.trim() ?? '')) { say(NOTHING_SAVED); return 1; }
+  }
+  const where = secretsFileOf(deps.env);
+  if (where === undefined) { say('There is nowhere to keep them: set HOME, or HOIKE_SECRETS_FILE to the file to use.'); return 78; }
+  const names = [...new Set(open.flatMap((r) => r.names))].sort();
+  let values: Map<string, string>;
+  let had: Record<string, FileEntry>;
+  try {
+    if (!where.ownFolder) checkFolder(dirname(where.path));
+    had = readFileOf(where.path);
+    values = readValuesFile(asked.fromFile, names);
+  } catch (err) { say(`${err instanceof SecretsError ? err.message : 'The file could not be read.'} ${NOTHING_SAVED}`); return 1; }
+  const missing = names.filter((n) => !values.has(n));
+  const missingLine = `Not in the file: ${missing.map((n) => `${n} (${n.toUpperCase()})`).join(', ')}.`;
+  if (values.size === 0) { say(`${missingLine} ${NOTHING_SAVED}`); return 1; }
+
+  const ids = idsOf(products, deps);
+  const saved = new Map<string, { environment: Named; names: Set<string> }>();
+  const places = new Set<string>();
+  const fellBack = new Set<string>();
+  /** What was saved, each environment's names together: all of it, or only what replaced a value (or didn't). */
+  const savedWords = (replaced?: boolean): string => [...saved.values()].flatMap((s) => {
+    const its = [...s.names].filter((n) => replaced === undefined || (had[entryOf(n, s.environment.id)] !== undefined) === replaced);
+    return its.length > 0 ? [`${its.join(', ')} for ${plain(s.environment.name)}`] : [];
+  }).join('; ');
+  try {
+    for (const { environment, names: its } of open) {
+      for (const name of its) {
+        const value = values.get(name);
+        const at = saved.get(environment!.id) ?? { environment: environment!, names: new Set<string>() };
+        if (value === undefined || at.names.has(name)) continue;
+        const kept = keep(where, entryOf(name, environment!.id), value, ids, undefined, deps);
+        places.add(kept.at);
+        if (kept.fellBack !== undefined) fellBack.add(kept.fellBack);
+        at.names.add(name);
+        saved.set(environment!.id, at);
+      }
+    }
+  } catch (err) {
+    say(`${err instanceof SecretsError ? err.message : 'The secrets file could not be written.'} ${saved.size > 0 ? `Only ${savedWords()} was saved. Run it again.` : NOTHING_SAVED}`);
+    return err instanceof SecretsError ? 1 : 78;
+  } finally {
+    if (saved.size > 0) savedSessionsOf(deps.env)?.dropNaming([...values.keys()]);
+  }
+  for (const line of fellBack) say(line);
+  const [fresh, replaced] = [savedWords(false), savedWords(true)];
+  say(`${[...(fresh !== '' ? [`Saved ${fresh}`] : []), ...(replaced !== '' ? [`Replaced ${replaced}`] : [])].join('. ')}, in ${[...places].join(' and ')}. The file was only read. ${PICKED_UP}`);
+  if (missing.length > 0) say(missingLine);
+  if (production.size > 0) say(`${[...production.values()].join(' and ')} ${production.size === 1 ? 'is' : 'are'} Production, so nothing was saved for it: a person types those values themselves.`);
+  say(`To undo, run the line of each value to delete.${replaced !== '' ? ' What a replaced value was before doesn’t come back.' : ''}`);
+  for (const s of saved.values()) for (const n of s.names) say(`  hoike-runner secrets unset ${n}${inEnvironment(s.environment)}`);
+  try { for (const line of unconfirmedSites(open, loadSecrets(deps.env))) say(line); } catch { /* the values are saved, and the runner says the same when it starts */ }
+  return 0;
+}
+
+/** Keeps one value with its sites, in the secure store when there is one that takes it. Without a value: the one that is there, with these sites. Without sites: those confirmed for it before stay. */
+function keep(where: { path: string; ownFolder: boolean }, entry: string, value: string, products: readonly string[], origins: undefined, deps: SecretsCommandDeps): { at: string; fellBack?: string };
+function keep(where: { path: string; ownFolder: boolean }, entry: string, value: string | undefined, products: readonly string[], origins: readonly string[], deps: SecretsCommandDeps): { at: string; fellBack?: string };
+function keep(where: { path: string; ownFolder: boolean }, entry: string, value: string | undefined, products: readonly string[], origins: readonly string[] | undefined, deps: SecretsCommandDeps): { at: string; fellBack?: string } {
   const had = readFileOf(where.path)[entry];
   const inStore = (kind: StoreKind): string => `${STORE_NAMES[kind]} (its sites in ${where.path})`;
   if (value === undefined) {
-    bindSites(where, entry, origins);
+    bindSites(where, entry, origins!);
     if (products.length > 0) keepToProducts(where, entry, products);
     return { at: isStored(had) ? inStore(had.store) : where.path };
   }
@@ -322,8 +422,9 @@ function keep(where: { path: string; ownFolder: boolean }, entry: string, value:
   return { at: held === 'file' ? where.path : inStore(held), ...(fellBack !== undefined ? { fellBack } : {}) };
 }
 
-/** Sites confirmed one by one by a runner from before they were confirmed together count as confirmed; "the app's own" was never shown, so it doesn't. */
-const confirmedOf = (e: FileEntry | undefined): readonly string[] => (typeof e === 'object' ? [...(e.origins ?? []), ...(e.sites ?? [])] : []);
+/** What is known of where an entry of the file may be typed. */
+const placesIn = (e: FileEntry | undefined): ReturnType<typeof placesOf> => (typeof e === 'object' ? placesOf(e) : {});
+const isConfirmed = (e: FileEntry | undefined, site: string): boolean => confirmedOf(placesIn(e)).includes(site);
 
 /** `secrets confirm`: shows the sites a saved value is needed on and isn't confirmed for, and on a yes adds them. It asks for no value and shows none. */
 async function confirmSites(args: readonly string[], deps: SecretsCommandDeps): Promise<number> {
@@ -343,7 +444,12 @@ async function confirmSites(args: readonly string[], deps: SecretsCommandDeps): 
   const note = (entry: string, more: Sites): void => { const to = needed.get(entry) ?? new Map<string, Set<string>>(); for (const [s, from] of more) for (const f of from) addSite(to, s, f); needed.set(entry, to); };
   for (const bare of names) {
     const its = plan.needs.filter((r) => r.names.includes(bare));
-    for (const r of its) note(entryFor(bare, r.environment?.id), sitesOfNeeds([r]));
+    for (const r of its) {
+      const entry = entryFor(bare, r.environment?.id);
+      // What Hoʻike accepts there needs no person.
+      const accepted = acceptedFor(entry, placesIn(all[entry]), r.accepted);
+      note(entry, new Map([...sitesOfNeeds([r])].filter(([site]) => !accepted.includes(site))));
+    }
     if (its.length === 0) note(entryFor(bare, environment?.id), plan.sites);
   }
   const absent = [...needed.keys()].filter((e) => all[e] === undefined).map((e) => nameOfEntry(e).name);
@@ -352,19 +458,22 @@ async function confirmSites(args: readonly string[], deps: SecretsCommandDeps): 
     return 1;
   }
   const fresh: Sites = new Map();
-  for (const [entry, sites] of needed) for (const [s, from] of sites) if (!confirmedOf(all[entry]).includes(s)) for (const f of from) addSite(fresh, s, f);
+  for (const [entry, sites] of needed) for (const [s, from] of sites) if (!isConfirmed(all[entry], s)) for (const f of from) addSite(fresh, s, f);
   if (asked.role === undefined) {
     const others: Sites = new Map(plan.sites);
     if (!await askOthers(others, deps)) { say(NOTHING_CHANGED); return 1; }
     for (const [s, from] of others) {
       if (plan.sites.has(s)) continue;
-      for (const [entry] of needed) if (!confirmedOf(all[entry]).includes(s)) { for (const f of from) addSite(fresh, s, f); note(entry, new Map([[s, from]])); }
+      for (const [entry] of needed) if (!isConfirmed(all[entry], s)) { for (const f of from) addSite(fresh, s, f); note(entry, new Map([[s, from]])); }
     }
   }
   const who = asked.role !== undefined ? plan.needs[0]!.roleName : names.join(', ');
   if (fresh.size > 0 && !await agreed(`New for ${who}:`, fresh, `Type ${names.join(', ')} there too?`, deps)) { say(NOTHING_CHANGED); return 1; }
   try {
-    for (const [entry, sites] of needed) bindSites(where, entry, [...new Set([...confirmedOf(all[entry]), ...sites.keys()])]);
+    for (const [entry, sites] of needed) {
+      const confirmed = [...new Set([...confirmedOf(placesIn(all[entry])), ...sites.keys()])];
+      if (confirmed.length > 0) bindSites(where, entry, confirmed);
+    }
   } catch (err) { say(err instanceof SecretsError ? err.message : 'The secrets file could not be written.'); return 78; }
   if (fresh.size > 0) savedSessionsOf(deps.env)?.dropNaming(names);
   say(fresh.size > 0 ? `Confirmed. ${names.join(', ')} may now be typed on ${[...fresh.keys()].join(', ')} too. ${PICKED_UP}` : `Nothing new to confirm for ${who}.`);
@@ -504,8 +613,10 @@ async function list(deps: SecretsCommandDeps): Promise<number> {
   const hw = Math.max(0, ...names.map((n) => holder(n).length));
   for (const n of names) {
     const { name, environment } = nameOfEntry(n);
-    const who = whoNeeds(environment === undefined ? needs : needs.filter((r) => r.environment?.id === environment), name);
-    say(`${labelOf(n).padEnd(width)}  ${holder(n).padEnd(hw)}  ${sitesOf(store.get(n)!)}${forProducts(store.get(n)!, deps)}${who !== '' ? `  needed by ${who}` : ''}`.trimEnd());
+    const its = needs.filter((r) => r.names.includes(name) && (environment === undefined || r.environment?.id === environment));
+    const who = whoNeeds(its, name);
+    const accepted = its.flatMap((r) => acceptedFor(n, store.get(n)!, r.accepted));
+    say(`${labelOf(n).padEnd(width)}  ${holder(n).padEnd(hw)}  ${sitesOf(store.get(n)!, accepted)}${forProducts(store.get(n)!, deps)}${who !== '' ? `  needed by ${who}` : ''}`.trimEnd());
   }
   for (const line of [...missingSecrets(needs, store), ...unconfirmedSites(needs, store)]) say(line);
   return 0;
@@ -514,9 +625,11 @@ async function list(deps: SecretsCommandDeps): Promise<number> {
 /** Which one holds a value, in `list`. */
 const HOLDERS: Record<StoreKind, string> = { keychain: 'Keychain', 'credential-manager': 'Credential Manager', 'secret-service': 'Secret Service' };
 
-/** Where a secret is typed, in words. */
-const sitesOf = (s: NamedSecret): string =>
-  s.origins !== undefined ? `only on ${s.origins.join(', ')}` : 'nowhere yet: no site was confirmed for it';
+/** Where a secret is typed, in words: the sites confirmed for it, and the ones Hoʻike accepts where it is needed. */
+function sitesOf(s: NamedSecret, accepted: readonly string[]): string {
+  const sites = [...new Set([...(s.origins ?? []), ...accepted])];
+  return sites.length > 0 ? `only on ${sites.join(', ')}` : 'nowhere yet: no site was confirmed for it';
+}
 
 /** Which products' jobs may use it, in words: said once this computer was set up for a product. */
 const forProducts = (s: NamedSecret, deps: SecretsCommandDeps): string =>
@@ -544,12 +657,18 @@ export function missingSecrets(needs: readonly SignInNeed[], store: Pick<SecretS
   });
 }
 
-/** One line for each role that can't sign in because a value it needs is saved here and not confirmed for one of its sites: which sites, and the command that shows them and asks. */
+/** One line for each role that can't sign in because a value it needs is saved here and neither confirmed nor accepted for one of its sites: which sites, and the command that asks about them. */
 export function unconfirmedSites(needs: readonly SignInNeed[], store: Pick<SecretStore, 'get'>): string[] {
   const roles = new Map<string, { of: SignInNeed; sites: Set<string> }>();
   for (const r of needs) {
-    const held = r.names.flatMap((n) => (r.environment !== undefined ? store.get(entryOf(n, r.environment.id)) : undefined) ?? store.get(n) ?? []);
-    const not = [...new Set([...r.addresses.map((a) => a.site), ...r.sites])].filter((site) => held.some((s) => s.origins?.includes(site) !== true));
+    const held = r.names.flatMap((n): Array<readonly string[]> => {
+      const entry = [...(r.environment !== undefined ? [entryOf(n, r.environment.id)] : []), n].find((e) => store.get(e) !== undefined);
+      if (entry === undefined) return [];
+      const s = store.get(entry)!;
+      const accepted = acceptedFor(entry, s, r.accepted);
+      return [accepted.length > 0 ? [...confirmedOf(s), ...accepted] : s.origins ?? []];
+    });
+    const not = [...new Set([...r.addresses.map((a) => a.site), ...r.sites])].filter((site) => held.some((its) => !its.includes(site)));
     if (not.length === 0) continue;
     const at = roles.get(`${r.product}\n${r.role}`) ?? { of: r, sites: new Set<string>() };
     for (const s of not) at.sites.add(s);

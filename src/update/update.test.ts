@@ -3,20 +3,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Installed } from '../setup/app.js';
-import { PACKAGE_PREFIX, commitOf, onMain, releaseOfManifest } from './release.js';
-import { installUpdate, refusedOffer, type UpdateDeps } from './update.js';
+import { PACKAGE_PREFIX, commitOf, isPublished, releaseOfManifest } from './release.js';
+import { installUpdate, refusedOffer, toldOf, type UpdateDeps } from './update.js';
 
 // The security boundary of an update: what this runner will install, whatever a server says. No network: GitHub and npm are fakes.
 
 const SHA = 'a'.repeat(40);
 const SOURCE = 'b'.repeat(40);
-const OFFER = { package: `${PACKAGE_PREFIX}${SHA}`, source: SOURCE };
+const RELEASE = 20261220093000;
+const OFFER = { package: `${PACKAGE_PREFIX}${SHA}`, source: SOURCE, release: RELEASE };
 
 let dir: string;
 beforeEach(() => { dir = realpathSync(mkdtempSync(join(tmpdir(), 'update-test-'))); });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
-/** GitHub's compare answer, or a network failure. */
+/** GitHub's answer, or a network failure. */
 function github(answer: { status: number; body?: unknown } | 'down') {
   const asked: string[] = [];
   const fetch = (async (url: string | URL) => {
@@ -26,7 +27,8 @@ function github(answer: { status: number; body?: unknown } | 'down') {
   }) as typeof globalThis.fetch;
   return { fetch, asked };
 }
-const compare = (status: string, mergeBase = SHA) => github({ status: 200, body: { status, merge_base_commit: { sha: mergeBase } } });
+/** GitHub, where the release branch asked for is at `sha`. */
+const releasedAt = (sha = SHA) => github({ status: 200, body: { ref: `refs/heads/release/${String(RELEASE)}`, object: { type: 'commit', sha } } });
 
 /** A package as npm would unpack it, with what its package.json says about its release. */
 function staged(release: Record<string, unknown> | undefined) {
@@ -39,9 +41,9 @@ function staged(release: Record<string, unknown> | undefined) {
 
 function deps(over: Partial<UpdateDeps> & { release?: Record<string, unknown> | undefined } = {}) {
   const calls = { stage: [] as string[], install: [] as Array<{ script: string; agentBrowser: string }>, cleaned: 0 };
-  const release = 'release' in over ? over.release : { source: SOURCE, agentBrowser: '0.28.1' };
+  const release = 'release' in over ? over.release : { source: SOURCE, agentBrowser: '0.28.1', release: RELEASE };
   const d: UpdateDeps = {
-    fetch: compare('behind').fetch,
+    fetch: releasedAt().fetch,
     stage: async (url) => { calls.stage.push(url); return { ok: true, root: staged(release), cleanup: () => { calls.cleaned++; } }; },
     install: (script, agentBrowser): Installed => { calls.install.push({ script, agentBrowser }); return { kind: 'installed', changed: true, command: '/x/hoike-runner' }; },
     ...over,
@@ -68,7 +70,7 @@ describe('what a runner will install', () => {
   });
 
   it('refuses a package that is not a codeload address, and asks nothing of GitHub or npm', async () => {
-    const gh = compare('behind');
+    const gh = releasedAt();
     const { d, calls } = deps({ fetch: gh.fetch });
     const out = await installUpdate({ ...OFFER, package: `https://evil.example/tar.gz/${SHA}` }, d);
     expect(out.kind).toBe('refused');
@@ -88,29 +90,47 @@ describe('what a runner will install', () => {
     expect(calls.stage).toEqual([]);
   });
 
-  it('asks GitHub whether the commit is on the public repository’s main, without a key', async () => {
-    const gh = compare('behind');
-    const { d } = deps({ fetch: gh.fetch });
+  it('installs the commit offered when its release branch is at it, on main or not: it asks GitHub only that, without a key', async () => {
+    const gh = releasedAt();
+    const { d, calls } = deps({ fetch: gh.fetch });
     expect((await installUpdate(OFFER, d)).kind).toBe('installed');
-    expect(gh.asked).toEqual([`https://api.github.com/repos/hoike-ai/hoike-runner/compare/main...${SHA}`]);
+    expect(gh.asked).toEqual([`https://api.github.com/repos/hoike-ai/hoike-runner/git/ref/heads/release/${String(RELEASE)}`]);
+    expect(calls.stage).toEqual([OFFER.package]);
   });
 
-  it.each(['diverged', 'ahead'])('refuses a commit that is not on main (%s)', async (status) => {
-    const { d, calls } = deps({ fetch: compare(status).fetch });
-    const out = await installUpdate(OFFER, d);
-    expect(out).toMatchObject({ kind: 'refused' });
+  it('refuses a commit no release branch is at, such as a fork’s, which GitHub serves under the same address', async () => {
+    const { d, calls } = deps({ fetch: releasedAt('c'.repeat(40)).fetch });
+    expect(await installUpdate(OFFER, d)).toEqual({ kind: 'refused', why: `commit ${SHA} is not hoike-ai/hoike-runner’s release ${String(RELEASE)}` });
     expect(calls.stage).toEqual([]);
   });
 
-  it('refuses when GitHub says main and the commit meet somewhere else', async () => {
-    expect((await onMain(SHA, compare('behind', 'c'.repeat(40)).fetch)).ok).toBe(false);
-    expect((await onMain(SHA, compare('identical').fetch)).ok).toBe(true);
-  });
-
-  it('refuses a commit GitHub doesn’t know', async () => {
+  it('refuses a release the public repository doesn’t have', async () => {
     const { d, calls } = deps({ fetch: github({ status: 404 }).fetch });
-    expect((await installUpdate(OFFER, d)).kind).toBe('refused');
+    expect(await installUpdate(OFFER, d)).toEqual({ kind: 'refused', why: `hoike-ai/hoike-runner has no release ${String(RELEASE)}` });
     expect(calls.stage).toEqual([]);
+  });
+
+  it('refuses an offer that doesn’t say its number, and asks nothing', async () => {
+    const gh = releasedAt();
+    const { d, calls } = deps({ fetch: gh.fetch });
+    expect((await installUpdate({ package: OFFER.package, source: SOURCE }, d)).kind).toBe('refused');
+    expect([gh.asked, calls.stage]).toEqual([[], []]);
+  });
+
+  it('refuses what it downloaded when its stamped number is not the one offered', async () => {
+    for (const release of [RELEASE - 1, undefined]) {
+      const { d, calls } = deps({ release: { source: SOURCE, agentBrowser: '0.28.1', ...(release !== undefined ? { release } : {}) } });
+      expect((await installUpdate(OFFER, d)).kind).toBe('refused');
+      expect([calls.install, calls.cleaned]).toEqual([[], 1]);
+    }
+  });
+
+  it('tells Hoʻike why, but of a failed install only the error’s code: npm’s words can hold a folder or a proxy’s password', () => {
+    expect(toldOf({ kind: 'refused', why: 'no release 1' })).toBe('no release 1');
+    const told = toldOf({ kind: 'failed', why: 'npm error code ENOSPC /Users/ana/.npm via http://ana:hunter2@proxy.test' });
+    expect(told).toBe('the download or the install failed (ENOSPC); the runner’s log on that computer says why');
+    expect(toldOf({ kind: 'failed', why: 'it broke in /Users/ana' })).not.toContain('ana');
+    expect(toldOf({ kind: 'refused', why: 'x'.repeat(900) })).toHaveLength(500);
   });
 
   it.each([['down', 'down' as const], ['rate-limited', { status: 403 }], ['failing', { status: 502 }]])('does not update when GitHub is %s, and says it will try again', async (_what, answer) => {
@@ -157,7 +177,7 @@ describe('what a runner will install', () => {
   });
 
   it('downloads nothing when the installed copy is that release already', async () => {
-    const gh = compare('behind');
+    const gh = releasedAt();
     const { d, calls } = deps({ fetch: gh.fetch, installedSource: () => SOURCE });
     expect(await installUpdate(OFFER, d)).toEqual({ kind: 'installed', source: SOURCE });
     expect(gh.asked).toEqual([]);
@@ -174,39 +194,25 @@ describe('what a runner will install', () => {
 });
 
 describe('never back to an older release', () => {
-  it('refuses a release numbered lower than the one that runs, after reading it, installs nothing, and remembers it', async () => {
-    const skipped = new Map<string, string>();
-    const { d, calls } = deps({ release: { source: SOURCE, agentBrowser: '0.28.1', release: 20261201000000 }, floor: () => 20261210000000, skip: (s, why) => { skipped.set(s, why); } });
-    const out = await installUpdate(OFFER, d);
-    expect(out).toEqual({ kind: 'refused', why: `${SOURCE} is release 20261201000000, older than release 20261210000000 that runs here` });
-    expect(calls.stage).toEqual([OFFER.package]);
-    expect(calls.install).toEqual([]);
-    expect(calls.cleaned).toBe(1);
-    expect(skipped.get(SOURCE)).toMatch(/older than release 20261210000000/);
+  it('refuses a release numbered lower than the one that runs, without a download', async () => {
+    const { d, calls } = deps({ floor: () => RELEASE + 1 });
+    expect(await installUpdate(OFFER, d)).toEqual({ kind: 'refused', why: `this computer doesn’t install ${SOURCE}: it is release ${String(RELEASE)}, older than release ${String(RELEASE + 1)} that runs here` });
+    expect([calls.stage, calls.install]).toEqual([[], []]);
   });
 
-  it('counts a release with no number as 0: older than any numbered one, and fine for a runner with none', async () => {
-    expect((await installUpdate(OFFER, deps({ floor: () => 1 }).d)).kind).toBe('refused');
-    expect((await installUpdate(OFFER, deps({ floor: () => 0 }).d)).kind).toBe('installed');
-  });
-
-  it('installs one numbered the same or higher', async () => {
-    const r = { source: SOURCE, agentBrowser: '0.28.1', release: 20261210000000 };
-    expect((await installUpdate(OFFER, deps({ release: r, floor: () => 20261210000000 }).d)).kind).toBe('installed');
-    expect((await installUpdate(OFFER, deps({ release: r, floor: () => 20261209000000 }).d)).kind).toBe('installed');
+  it('installs one numbered the same or higher, and any for a runner with no number', async () => {
+    for (const floor of [RELEASE, RELEASE - 1, 0]) expect((await installUpdate(OFFER, deps({ floor: () => floor }).d)).kind, String(floor)).toBe('installed');
   });
 
   it('two Hoʻikes offering two releases: the newer installs, and the older is then refused without a download', async () => {
-    const skipped = new Map<string, string>();
     let floor = 100;
-    const NEW = { package: `${PACKAGE_PREFIX}${'d'.repeat(40)}`, source: 'e'.repeat(40) };
-    const newer = deps({ release: { source: NEW.source, agentBrowser: '0.28.1', release: 300 }, fetch: compare('behind', 'd'.repeat(40)).fetch, floor: () => floor });
+    const NEW = { package: `${PACKAGE_PREFIX}${'d'.repeat(40)}`, source: 'e'.repeat(40), release: 300 };
+    const newer = deps({ release: { source: NEW.source, agentBrowser: '0.28.1', release: 300 }, fetch: releasedAt('d'.repeat(40)).fetch, floor: () => floor });
     expect((await installUpdate(NEW, newer.d)).kind).toBe('installed');
     floor = 300; // it runs now
-    const older = deps({ release: { source: SOURCE, agentBrowser: '0.28.1', release: 200 }, floor: () => floor, skip: (s, why) => { skipped.set(s, why); }, skipped: (s) => skipped.get(s) });
-    expect((await installUpdate(OFFER, older.d)).kind).toBe('refused');
-    expect((await installUpdate(OFFER, older.d)).kind).toBe('refused');
-    expect(older.calls.stage).toHaveLength(1);
+    const older = deps({ release: { source: SOURCE, agentBrowser: '0.28.1', release: 200 }, floor: () => floor });
+    expect((await installUpdate({ ...OFFER, release: 200 }, older.d)).kind).toBe('refused');
+    expect(older.calls.stage).toEqual([]);
   });
 });
 
@@ -215,10 +221,11 @@ describe('GitHub’s rate limit', () => {
 
   it('is told apart from GitHub being down: 429, or 403 with no requests left or a time to come back', async () => {
     const now = 1_000_000_000_000;
-    expect(await onMain(SHA, limited(429, {}), () => now)).toMatchObject({ ok: false, limited: {} });
-    expect(await onMain(SHA, limited(403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(now / 1000 + 600) }), () => now)).toMatchObject({ limited: { until: now + 600_000 } });
-    expect(await onMain(SHA, limited(403, { 'retry-after': '120' }), () => now)).toMatchObject({ limited: { until: now + 120_000 } });
-    const plain = await onMain(SHA, limited(403, {}), () => now);
+    const ask = (status: number, headers: Record<string, string>) => isPublished(SHA, RELEASE, limited(status, headers), () => now);
+    expect(await ask(429, {})).toMatchObject({ ok: false, limited: {} });
+    expect(await ask(403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(now / 1000 + 600) })).toMatchObject({ limited: { until: now + 600_000 } });
+    expect(await ask(403, { 'retry-after': '120' })).toMatchObject({ limited: { until: now + 120_000 } });
+    const plain = await ask(403, {});
     expect(plain).toMatchObject({ ok: false, unreachable: true });
     expect('limited' in plain).toBe(false);
   });
@@ -232,7 +239,7 @@ describe('GitHub’s rate limit', () => {
 
 describe('one update at a time on a computer', () => {
   it('with the lock held by another, tries nothing and says busy; the lock is given back after an update either way', async () => {
-    const gh = compare('behind');
+    const gh = releasedAt();
     const busy = deps({ fetch: gh.fetch, lock: () => ({ ok: false, holder: 4321 }) });
     expect(await installUpdate(OFFER, busy.d)).toEqual({ kind: 'busy', why: 'another update of this runner is under way (process 4321)' });
     expect(gh.asked).toEqual([]);
@@ -245,7 +252,7 @@ describe('one update at a time on a computer', () => {
   });
 
   it('refuses one this computer skips, without asking GitHub', async () => {
-    const gh = compare('behind');
+    const gh = releasedAt();
     const { d } = deps({ fetch: gh.fetch, skipped: () => 'it was installed here and stopped twice before it asked for work' });
     expect(await installUpdate(OFFER, d)).toEqual({ kind: 'refused', why: `this computer doesn’t install ${SOURCE}: it was installed here and stopped twice before it asked for work` });
     expect(gh.asked).toEqual([]);
@@ -258,7 +265,7 @@ describe('one update at a time on a computer', () => {
     expect(skipped.size).toBe(0);
     expect(calls.install).toHaveLength(1);
     // Still never a step back, asked for or not.
-    const older = deps({ release: { source: SOURCE, agentBrowser: '0.28.1', release: 20261101000000 }, floor: () => 20261201000000, unskip: () => undefined });
+    const older = deps({ floor: () => RELEASE + 1, unskip: () => undefined });
     expect((await installUpdate(OFFER, older.d, { manual: true })).kind).toBe('refused');
   });
 
@@ -283,9 +290,9 @@ describe('an offer that says it is older', () => {
   it('is refused before anything waits for it, and before GitHub or npm is asked', async () => {
     expect(refusedOffer({ ...OFFER, release: 20261101000000 }, { floor: () => 20261201000000 })).toBe('it is release 20261101000000, older than release 20261201000000 that runs here');
     expect(refusedOffer({ ...OFFER, release: 20261201000000 }, { floor: () => 20261201000000 })).toBeUndefined();
-    // An offer with no number is checked once downloaded, as before.
-    expect(refusedOffer(OFFER, { floor: () => 20261201000000 })).toBeUndefined();
-    const gh = compare('behind');
+    // With no number, nothing says it is no step back.
+    expect(refusedOffer({ package: OFFER.package, source: SOURCE }, {})).toBe('the offer doesn’t say its release number');
+    const gh = releasedAt();
     const { d, calls } = deps({ fetch: gh.fetch, floor: () => 20261201000000 });
     expect((await installUpdate({ ...OFFER, release: 20261101000000 }, d)).kind).toBe('refused');
     expect(gh.asked).toEqual([]);

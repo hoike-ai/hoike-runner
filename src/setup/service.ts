@@ -7,8 +7,15 @@ import { askingRunner, type Runner, type Started } from './process.js';
 // The runner as a per-user service, so that it comes back after a restart of the computer: a LaunchAgent on macOS, a systemd user unit on Linux.
 // The service file names the key file and never holds the key. Where neither can be used, the runner is started as a detached process, as before.
 
-/** Set for a runner a service manager started: what a person has to fix then exits 0, so that it isn't started again and again. */
+/** Set for a runner a service manager started: how it ends decides whether it is started again (`serviceExitOf`). */
 export const SERVICE_MARK = 'HOIKE_RUNNER_SERVICE';
+
+/**
+ * What a runner under a service exits with. Both managers start it again a minute after any end but 0 (the files below), so 0 is only for a runner asked to stop, and for one whose
+ * every key was refused (77): nothing but setup, which starts it, changes that. Something to fix first (78: no Chrome, say) is started again, and goes on once it is fixed.
+ * Kept here and not in the service files, because an update replaces the runner and leaves those as setup wrote them.
+ */
+export const serviceExitOf = (code: number): number => (code === 77 ? 0 : code);
 
 export interface ServiceSpec {
   /** `<host>--<product>`: the same place always gets the same service, so registering replaces and never duplicates. */

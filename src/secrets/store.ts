@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { originOf, originSchema } from '../contract/parts.js';
 import { MIN_SECRET_LENGTH } from '../contract/safety.js';
+import type { AcceptedSites } from '../contract/sign-in.js';
 import { STORE_KINDS, STORE_NAMES, SecureStoreError, storeOf, type StoreKind } from './secure-store.js';
 
 // Named secrets. The person who runs a runner gives it test passwords by name, in a mounted file or in environment variables. Everything
@@ -10,7 +11,8 @@ import { STORE_KINDS, STORE_NAMES, SecureStoreError, storeOf, type StoreKind } f
 //   HOIKE_SECRETS_FILE=/run/secrets/hoike.json   {"owner_email": "owner@books.test", "owner_password": {"value": "…", "origins": ["https://staging.books.test"]}}
 //   HOIKE_SECRET_OWNER_PASSWORD=…                the secret owner_password
 //   HOIKE_SECRETS_SITES=https://staging.books.test https://login.example-idp.test    the only sites the secrets given as variables are typed on
-// A value is typed only on its `origins`. One without them is typed nowhere until a person confirms its sites: hoike-runner secrets confirm.
+// A value is typed only on its `origins`, and in a job on a Local or Test environment on the sites Hoʻike accepts for it (`acceptedFor`). Anywhere else a person confirms the site first:
+// hoike-runner secrets confirm.
 // With no HOIKE_SECRETS_FILE, the file `hoike-runner secrets set` writes is read, when there is one: <config>/hoike-runner/secrets.json.
 // Where the computer has a secure store, `secrets set` keeps the value there and the file says only where (PW1, `secure-store.ts`):
 //                                                {"admin_password": {"store": "keychain", "origins": ["https://login.example-idp.test"]}}
@@ -131,14 +133,38 @@ export const placesOf = (e: { origins?: readonly string[] | undefined; sites?: r
   ...(e.origins !== undefined ? { origins: e.origins } : {}), ...(e.sites !== undefined ? { sites: e.sites } : {}), ...(e.products !== undefined ? { products: e.products } : {}),
 });
 
+/** The sites a person said yes to for a value, those said one by one to a runner from before they were confirmed together included. "The app's own" was never shown then, so it isn't one. */
+export const confirmedOf = (s: Pick<NamedSecret, 'origins' | 'sites'>): readonly string[] => [...(s.origins ?? []), ...(s.sites ?? [])];
+
+/**
+ * Which of the sites Hoʻike accepts for an environment the value kept under `entry` may be typed on, besides those a person confirmed: all of them for the environment's own value. One
+ * for any environment may be Production's or another product's as well. It takes them unless a person confirmed it for a Production site, or it is known to be for several products. One
+ * from before products were recorded takes them only while no site was confirmed for it: so a role set up by an older runner goes on signing in with nobody asked.
+ */
+export function acceptedFor(entry: string, s: Pick<NamedSecret, 'origins' | 'sites' | 'products'>, accepted: AcceptedSites | undefined): readonly string[] {
+  if (accepted === undefined) return [];
+  if (nameOfEntry(entry).environment !== undefined) return accepted.sites;
+  const confirmed = confirmedOf(s);
+  const itsAlone = s.products !== undefined ? s.products.length === 1 : confirmed.length === 0;
+  return itsAlone && !confirmed.some((site) => accepted.production.includes(site)) ? accepted.sites : [];
+}
+
 /**
  * The secrets a job on `at` may use, each under its name: its environment's own value, else the one for any environment. One bound to other products, or saved for another
  * environment only, reads as not saved, through the same lookup as a name nobody saved. Every value stays in `values()`, so redaction still takes out all of them.
  * With no `at` (Claude using this runner directly, where no job names a product or an environment), the values for any environment.
  */
-export function secretsAt(store: SecretStore, at?: { product: string; environment: string }): SecretStore {
-  const get = (name: string): NamedSecret | undefined =>
-    (at === undefined ? [name] : [entryOf(name, at.environment), name]).map((e) => store.get(e)).find((s) => s !== undefined && (at === undefined || (s.products?.includes(at.product) ?? true)));
+export function secretsAt(store: SecretStore, at?: { product: string; environment: string; accepted?: AcceptedSites | undefined }): SecretStore {
+  const get = (name: string): NamedSecret | undefined => {
+    if (at === undefined) return store.get(name);
+    for (const entry of [entryOf(name, at.environment), name]) {
+      const s = store.get(entry);
+      if (s === undefined || s.products?.includes(at.product) === false) continue;
+      const accepted = acceptedFor(entry, s, at.accepted);
+      return accepted.length === 0 ? s : { ...s, origins: [...new Set([...confirmedOf(s), ...accepted])] };
+    }
+    return undefined;
+  };
   const names = (): string[] => [...new Set(store.names().map((e) => nameOfEntry(e).name))].filter((n) => get(n) !== undefined);
   return { names, get: (name) => (SECRET_NAME.test(name) ? get(name) : undefined), values: () => store.values() };
 }

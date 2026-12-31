@@ -126,9 +126,26 @@ describe('the wall around the browser', () => {
     const driver = new FixtureDriver(page());
     driver.dispatch = async (e) => { throw new Odd(`cannot type ${String(e.payload)}`); };
     const w = wrapped({ driver }).driver;
-    const err = await w.dispatch(fill.event).catch((e: unknown) => e as Error);
+    const err = await w.dispatch({ ...fill.event, target: { ref: '@e1' } }).catch((e: unknown) => e as Error);
     expect(err).toBeInstanceOf(Odd);
     expect((err as Error).message).toBe('cannot type [redacted]');
     expect((err as Error).stack).not.toContain(PASSWORD);
+  });
+
+  it('types a password only into a password field: not where a site would show it, nor where the field can’t be told', async () => {
+    const filled = async (name: string, kind: 'secret' | 'plain' | undefined, type?: string): Promise<boolean> => {
+      const inner = new FixtureDriver({ ...page(), results: type === undefined ? {} : { 'attr @e2': type } });
+      inner.hideTyping = async () => kind;
+      const sent: EngineEvent[] = [];
+      inner.dispatch = async (e) => { sent.push(e); };
+      const w = withNamedSecrets(inner, { secrets: secretStoreOf({ [name]: { value: PASSWORD, origins: [SITE] } }), allowedOrigins: () => [SITE] });
+      const err = await w.dispatch({ kind: 'fill', payload: `{{secret.${name}}}`, target: { ref: '@e2' } }).catch((e: unknown) => e as Error);
+      if (err !== undefined) expect(err.message).toContain(`the secret ${name} was not typed: it is named as a password`);
+      return sent.length === 1;
+    };
+    for (const name of ['owner_password', 'admin_pwd', 'pw', 'user_pass', 'db_passphrase']) {
+      expect([await filled(name, 'secret'), await filled(name, 'plain'), await filled(name, undefined), await filled(name, undefined, 'password')], name).toEqual([true, false, false, true]);
+    }
+    for (const name of ['owner_email', 'owner_name', 'compass_id', 'owner_passkey_name']) expect(await filled(name, 'plain'), name).toBe(true);
   });
 });

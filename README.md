@@ -48,7 +48,7 @@ In another folder, `setup` without `--product` asks you to approve the computer 
 
 The service gets `PATH` and the Chrome, settings, certificate and `HOIKE_SECRETS_FILE` paths from the terminal setup ran in, but not `HOIKE_SECRET_<NAME>` values: put test passwords in a secrets file (see below). On the computer that runs a runner, setup also keeps its own copy of the runner and of agent-browser in `~/.config/hoike-runner/app`, which the service runs, and puts a `hoike-runner` command in `~/.local/bin` (or npm's global bin folder). So `hoike-runner status`, `stop`, `secrets` and `uninstall` need no `npx` line. If that folder is not on your `PATH`, setup says the line to add. Running setup again with a newer version replaces the copy.
 
-**Updates:** the runner keeps itself up to date. When Hoʻike's current runner release differs from the one installed, the runner installs it between jobs, the way setup does, and starts again as the new version. It installs only this repository's tarball of a full commit (`https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/<40 hex characters>`), only after GitHub's public API says that commit is on `main`, and only when the downloaded package's `hoikeRunner.source` is the release Hoʻike named; it never takes an address or an agent-browser version from anything else. It never installs a release older than the one it runs (each release is numbered by when it was made: one numbered lower is refused, whichever Hoʻike offers it). It updates only when no product has a job running, after a moment's random wait, and only one update runs on a computer at a time. If GitHub can't be reached, it doesn't update, says so once and tries later; if GitHub says it asked too often, it says when it will try again and waits longer each time, up to an hour. The release it replaced is kept: if the new one stops twice before it ever asks Hoʻike for work, the runner goes back to the one before, says so in its log, and doesn't install that release again. Auto-update is the computer's setting, for every product: `hoike-runner setup --product <key> --no-auto-update` turns it off (`--auto-update` turns it on again; `hoike-runner status` shows which). With it off, the runner keeps working while Hoʻike still accepts its version and says "update available" in its log; `hoike-runner update` then does the whole update in one step, whether auto-update is on or not.
+**Updates:** the runner keeps itself up to date. When Hoʻike's current runner release differs from the one installed, the runner installs it between jobs, the way setup does, and starts again as the new version. It installs only this repository's tarball of a full commit (`https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/<40 hex characters>`), only after GitHub's public API says that this repository's branch `release/<number>` is at that commit (a fork has none here), and only when the downloaded package's `hoikeRunner` names the source and the number Hoʻike named; it never takes an address or an agent-browser version from anything else. It never installs a release older than the one it runs (each release is numbered by when it was made: one numbered lower is refused, whichever Hoʻike offers it). It updates only when no product has a job running, after a moment's random wait, and only one update runs on a computer at a time. If an update doesn't install, or GitHub can't be reached or says it asked too often, the runner says why in its log and in Hoʻike (Runners: "Needs an update", with the reason), and tries again, waiting longer each time, up to an hour. It does so even once Hoʻike no longer accepts its version: it gets no work then, but it doesn't stop. The release it replaced is kept: if the new one stops twice before it ever asks Hoʻike for work, the runner goes back to the one before, says so in its log, and doesn't install that release again. Auto-update is the computer's setting, for every product: `hoike-runner setup --product <key> --no-auto-update` turns it off (`--auto-update` turns it on again; `hoike-runner status` shows which). With it off, the runner keeps working while Hoʻike still accepts its version and says "update available" in its log; `hoike-runner update` then does the whole update in one step, whether auto-update is on or not.
 
 ## Uninstall
 
@@ -174,7 +174,7 @@ Runs continuously, claims jobs from a Hoʻike server and reports events. Outboun
 
 A hosted runner (`HOIKE_RUNNER_TYPE=hosted`) also refuses to start if its key file is missing, unreadable, or readable by every user (use mode 0400).
 
-Exit codes: `78` bad or missing settings, `77` the key was refused.
+Exit codes: `78` bad or missing settings, `77` the key was refused. The service setup installs starts the runner again a minute after any end but a stop you asked for or a refused key.
 
 ## Safety rules
 
@@ -223,21 +223,35 @@ Mount that as `HOIKE_SECRETS_FILE`, or set `HOIKE_SECRET_OWNER_PASSWORD=…` wit
 
 On your computer, `hoike-runner secrets set --role <role> --product <key>` shows the sites the role signs in on, asks whether to type its values there, then takes each value at a prompt that doesn't show it. `hoike-runner secrets set <name>` does the same for one value. It keeps the value in the computer's own secure store where there is one: the macOS Keychain, the Windows Credential Manager or the Linux Secret Service. The file then holds only the name, where the value is kept, and its sites. On a server or in a container with no store, with `HOIKE_SECRETS_FILE`, or with `HOIKE_SECRETS_STORE=file`, the value goes in the file (mode 600), as before. `hoike-runner secrets list` shows each name, which one holds it and where it may be typed, never a value. `hoike-runner secrets unset <name>` deletes one.
 
+To save every role's values at once, for Local and Test environments, keep them in a file and name it:
+
+```sh
+hoike-runner secrets set --product books --from-file ./test-accounts.env
+```
+
+The file has one `KEY=value` a line, as a `.env` file does. The key is the value's name in capitals: `admin_password` reads `ADMIN_PASSWORD`. Quotes around a value are taken off, lines that start with `#` and keys no role needs are passed over. Each value is saved for its environment alone. The command prints names only, sends nothing to Hoʻike, and leaves the file as it is, so keep that file out of version control. It never saves a value for Production: a person types those at the prompt. It says which values it replaced, and prints the line that deletes each one it saved, such as `hoike-runner secrets unset admin_password --environment Local`. What a replaced value was before doesn't come back.
+
+Where your Admins approve what agents change, it asks yes or no at the terminal first. That is a prompt, not a control: any program that runs under your account could answer it, or write the runner's files itself.
+
 The secure store keeps a value from other users of this computer. It does not keep it from other programs you run as yourself: anything running under your account can ask the store for it, and on macOS the Keychain may let it through without asking. Run only programs you trust under the account that runs the runner, or give the runner an account of its own.
 
 Text written in a journey step is never one of your saved values. A step whose text holds one, in any field, a raw command or a script, is refused before anything is typed, with the same words every time: "this text can't be typed here; use {{secret.<name>}} for passwords". The refusal never says which value, or whether it was one.
 
 **Sign in once, then reuse the session.** The runner signs in once per role and site, and saves the browser's signed-in cookies, local storage and IndexedDB beside the secrets (mode 600, in a folder only you can read). Later jobs load it, and the recipe's own "signed in" check must pass before it is trusted. When it doesn't, the runner signs in again, once. The session is saved again after each job, and jobs with the same role on the same site take turns, so apps whose refresh tokens work only once stay signed in. Only what belongs to your app's own sites, and to the sign-in sites you confirmed, is saved or loaded. If your app keeps something a browser won't let be copied, such as a locked key, or a file, nothing is saved: the runner's log says what it was, and the role signs in on every job. A saved session is as good as a password. It never leaves this computer, except to sign in to those same sites. It is deleted when one of its secrets is set again or unset, or its role is retired. `hoike-runner secrets clear-sessions` deletes them all.
 
-**Where a value is typed is yours to say, never Hoʻike's.** A value is typed only on its `origins`: the sites you said yes to on this computer. One without any is typed nowhere.
+**Where a value is typed.** On Production, a value is typed only on its `origins`: the sites you said yes to on this computer.
 
-An environment's address in Hoʻike, or the sites of a saved sign-in, can change later. That alone never lets a value be typed anywhere new. A job that needs a site you haven't confirmed ends before any browser opens, and its error names the site and the one command that shows it and asks you:
+On a Local or Test environment, Hoʻike also accepts some sites without asking you: those on the domain of an address a person gave for a Local or Test environment and, where the environment's own address is on this computer (`localhost`), any site on this computer. On a domain where a sign-in provider gives anyone a site of their own, only the exact host a person gave is accepted. A site an agent named is on none of these unless it belongs there. A value you confirmed for a Production site (one that is retired or has moved, too), or that more than one product uses, still waits for your yes.
+
+A value named as a password, such as `admin_password`, is typed only into a password field, whatever the step says.
+
+An environment's address in Hoʻike, or the sites of a saved sign-in, can change later. That alone never lets a value be typed on any other site. A job that needs a site that is neither accepted nor confirmed ends before any browser opens, and its error names the site and the one command that shows it and asks you:
 
 ```sh
 hoike-runner secrets confirm --role admin --product books
 ```
 
-It asks for no value. Check that the site is your own app or your own sign-in page before you say yes. Values saved by a release from before this must be confirmed once the same way.
+It asks for no value. Check that the site is your own app or your own sign-in page before you say yes.
 
 **Protected previews.** Some hosting services put their own sign-in page in front of a preview. An admin names, in Hoʻike, the header that opens it (such as `x-vercel-protection-bypass`) and the name of a secret; the value stays on this computer:
 

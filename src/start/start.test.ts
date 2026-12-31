@@ -156,15 +156,24 @@ describe('hoike-runner start', () => {
     expect(await t.run()).toBe(75);
     expect(t.said).toContain(`updating to ${offer.source}`);
   });
-  it('a runner too old that can’t update itself stops for good, with the command', async () => {
+  it('a runner too old whose update fails goes on: it says why, with the command, and asks again', async () => {
+    let claims = 0;
     const offer = { package: `https://codeload.github.com/hoike-ai/hoike-runner/tar.gz/${'c'.repeat(40)}`, source: 'b'.repeat(40) };
     const t = setup({
       source: 'a'.repeat(40),
-      updates: { auto: () => true, manual: "hoike-runner update --product 'shop'", install: async () => ({ kind: 'failed', why: 'npm error ENOSPC' }) },
-      client: () => ({ claim: async () => ({ status: 'refused', code: 'runner_too_old', message: 'This runner is too old.', update: offer }), heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }) }),
+      updates: { auto: () => true, manual: "hoike-runner update --product 'shop'", jitterMs: () => 0, install: async () => ({ kind: 'failed', why: 'npm error ENOSPC' }) },
+      client: () => ({
+        // Refused as too old, which the failed update doesn't end; then its key is refused, which does.
+        claim: async (req) => {
+          if (++claims === 2) { expect(req.runner.updateProblem).toContain('ENOSPC'); throw new KeyRefused(401); }
+          return { status: 'refused', code: 'runner_too_old', message: 'This runner is too old.', update: offer };
+        },
+        heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 0, repeated: 0, state: 'active' }),
+      }),
     });
-    expect(await t.run()).toBe(78);
-    expect(t.said.at(-1)).toContain("hoike-runner update --product 'shop'");
+    expect(await t.run()).toBe(77);
+    expect(claims).toBe(2);
+    expect(t.said.find((l) => l.includes('npm error ENOSPC'))).toContain("hoike-runner update --product 'shop'");
   });
   it('says it is up to date when Hoʻike offers nothing newer', async () => {
     let n = 0;

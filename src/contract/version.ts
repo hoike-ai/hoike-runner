@@ -20,10 +20,12 @@
  * the app's addresses (which is which, and who added it) and the sign-in's sites. A sign-in also carries the calls a person said are part of it (`calls`). A runner from before it can't read such
  * rules, and types a value on whatever address the job names, so none is given work.
  * 16 lets a person sign in themselves on the runner's computer: a job that opens a browser window for it (`own_sign_in`, answered in `finished.ownSignIn`), and jobs that use the session
- * that runner kept (`signIn.how` `own_session`). The runner asks before it keeps one, and the account says which it still has to keep. A runner from before it can't read either, so none is given work. */
-export const CONTRACT_VERSION = 16;
+ * that runner kept (`signIn.how` `own_session`). The runner asks before it keeps one, and the account says which it still has to keep. A runner from before it can't read either, so none is given work.
+ * 17 names the sites of a Local or Test environment that need no person's yes on the runner's computer (`target.accepted`, and `accepted` with the names a role needs), and says of
+ * each of those names' environments whether it is Production, and whether agents' changes wait for an Admin. A runner from before it can't read such a job, so none is given work. */
+export const CONTRACT_VERSION = 17;
 /** The oldest version Hoʻike still takes from a runner. Every message is read in the current version only, so it is that one. A plain number: `scripts/check-runner-pin.sh` reads it. */
-export const MIN_CONTRACT_VERSION = 16;
+export const MIN_CONTRACT_VERSION = 17;
 
 export interface RunnerVersion {
   /** The contract version the runner speaks. */

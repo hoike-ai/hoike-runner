@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Runner } from './process.js';
-import { FULL_SPEED_AFTER_MS, ONE, REGISTER_AGAIN, launchdServices, serviceRunner, systemdServices, toFullSpeed, unitOf, type Exec, type ServiceManager } from './service.js';
+import { FULL_SPEED_AFTER_MS, ONE, REGISTER_AGAIN, launchdServices, plistOf, serviceExitOf, serviceRunner, systemdServices, toFullSpeed, unitOf, type Exec, type ServiceManager } from './service.js';
 
 const KEY = `hoike_rnk_${'service'}Key0123456789`; // made up; built here so no key-shaped text is in the file
 
@@ -72,6 +72,22 @@ function oneRunner(manager: ServiceManager, detached = detachedRunner()) {
   });
   return { r, said, detached };
 }
+
+describe('a runner that ends under its service', () => {
+  const spec = { id: ONE, argv: ['/usr/bin/node', '/opt/hoike-runner.mjs', 'start'], env: {}, cwd: '/tmp', logFile: '/tmp/l.log' };
+
+  it('is started again a minute after any end but exit 0, by launchd and by systemd', () => {
+    const plist = plistOf('ai.hoike.runner', spec);
+    expect(plist).toMatch(/<key>KeepAlive<\/key>\s*<dict><key>SuccessfulExit<\/key><false\/><\/dict>/);
+    expect(plist).toMatch(/<key>ThrottleInterval<\/key><integer>60<\/integer>/);
+    expect(unitOf(spec)).toContain('Restart=on-failure\nRestartSec=60\n');
+  });
+
+  it('exits 0 only when asked to stop, or when its keys are refused: too old, something to fix, a crash and an update all start it again', () => {
+    expect([0, 77].map(serviceExitOf)).toEqual([0, 0]);
+    for (const code of [1, 75, 78]) expect(serviceExitOf(code)).toBe(code);
+  });
+});
 
 describe('the runner as a LaunchAgent', () => {
   const plists = () => readdirSync(join(home, 'Library', 'LaunchAgents'));

@@ -193,10 +193,10 @@ describe('hoike-runner update', () => {
 
   it('keeps what was installed and starts nothing when the update is refused', async () => {
     product('shop');
-    const t = run([], { outcome: { kind: 'refused', why: 'commit is not on main' }, going: true });
+    const t = run([], { outcome: { kind: 'refused', why: 'commit is not the release' }, going: true });
     expect(await t.code).toBe(1);
     expect(t.starts()).toBe(0);
-    expect(t.said.at(-1)).toContain('commit is not on main');
+    expect(t.said.at(-1)).toContain('commit is not the release');
   });
 
   it('with another update under way, says to try again soon, not that it failed', async () => {
