@@ -25,6 +25,9 @@ export const RUNNER_LIMITS = {
   /** A runner's wait for the next command to its live session is held open this long. */
   commandWaitMs: 25_000,
   commandsPerAnswer: 20,
+  /** A runner's question for a mail's code or link is held open this long, and asked again until this much has passed in all. */
+  inboxWaitMs: 25_000,
+  inboxTotalMs: 120_000,
 } as const;
 
 const contract = z.literal(CONTRACT_VERSION);
@@ -156,6 +159,30 @@ export type OwnSignInRequest = z.infer<typeof ownSignInRequestSchema>;
 export type OwnSignInResponse = z.infer<typeof ownSignInResponseSchema>;
 
 /**
+ * A step needs the code or a link of a mail sent to the job's own test account. The runner sends its lease and no address: Hoʻike finds the inbox through the job, checks that this runner's
+ * key holds that lease now, and reads only mail newer than the job. `ask` is new for each step that asks and stays the same while that step asks again, so an answer that was lost on
+ * the way is given once more; a mail that answered one `ask` never answers another.
+ */
+export const inboxRequestSchema = z.object({
+  contract, ...lease, ask: idSchema,
+  want: z.enum(['code', 'link']),
+  /** With `link`: the start of the path of the one that is meant. */
+  path: z.string().min(1).max(200).startsWith('/').optional(),
+  waitMs: z.number().int().min(0).max(RUNNER_LIMITS.inboxWaitMs),
+}).strict().refine((r) => r.want === 'link' || r.path === undefined, { message: 'only a link has a path', path: ['path'] });
+export const inboxResponseSchema = z.discriminatedUnion('state', [
+  /** The value is the code, or the link's whole address. The runner treats it as a secret, and decides itself whether it opens a link. */
+  z.object({ state: z.literal('found'), value: z.string().min(MIN_SECRET_LENGTH).max(4000).regex(/^\S+$/) }).strict(),
+  /** No such mail yet: ask again. */
+  z.object({ state: z.literal('waiting') }).strict(),
+  /** Asking again would not help: the mail has no code, or several; or the job has no inbox. `reason` is for a person, and quotes nothing of the mail. */
+  z.object({ state: z.literal('refused'), reason: z.string().min(1).max(MAX_REASON) }).strict(),
+  z.object({ state: z.literal('lost') }).strict(),
+]);
+export type InboxRequest = z.infer<typeof inboxRequestSchema>;
+export type InboxResponse = z.infer<typeof inboxResponseSchema>;
+
+/**
  * The secrets a customer's runner needs for the roles it may sign in as: names only, each with the role and product that need it, so the runner can say at start which ones it
  * lacks. Hoʻike never learns which ones it has. A hosted key is told none: its values come with each lease.
  */
@@ -183,8 +210,11 @@ export type SignInNamesResponse = z.infer<typeof signInNamesResponseSchema>;
 /**
  * What the account says now of the product a key is for. Setup asks each time it runs, and a runner that is going every half minute, so neither goes on with a name or an address
  * that was changed. `waitingFor`: why the runner takes no work at the moment, in its own words; Hoʻike passes it on to whoever waits for that runner. Absent: nothing holds it up.
+ * `inUse`: the test accounts made by journeys that the runner signs in with now, by their making's id. An account is in use only once its check passed here, so one that Hoʻike never heard
+ * the end of is known by it. Absent: the runner can't say (its secrets file can't be read, or it is setup that asks).
  */
-export const accountRequestSchema = z.object({ contract, waitingFor: z.string().min(1).max(MAX_REASON).optional() }).strict();
+export const accountRequestSchema = z.object({ contract, waitingFor: z.string().min(1).max(MAX_REASON).optional(), inUse: z.array(idSchema).max(5_000).optional() }).strict();
+export type AccountRequest = z.infer<typeof accountRequestSchema>;
 export const accountProductSchema = z.object({
   id: idSchema, key: z.string().min(1).max(200), name: z.string().min(1).max(1000),
   /** The address a runner of the person's own opens for it. Absent: it has none, and Hoʻike opens the product itself. */
@@ -193,8 +223,15 @@ export const accountProductSchema = z.object({
 /** The sessions that people made on this runner and that the product still uses, by role and environment. The runner deletes any other it keeps for the product. */
 export const ownSessionsSchema = z.array(z.object({ role: z.string().min(1).max(100), environment: idSchema }).strict()).max(5_000);
 export type OwnSessions = z.infer<typeof ownSessionsSchema>;
-/** Both are absent for a key that is for no one product: a whole workspace's, or Hoʻike's own runner's. */
-export const accountResponseSchema = z.object({ product: accountProductSchema.optional(), ownSessions: ownSessionsSchema.optional() }).strict();
+/**
+ * The test accounts made by journeys on this key's runners, by their making's id. The runner deletes the values of those that are `unwanted`, pending ones too, and touches no other: one
+ * that isn't listed stays. `made`: Hoʻike's record has it as the account of its role there. Until then the runner keeps the values it took the place of, and takes them back into use if the
+ * new account turns out to be unwanted. An unwanted one is listed for as long as a runner that was away may still hold its values.
+ */
+export const testAccountsSchema = z.array(z.object({ id: idSchema, role: z.string().min(1).max(100), environment: idSchema, made: z.literal(true).optional(), unwanted: z.literal(true).optional() }).strict()).max(5_000);
+export type TestAccounts = z.infer<typeof testAccountsSchema>;
+/** The first two are absent for a key that is for no one product: a whole workspace's, or Hoʻike's own runner's. `testAccounts` is absent for Hoʻike's own runner's alone. */
+export const accountResponseSchema = z.object({ product: accountProductSchema.optional(), ownSessions: ownSessionsSchema.optional(), testAccounts: testAccountsSchema.optional() }).strict();
 export type AccountProduct = z.infer<typeof accountProductSchema>;
 export type AccountResponse = z.infer<typeof accountResponseSchema>;
 

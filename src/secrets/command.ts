@@ -1,13 +1,12 @@
-import { readFileSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { originOf } from '../contract/parts.js';
 import { confirmLine } from '../session/sign-in.js';
 import type { OwnSessions, SignInNeed } from '../contract/transport.js';
-import { ownFolder, writePrivateFile } from '../setup/files.js';
 import { savedSessionsOf, type SavedSessions } from './saved-sessions.js';
+import { changeSecretsFile, checkFolder, readSecretsFile } from './secrets-file.js';
 import { STORE_NAMES, SecureStoreError, secureStoreFor, storeOf, type SecureStore, type StoreKind } from './secure-store.js';
 import { readValuesFile } from './values-file.js';
-import { ENV_PREFIX, ENV_SITES, SECRET_NAME, SecretsError, acceptedFor, confirmedOf, entryOf, isStored, loadSecrets, nameOfEntry, parseSecretsFile, placesOf, secretStoreOf, secretsFileOf, siteOf, type FileEntry, type NamedSecret, type SecretStore } from './store.js';
+import { ENV_PREFIX, ENV_SITES, SECRET_NAME, SecretsError, acceptedFor, confirmedOf, entryOf, isStored, loadSecrets, nameOfEntry, placesOf, secretStoreOf, secretsFileOf, siteOf, type FileEntry, type NamedSecret, type SecretStore } from './store.js';
 
 export { secretsFileOf } from './store.js';
 
@@ -274,7 +273,7 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
   let all: Record<string, FileEntry>;
   try {
     if (!where.ownFolder) checkFolder(dirname(where.path));
-    all = readFileOf(where.path);
+    all = readSecretsFile(where.path);
   } catch (err) { say(err instanceof SecretsError ? err.message : 'The secrets file could not be read.'); return 78; }
   if (!byRole && !await askOthers(sites, deps)) { say(NOTHING_SAVED); return 1; }
   const several = names.length > 1;
@@ -357,7 +356,7 @@ async function setFromFile(args: readonly string[], deps: SecretsCommandDeps): P
   let had: Record<string, FileEntry>;
   try {
     if (!where.ownFolder) checkFolder(dirname(where.path));
-    had = readFileOf(where.path);
+    had = readSecretsFile(where.path);
     values = readValuesFile(asked.fromFile, names);
   } catch (err) { say(`${err instanceof SecretsError ? err.message : 'The file could not be read.'} ${NOTHING_SAVED}`); return 1; }
   const missing = names.filter((n) => !values.has(n));
@@ -408,7 +407,7 @@ async function setFromFile(args: readonly string[], deps: SecretsCommandDeps): P
 function keep(where: { path: string; ownFolder: boolean }, entry: string, value: string, products: readonly string[], origins: undefined, deps: SecretsCommandDeps): { at: string; fellBack?: string };
 function keep(where: { path: string; ownFolder: boolean }, entry: string, value: string | undefined, products: readonly string[], origins: readonly string[], deps: SecretsCommandDeps): { at: string; fellBack?: string };
 function keep(where: { path: string; ownFolder: boolean }, entry: string, value: string | undefined, products: readonly string[], origins: readonly string[] | undefined, deps: SecretsCommandDeps): { at: string; fellBack?: string } {
-  const had = readFileOf(where.path)[entry];
+  const had = readSecretsFile(where.path)[entry];
   const inStore = (kind: StoreKind): string => `${STORE_NAMES[kind]} (its sites in ${where.path})`;
   if (value === undefined) {
     bindSites(where, entry, origins!);
@@ -425,8 +424,8 @@ function keep(where: { path: string; ownFolder: boolean }, entry: string, value:
     fellBack = err.message;
     held = setSecret(where, entry, value, undefined, products, origins).held;
   }
-  // Kept in a store before and not now: the old copy goes.
-  if (isStored(had) && had.store !== held) { try { storeOf(had.store, deps.env)?.delete(entry); } catch { /* it stays there, unused */ } }
+  // Kept in a store before and not now, or there under another name: the old copy goes.
+  if (isStored(had) && (had.store !== held || had.at !== undefined)) { try { storeOf(had.store, deps.env)?.delete(had.at ?? entry); } catch { /* it stays there, unused */ } }
   return { at: held === 'file' ? where.path : inStore(held), ...(fellBack !== undefined ? { fellBack } : {}) };
 }
 
@@ -442,7 +441,7 @@ async function confirmSites(args: readonly string[], deps: SecretsCommandDeps): 
   const { asked, names, environment } = plan;
   const where = secretsFileOf(deps.env);
   let all: Record<string, FileEntry> = {};
-  try { if (where !== undefined) all = readFileOf(where.path); } catch (err) { say(err instanceof SecretsError ? err.message : 'The secrets file could not be read.'); return 78; }
+  try { if (where !== undefined) all = readSecretsFile(where.path); } catch (err) { say(err instanceof SecretsError ? err.message : 'The secrets file could not be read.'); return 78; }
   const fromEnv = names.filter((n) => (deps.env[`${ENV_PREFIX}${n.toUpperCase()}`] ?? '') !== '');
   if (fromEnv.length > 0) { say(`${fromEnv.join(', ')} ${fromEnv.length === 1 ? 'comes' : 'come'} from the environment (${ENV_PREFIX}…). List the sites there too, in ${ENV_SITES}. ${NOTHING_CHANGED}`); return 1; }
 
@@ -497,7 +496,7 @@ async function unset(bare: string, named: string | undefined, deps: SecretsComma
   const label = environment !== undefined ? `${bare} for ${environment.name}` : bare;
   const where = secretsFileOf(env);
   let had: FileEntry | undefined;
-  try { had = where !== undefined ? readFileOf(where.path)[name] : undefined; } catch (err) { say(err instanceof SecretsError ? err.message : 'The secrets file could not be read.'); return 78; }
+  try { had = where !== undefined ? readSecretsFile(where.path)[name] : undefined; } catch (err) { say(err instanceof SecretsError ? err.message : 'The secrets file could not be read.'); return 78; }
   const sessions = savedSessionsOf(env)?.dropNaming([bare]) ?? 0;
   const gone = sessions > 0 ? ` and ${String(sessions)} saved sign-in${sessions === 1 ? '' : 's'} that used it` : '';
   if (had === undefined || where === undefined) {
@@ -506,10 +505,8 @@ async function unset(bare: string, named: string | undefined, deps: SecretsComma
     return inEnv ? 0 : 1;
   }
   try {
-    if (isStored(had)) storeOf(had.store, env)?.delete(name);
-    const all = readFileOf(where.path);
-    delete all[name];
-    writeAll(where, all);
+    if (isStored(had)) storeOf(had.store, env)?.delete(had.at ?? name);
+    changeSecretsFile(where, (all) => { delete all[name]; });
   } catch (err) {
     say(err instanceof SecretsError || err instanceof SecureStoreError ? err.message : 'The secrets file could not be written.');
     return 78;
@@ -524,26 +521,6 @@ async function clearSessions(deps: SecretsCommandDeps): Promise<number> {
   return 0;
 }
 
-/** A folder others may change could have the file swapped under the runner. Throws `SecretsError`. Nothing where there are no users (Windows). */
-function checkFolder(folder: string): void {
-  if (typeof process.getuid !== 'function') return;
-  let mode: number;
-  try { mode = statSync(folder).mode; } catch { throw new SecretsError(`The folder ${folder} could not be read.`); }
-  if ((mode & 0o022) !== 0) throw new SecretsError(`The folder ${folder} can be changed by other users, so a secrets file there isn’t safe. Use a folder only you can change.`);
-}
-
-/** The file's secrets; none when it is not there yet. Throws `SecretsError`. */
-function readFileOf(path: string): Record<string, FileEntry> {
-  let text: string;
-  try {
-    text = readFileSync(path, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
-    throw new SecretsError(`The secrets file ${path} could not be read.`);
-  }
-  return parseSecretsFile(text, path);
-}
-
 /**
  * Puts `value` under `name`, tied to `origins` (without them, to the sites it had), and keeps every other secret. The value is judged as the runner will judge it when it starts. With `secure`, the
  * value goes to that store and the file says only where; else into the file. The file is written whole to a new file of mode 600 and moved into place. Throws `SecretsError`
@@ -551,41 +528,37 @@ function readFileOf(path: string): Record<string, FileEntry> {
  */
 export function setSecret(where: { path: string; ownFolder: boolean }, name: string, value: string, secure?: SecureStore, products?: readonly string[], origins?: readonly string[]): { name: string; path: string; held: StoreKind | 'file' } {
   secretStoreOf({ [name]: value });
-  const all = readFileOf(where.path);
-  const was = all[name];
-  // The sites it had stay, and its products, unless this names them. Named sites take the place of all it had.
-  const { sites: old, ...had } = typeof was === 'object' ? placesOf(was) : {};
-  const sites = { ...had, ...(origins !== undefined ? { origins } : old !== undefined ? { sites: old } : {}), ...(products !== undefined && products.length > 0 ? { products } : {}) };
-  if (secure !== undefined) {
-    secure.set(name, value);
-    all[name] = { store: secure.kind, ...sites };
-  } else {
-    all[name] = Object.keys(sites).length > 0 ? { value, ...sites } : value;
-  }
-  writeAll(where, all);
+  secure?.set(name, value);
+  changeSecretsFile(where, (all) => {
+    const was = all[name];
+    // The sites it had stay, and its products, unless this names them. Named sites take the place of all it had. A person's value is no made account's any more.
+    const { sites: old, ...had } = typeof was === 'object' ? placesOf(was) : {};
+    const sites = { ...had, ...(origins !== undefined ? { origins } : old !== undefined ? { sites: old } : {}), ...(products !== undefined && products.length > 0 ? { products } : {}) };
+    all[name] = secure !== undefined ? { store: secure.kind, ...sites } : Object.keys(sites).length > 0 ? { value, ...sites } : value;
+  });
   return { name, path: where.path, held: secure?.kind ?? 'file' };
 }
 
 /** Ties the value of `name` to exactly `origins`: it is typed on them and nowhere else. The value is kept as it is. Throws `SecretsError` when there is no such value in the file. */
 export function bindSites(where: { path: string; ownFolder: boolean }, name: string, origins: readonly string[]): void {
-  const all = readFileOf(where.path);
-  const was = all[name];
-  if (was === undefined) throw new SecretsError(`There is no secret named ${name} in ${where.path}.`);
-  const { sites: _old, ...s }: Exclude<FileEntry, string> = typeof was === 'string' ? { value: was } : was;
-  all[name] = { ...s, origins };
-  writeAll(where, all);
+  changeSecretsFile(where, (all) => {
+    const was = all[name];
+    if (was === undefined) throw new SecretsError(`There is no secret named ${name} in ${where.path}.`);
+    const { sites: _old, ...s }: Exclude<FileEntry, string> = typeof was === 'string' ? { value: was } : was;
+    all[name] = { ...s, origins };
+  });
 }
 
 /** Keeps the secret `name` to the products `ids`; an empty list: for every product. The value and its sites are kept as they are. Throws `SecretsError` when there is none. */
 export function keepToProducts(where: { path: string; ownFolder: boolean }, name: string, ids: readonly string[]): void {
-  const all = readFileOf(where.path);
-  const was = all[name];
-  if (was === undefined) throw new SecretsError(`There is no secret named ${name} in ${where.path}.`);
-  const s: Exclude<FileEntry, string> = typeof was === 'string' ? { value: was } : was;
-  const { products: _old, ...rest } = s;
-  const next = { ...rest, ...(ids.length > 0 ? { products: ids } : {}) } as Exclude<FileEntry, string>;
-  all[name] = !isStored(next) && next.origins === undefined && next.sites === undefined && next.products === undefined ? next.value : next;
-  writeAll(where, all);
+  changeSecretsFile(where, (all) => {
+    const was = all[name];
+    if (was === undefined) throw new SecretsError(`There is no secret named ${name} in ${where.path}.`);
+    const s: Exclude<FileEntry, string> = typeof was === 'string' ? { value: was } : was;
+    const { products: _old, ...rest } = s;
+    const next = { ...rest, ...(ids.length > 0 ? { products: ids } : {}) } as Exclude<FileEntry, string>;
+    all[name] = !isStored(next) && Object.keys(next).length === 1 ? next.value : next;
+  });
 }
 
 /** The keys of product ids, as setup recorded them; an id it has no key for is said as it is. */
@@ -594,12 +567,6 @@ const productKeys = (ids: readonly string[], deps: SecretsCommandDeps): string[]
   return ids.map((id) => here.find((p) => p.id === id)?.key ?? id);
 };
 
-function writeAll(where: { path: string; ownFolder: boolean }, all: Record<string, FileEntry>): void {
-  secretStoreOf(Object.fromEntries(Object.entries(all).filter((e): e is [string, string | NamedSecret] => !isStored(e[1]))));
-  if (where.ownFolder) ownFolder(join(where.path, '..'));
-  writePrivateFile(where.path, `${JSON.stringify(all, null, 2)}\n`);
-}
-
 async function list(deps: SecretsCommandDeps): Promise<number> {
   const { say, env } = deps;
   let store: SecretStore;
@@ -607,7 +574,7 @@ async function list(deps: SecretsCommandDeps): Promise<number> {
   const needs = await neededBy(deps);
   const names = store.names();
   const environments = new Map(needs.flatMap((r) => (r.environment !== undefined ? [[r.environment.id, r.environment.name] as const] : [])));
-  const labelOf = (entry: string): string => { const { name, environment: id } = nameOfEntry(entry); return id === undefined ? name : `${name} for ${environments.get(id) ?? id}`; };
+  const labelOf = (entry: string): string => { const { name, environment: id, pending } = nameOfEntry(entry); return id === undefined ? name : `${name} for ${environments.get(id) ?? id}${pending === undefined ? '' : store.get(entry)?.account === pending ? ' (an account being made)' : ' (kept until the new account is confirmed)'}`; };
   if (names.length === 0 && needs.length === 0) {
     say('No secrets yet. Add one with hoike-runner secrets set <name>, as in hoike-runner secrets set owner_password.');
     return 0;
@@ -615,7 +582,7 @@ async function list(deps: SecretsCommandDeps): Promise<number> {
   const fromEnv = new Set(Object.keys(env).filter((k) => k.startsWith(ENV_PREFIX) && (env[k] ?? '') !== '').map((k) => k.slice(ENV_PREFIX.length).toLowerCase()));
   let file: Record<string, FileEntry> = {};
   const where = secretsFileOf(env);
-  try { if (where !== undefined) file = readFileOf(where.path); } catch { /* loadSecrets read it a moment ago */ }
+  try { if (where !== undefined) file = readSecretsFile(where.path); } catch { /* loadSecrets read it a moment ago */ }
   const holder = (n: string): string => { const e = file[n]; return fromEnv.has(n) ? '(environment)' : isStored(e) ? `(${HOLDERS[e.store]})` : '(file)'; };
   const width = Math.max(0, ...names.map((n) => labelOf(n).length));
   const hw = Math.max(0, ...names.map((n) => holder(n).length));

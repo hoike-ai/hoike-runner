@@ -50,7 +50,7 @@ describe.skipIf(!AB_BIN)('a sign-in recipe that types no secret', () => {
   }, 60_000);
 
   it('on a customer’s runner is refused before a browser opens, and writes nothing on the app even in one', async () => {
-    const createDriver: SessionDriverFactory = (session, o) => { const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript }); made.push({ session, driver }); return driver; };
+    const createDriver: SessionDriverFactory = (session, o) => { const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, ...o }); made.push({ session, driver }); return driver; };
     const app = origin.replace('localhost', '127.0.0.1');
     const job = {
       contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 100, secrets: [],

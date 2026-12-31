@@ -1,5 +1,5 @@
 import { sameName } from '../control/near.js';
-import { secretNameIn } from '../control/step-schema.js';
+import { inboxWantIn, secretNameIn } from '../control/step-schema.js';
 import { dateSegmentValues, type BrowserDriver, type DateField } from '../core/driver.js';
 import type { Diff, EngineEvent } from '../core/types.js';
 import type { Check, Condition, GuardSettings, JourneyStep } from '../control/types.js';
@@ -22,6 +22,7 @@ import { sameSegments, segmentsText } from './date-value.js';
 import { checkRaw, isStringArray } from './raw.js';
 import { rawTypingCheck, secretFieldReason, typedTypingCheck, type TypingCheck } from './secret-field.js';
 import { TEXT_REFUSED } from '../contract/safety.js';
+import { RUNNER_LIMITS } from '../contract/transport.js';
 import { scrubResult } from './scrub-result.js';
 import { isOffEnvironment, offEnvironmentMessage, sendBack } from './environment.js';
 import { selectorTarget } from '../medium/browser/target-ref.js';
@@ -60,7 +61,8 @@ const CHECKABLE_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbo
 export function stepBudgetMs(step: Pick<JourneyStep, 'wait' | 'when' | 'guards' | 'event' | 'selector'>, context?: GuardSettings): number {
   const wait = step.wait !== undefined ? (step.wait.timeoutMs ?? DEFAULT_WAIT_MS) : 0;
   const targetWait = ACTIONABLE_KINDS.has(step.event.kind) && step.selector === undefined ? actionTimeoutOf(step, context) : 0;
-  return Math.max(wait + 15_000, 30_000) + (step.when?.withinMs ?? 0) + targetWait;
+  const mailWait = inboxWantIn(step.event) !== undefined ? RUNNER_LIMITS.inboxTotalMs : 0;
+  return Math.max(wait + 15_000, 30_000) + (step.when?.withinMs ?? 0) + targetWait + mailWait;
 }
 
 // ---- validation ----
@@ -307,9 +309,13 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
   const problem = validateStep(step);
   let resolved: JourneyStep | undefined;
   let templateError: string | undefined;
-  /** What is typed is a named secret: the step, its event and its words hold only the name, and the browser's own wall types the value. */
-  const typesSecret = secretNameIn(step.event) !== undefined;
-  if (problem.ok && typesSecret && driver.typesNamedSecrets !== true) {
+  /** The step uses the mail of the job's own test account: like a named secret's, its value is known to the browser's own wall alone. */
+  const mail = inboxWantIn(step.event);
+  /** What is typed is a named secret, or a mail's code: the step, its event and its words hold only the name, and the browser's own wall types the value. */
+  const typesSecret = secretNameIn(step.event) !== undefined || mail?.want === 'code';
+  if (problem.ok && mail !== undefined && driver.readsMail !== true) {
+    templateError = 'this step uses a mail sent to a test account, and no mail can be read here: only a job from Hoʻike has a test inbox';
+  } else if (problem.ok && typesSecret && driver.typesNamedSecrets !== true) {
     templateError = 'this step types a named secret, and no named secrets are available here: they are kept by a Hoʻike runner on your own computer or network';
   } else if (problem.ok) {
     try {

@@ -42,9 +42,18 @@ const PS = new RegExp(String.fromCharCode(0x2029), 'g');
 
 /**
  * What the runner's own connection puts in every document it met before its first line ran (`network-guard.ts`): the guard takes it out of the page's reach and tells the runner
- * through it what the console can't: a refusal in a tab that closes at once.
+ * through it what the console can't: a refusal in a tab that closes at once, and, with the browser's key, each write that it lets go while a recipe signs in.
  */
 export const TELL = '__hoikeTell';
+
+/** What the guard tells of a write to the app that it lets go while a recipe signs in. `back`: the page canceled it after all. */
+export interface PassLine { method: string; url: string; back: boolean }
+/** Such a line, or undefined for any other. Only the guard knows the key, so no page can write one. */
+export function parsePassLine(text: string, key: string): PassLine | undefined {
+  if (!text.startsWith(`${key} `)) return undefined;
+  const [sign, method, url] = text.slice(key.length + 1).split(' ');
+  return method === undefined || url === undefined ? undefined : { method, url, back: sign === '-' };
+}
 
 /** The console marker the guard reports through. */
 export const BLOCKED_MARKER = '[hoike-blocked] ';
@@ -62,6 +71,7 @@ export const BLOCKED_MARKER = '[hoike-blocked] ';
 // What is sent to the recipe's sign-in site itself (`signInOrigins`) is not judged, before anything is typed or after, unless the site is one of the environment's listed addresses too. A listed
 // one is sent anything but what the deny list names by its own pages alone: that is how a provider signs in. From any other page, the app's own above all, a write to it is a write to the app.
 // `over()` ends that for a page of the address too: `network-guard.ts` calls it in every document that opens after the sign-in. No live connection to a listed address opens at any time.
+// This script can't see all that a page sends, so none of this lets a write out: `network-guard.ts` stops every one that the guard didn't name to it (`pass`), and keeps the count.
 // The deny list stays. The key is inside the guard's own function, where no script of a page can read it, and it is not in the settings a page can see. A page can read the marker,
 // which only makes its writes wait. The runner leaves the last document before the work starts.
 
@@ -97,6 +107,7 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
     ...(spec.letReads === true ? { letReads: true } : {}),
     ...(spec.readCalls !== undefined && spec.readCalls.length > 0 ? { readCalls: spec.readCalls.map((c) => ({ method: c.method, path: c.path })) } : {}),
     ...(spec.signInOrigins !== undefined && spec.signInOrigins.length > 0 ? { signInOrigins: spec.signInOrigins } : {}),
+    ...(spec.otherOrigins !== undefined && spec.otherOrigins.length > 0 ? { otherOrigins: spec.otherOrigins } : {}),
     ...(spec.signInCalls !== undefined && spec.signInCalls.length > 0 ? { signInCalls: spec.signInCalls.map((c) => ({ method: c.method, path: c.path })) } : {}),
   }).replace(LS, String.raw`\u2028`).replace(PS, String.raw`\u2029`);
   return `(function () {
@@ -208,7 +219,11 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
   function report(method, url, v) {
     var u = parse(url);
     var line = { m: String(method || 'GET').toUpperCase(), p: u ? u.pathname : String(url), r: v.reason, w: v.why };
-    if (v.why === ${JSON.stringify(READ_ONLY)} && u && refused.length < 50 && refused.indexOf(line.m + ' ' + line.p) < 0) refused.push(line.m + ' ' + line.p);
+    if (v.why === ${JSON.stringify(READ_ONLY)} && u) {
+      if (cfg.otherOrigins && cfg.otherOrigins.indexOf(u.origin) >= 0) line.h = u.origin;
+      var call = line.m + ' ' + (line.h || '') + line.p;
+      if (refused.length < 50 && refused.indexOf(call) < 0) refused.push(call);
+    }
     if (v.why === ${JSON.stringify(UNLISTED_SITE)} && u) {
       line.h = u.origin;
       if (unlisted.length < 50 && unlisted.indexOf(u.origin) < 0) unlisted.push(u.origin);
@@ -226,8 +241,17 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
     if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:')) return null;
     return { s: sentTag + '-' + (++sentCount), m: m, u: u.origin + u.pathname, t: Date.now() };
   }
-  function add(l) { made.push(l); if (made.length > 500) made.shift(); }
-  function keep(method, url) { var l = writeOf(method, url); if (l) add(l); }
+  function add(l) { if (l) made.push(l); if (made.length > 500) made.shift(); }
+  /** Tells the runner's own connection, just before it leaves, that this write to the app may. Joined as plain text: nothing of the page runs on it. */
+  function pass(method, url, back) {
+    if (!tellRunner || signInKey === null || state.over) return;
+    var m = String(method || 'GET').toUpperCase();
+    var u = SAFE[m] ? null : parse(url);
+    if (!u || cfg.origins.indexOf(u.origin) < 0) return;
+    u.hash = '';
+    tellRunner(signInKey + (back ? ' - ' : ' + ') + m + ' ' + u.href);
+  }
+  function keep(method, url) { pass(method, url); add(writeOf(method, url)); }
   function opensTab(target) {
     var t = String(target || '');
     if (!t || /^_(self|parent|top)$/i.test(t)) return false;
@@ -242,8 +266,10 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
    */
   function sent(method, action, target, ev) {
     if (String(method).toUpperCase() !== 'POST') return;
+    pass(method, action);
+    if (ev) setTimeout(function () { if (ev.defaultPrevented) pass(method, action, true); }, 0);
     if (!opensTab(target || baseTarget())) {
-      if (ev) setTimeout(function () { if (!ev.defaultPrevented) keep(method, action); }, 0); else keep(method, action);
+      if (ev) setTimeout(function () { if (!ev.defaultPrevented) add(writeOf(method, action)); }, 0); else add(writeOf(method, action));
       return;
     }
     var line = writeOf(method, action);
@@ -417,8 +443,8 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
       });
       if (kept.length === 0) dropAttr.call(a, 'ping'); else if (kept.length < all.length) setAttr.call(a, 'ping', kept.join(' '));
     };
-    var dropAround = function (n) { for (; n; n = n.parentNode || n.host) dropPings(n); };
-    var onFollow = function (ev) { (ev.composedPath ? ev.composedPath() : []).forEach(dropPings); };
+    var dropAround = function (n) { for (; n; n = n.parentNode || n.host) { dropPings(n); watchForms(n); } };
+    var onFollow = function (ev) { (ev.composedPath ? ev.composedPath() : []).forEach(function (n) { dropPings(n); watchForms(n); }); };
     // As the click comes in, and again as it goes out: a handler of the page can put one on.
     var watchLinks = function (t) { ['click', 'auxclick'].forEach(function (k) { t.addEventListener(k, onFollow, true); t.addEventListener(k, onFollow); }); };
     watchLinks(w);
@@ -427,7 +453,7 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
     if (EH && EH.click) { var realClick = EH.click; EH.click = function () { dropAround(this); return realClick.apply(this, arguments); }; }
     var ET = w.EventTarget && w.EventTarget.prototype;
     if (ET && ET.dispatchEvent) { var realDispatch = ET.dispatchEvent; ET.dispatchEvent = function (ev) { if (ev && ev.type === 'click' && this && this.nodeType === 1) dropAround(this); return realDispatch.apply(this, arguments); }; }
-    if (EP.attachShadow) { var realShadow = EP.attachShadow; EP.attachShadow = function () { var r = realShadow.apply(this, arguments); if (r.mode === 'closed') watchLinks(r); return r; }; }
+    if (EP.attachShadow) { var realShadow = EP.attachShadow; EP.attachShadow = function () { var r = realShadow.apply(this, arguments); watchForms(r); if (r.mode === 'closed') watchLinks(r); return r; }; }
   }
   // A form's action and method are read from the prototype's own getters: a control NAMED action or method (<input name="action">) shadows f.action and f.method, and the
   // form would then post to a path the guard never judged. Where there is no getter (a test's fake form) the property is read as it is.
@@ -439,7 +465,13 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
     } catch (e) { /* the property is read as it is */ }
     return f[name];
   }
-  w.document.addEventListener('submit', function (ev) {
+  // A submit event stays inside the shadow root its form is in, so each root is listened to as well: as it is made, or as a click or a script reaches into it. One that no script can
+  // reach is left to the runner's own connection.
+  function watchForms(n) { if (n && n.nodeType === 11 && n.host) n.addEventListener('submit', onSubmit, true); }
+  var lastSubmit = null;
+  function onSubmit(ev) {
+    if (ev === lastSubmit) return; // a form shown through a slot is met by the document and by the root around the slot
+    lastSubmit = ev;
     var f = ev.target;
     if (!f || !f.tagName || String(f.tagName).toUpperCase() !== 'FORM') return;
     var sub = ev.submitter && ev.submitter.getAttribute ? ev.submitter : null;
@@ -459,7 +491,12 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
       return;
     }
     sent(method, action, (sub && sub.getAttribute('formtarget')) || formValue(f, 'target'), ev);
-  }, true);
+  }
+  w.document.addEventListener('submit', onSubmit, true);
+  if (FP && typeof FP.requestSubmit === 'function') {
+    var realRequest = FP.requestSubmit;
+    FP.requestSubmit = function () { watchForms(this.getRootNode()); return realRequest.apply(this, arguments); };
+  }
   // form.submit() called by a script raises no submit event, so a page that posts a form when it opens is judged here too.
   if (FP && typeof FP.submit === 'function') {
     var realFormSubmit = FP.submit;
@@ -641,7 +678,7 @@ export const blockedKey = (b: BlockedWrite): string => `${b.method} ${b.site ?? 
 export function requestGuardPart(spec: RequestGuardSpec, signInKey?: string): InitScriptPart {
   return {
     name: 'request-guard',
-    version: '13',
+    version: '15',
     order: 0,
     required: true,
     appliesTo: () => true,

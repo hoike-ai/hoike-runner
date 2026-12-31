@@ -79,6 +79,7 @@ export async function acceptJob(raw: unknown, ctx: AcceptContext): Promise<Accep
 
   if (ctx.keyType === 'hosted') {
     if (job.signIn.how === 'own_session') return refused('invalid', 'Hoʻike\'s own runner keeps no session that a person made: only the runner they signed in on does.');
+    if (job.making !== undefined) return refused('invalid', 'Hoʻike\'s own runner keeps no values, so it makes no test account: only the customer\'s own runner does.');
     if (job.target.previewAccess !== undefined) return refused('invalid', 'Hoʻike\'s own runner has no secret that opens a protected preview: only the customer\'s own runner does.');
     // An exception to "no writes" is a way to write. The hosted runner takes none, but for the calls a customer said only read, on hosts that customer proved are theirs.
     const verified = (job.safety.verifiedHosts ?? []).map(bareHost);

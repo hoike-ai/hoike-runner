@@ -18,7 +18,7 @@ describe.skipIf(!AB_BIN)('a session that lasts from job to job, in a real browse
   const priv = privateAgentBrowserEnv();
   const made: Array<{ session: string; driver: ReturnType<typeof createAgentBrowserDriver> }> = [];
   const createDriver: SessionDriverFactory = (session, o) => {
-    const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript });
+    const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, ...o });
     made.push({ session, driver });
     return driver;
   };

@@ -51,7 +51,7 @@ describe.skipIf(!AB_BIN)('a writing journey whose page also calls another host, 
       keyType: 'customer', version: '1.0.0', env: priv.env, lookup: async () => [{ address: '127.0.0.1', family: 4 }],
       settings: { sites: [{ origin, marking: 'test', unattendedWrites: true }, ...more], allowOpenWrites: false, refusedHosts: [] },
       createDriver: (session, o) => {
-        const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript, requestGuard: o.requestGuard });
+        const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, ...o });
         made.push({ session, driver });
         return driver;
       },

@@ -8,6 +8,7 @@ import type { BrowserDriver } from '../../core/driver.js';
 export function forwardOptional(inner: BrowserDriver): Partial<BrowserDriver> {
   const out: Partial<BrowserDriver> = {};
   if (inner.typesNamedSecrets) out.typesNamedSecrets = true;
+  if (inner.readsMail) out.readsMail = true;
   if (inner.refusesText) out.refusesText = (t, into) => inner.refusesText!(t, into);
   if (inner.screenshot) out.screenshot = () => inner.screenshot!();
   if (inner.hrefOf) out.hrefOf = (ref) => inner.hrefOf!(ref);
@@ -22,6 +23,7 @@ export function forwardOptional(inner: BrowserDriver): Partial<BrowserDriver> {
   if (inner.setDateField) out.setDateField = (f, v) => inner.setDateField!(f, v);
   if (inner.blockRoutes) out.blockRoutes = (g) => inner.blockRoutes!(g);
   if (inner.guardRequests) out.guardRequests = (s) => inner.guardRequests!(s);
+  if (inner.limitSignIn) out.limitSignIn = (most) => inner.limitSignIn!(most);
   if (inner.setDeniedAllowed) out.setDeniedAllowed = (a) => inner.setDeniedAllowed!(a);
   if (inner.evalScript) out.evalScript = (js) => inner.evalScript!(js);
   if (inner.raw) out.raw = (argv) => inner.raw!(argv);

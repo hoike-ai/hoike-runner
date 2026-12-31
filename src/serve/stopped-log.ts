@@ -30,6 +30,7 @@ export function logBehind(file: string, fd = 2): string | undefined {
   } catch { return undefined; }
 }
 
+/** Of the whole, where to look included: a longer reason loses its own end, never that. */
 const MAX_REASON = 500;
 /** What the end of a stop's reason says of this computer: how busy it was at that moment, and the log that says more. */
 export interface Here { load: Load; logFile?: string | undefined }

@@ -1,6 +1,7 @@
 import type { A11ySnapshot, DateField } from '../core/driver.js';
 import type { Diff, EngineEvent } from '../core/types.js';
 import type { JourneyStep, TargetLocator } from '../control/types.js';
+import { inboxWantIn } from '../control/step-schema.js';
 import { nearNames, sameName } from '../control/near.js';
 import { isAllowedUrl } from '../net/origin.js';
 import { withoutQuery } from '../net/refused-address.js';
@@ -108,7 +109,7 @@ export function pickDateField(name: string, locator: TargetLocator | undefined, 
  *    A missing, ambiguous or out-of-range match fails the step, listing the candidates by identity.
  *  - a relative `navigate` payload is resolved against the environment's base URL.
  *  - when `allowedOrigins` is given (live runs), a navigate target must end up on one of those origins:
- *    production, internal addresses, protocol-relative and non-http targets fail the step.
+ *    production, internal addresses, protocol-relative and non-http targets fail the step. Where a mail's link leads is known only to the browser's own wall, which holds it to the same.
  * A step that already carries a `target` ref and no `targetName` passes through unchanged.
  */
 export function resolveStep(step: JourneyStep, pre: A11ySnapshot, baseUrl?: string, allowedOrigins?: readonly string[]): ResolvedStep {
@@ -143,7 +144,7 @@ export function resolveStep(step: JourneyStep, pre: A11ySnapshot, baseUrl?: stri
     }
   }
 
-  if (allowedOrigins !== undefined && event.kind === 'navigate') {
+  if (allowedOrigins !== undefined && event.kind === 'navigate' && inboxWantIn(event) === undefined) {
     const target = typeof event.payload === 'string' ? event.payload : '';
     if (!isAllowedUrl(target, allowedOrigins)) {
       return stepFailure(`navigating to "${withoutQuery(target)}" is outside this environment, so the step was not performed`, [...allowedOrigins], withoutQuery(target));

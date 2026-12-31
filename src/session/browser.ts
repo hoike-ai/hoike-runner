@@ -3,6 +3,7 @@ import type { RunnerKeyType } from '../contract/index.js';
 import { jobSecrets, type Job, type JobOf } from '../contract/job.js';
 import type { BrowserEnding } from '../contract/session.js';
 import { addressVerdict, guardSpecOf, liveHosts, writePolicyOf, type ContractWriteMode, type RunnerSettings } from '../contract/safety.js';
+import type { InboxWant } from '../control/step-schema.js';
 import type { DeviceSpec } from '../control/types.js';
 import { CannotCopyState } from '../core/browser-state.js';
 import { NAMED_DEVICES } from '../control/devices.js';
@@ -17,7 +18,7 @@ import type { HostAccess } from '../net/host-forwarder.js';
 import type { LookupAll } from '../net/public-address.js';
 import { deviceClassOf } from '../review/contracts/device.js';
 import { withOriginGuard } from '../screens/origin-guard.js';
-import { secretsForJob, withNamedSecrets } from '../secrets/named-secrets.js';
+import { secretsForJob, secretsOfLink, withNamedSecrets } from '../secrets/named-secrets.js';
 import { recipeHashOf, sessionKeyOf, stateForSites, type SavedSessions } from '../secrets/saved-sessions.js';
 import { secretNamesOf } from '../secrets/step-secrets.js';
 import { savedValuesOf, withoutSecrets, type SecretStore } from '../secrets/store.js';
@@ -31,6 +32,7 @@ import { withScriptFence } from './script-fence.js';
 import { sessionValuesIn, withoutSecretEntries } from './redact.js';
 import { PreviewProtected, cannotOpenPreview, openProtectedPreview, sentence, withoutPicturesOf } from './preview-access.js';
 import { callsOf } from '../contract/calls.js';
+import { StoppedByBotCheck, botCheckOn } from './bot-check-stop.js';
 import { SignInFailed, SignInStepStopped, appOriginsOf, leavePages, newSignInKey, signInSites, signInWithRecipe, signedInAlready, splitSignInSites } from './sign-in.js';
 import { NotKept, OwnSessionExpired, SignInDidNotTake } from './own-session.js';
 import { useOwnSession, type MadeByPerson, type OwnSession } from './own-session-browser.js';
@@ -48,7 +50,7 @@ const LOGIN_SERVICE_CHECK_MS = 15_000;
 
 export type SessionJob = JobOf<'session'>;
 
-export type SessionDriverFactory = (session: string, opts: { env: NodeJS.ProcessEnv; initScript: AssembledInitScript; requestGuard: RequestGuardSpec }) => BrowserDriver;
+export type SessionDriverFactory = (session: string, opts: { env: NodeJS.ProcessEnv; initScript: AssembledInitScript; requestGuard: RequestGuardSpec; signInKey?: string }) => BrowserDriver;
 
 export interface OpenBrowserDeps {
   settings: RunnerSettings;
@@ -83,6 +85,8 @@ export interface OpenBrowserDeps {
    * Told the values of a session from the login service, the one asked for and one restored for it, to be redacted for the rest of the job as secrets are (`jobSecretsOf`).
    */
   redactToo?: ((values: readonly string[]) => void) | undefined;
+  /** Asks Hoʻike for what the mail to this job's test account holds. Throws, in words for a person, when there is none. Absent: a step or a sign-in that needs one is refused. */
+  mail?: ((want: InboxWant) => Promise<string>) | undefined;
   /** Runs a sign-in recipe. Default: a new one. */
   engine?: StepEngine | undefined;
   /** In a container: how it reaches the apps of the computer it runs on (`net/host-forwarder.ts`). */
@@ -263,22 +267,26 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
   const now = (p: Phase): void => { phase = p; since = Date.now(); };
   try {
     const spec = guardSpecOf(rules, mode);
+    const otherOrigins = signIn.how === 'recipe' ? splitSignInSites(spec.origins, appOriginsOf(target)).provider.filter((o) => !signIn.origins.includes(o)) : [];
     const signInCalls = signIn.how === 'recipe' ? callsOf('sign_in', signIn.calls ?? []) : [];
     const requestGuard: RequestGuardSpec = {
-      ...spec, origins: [...new Set([...spec.origins, ...app])], ...(provider.length > 0 ? { signInOrigins: provider } : {}), ...(signInCalls.length > 0 ? { signInCalls } : {}),
+      ...spec, origins: [...new Set([...spec.origins, ...app])], ...(provider.length > 0 ? { signInOrigins: provider } : {}), ...(otherOrigins.length > 0 ? { otherOrigins } : {}), ...(signInCalls.length > 0 ? { signInCalls } : {}),
     };
     const signInKey = signIn.how === 'recipe' ? newSignInKey() : undefined;
     const initScript = assembleInitScript(builtinInitParts({ requestGuard, signInKey, extra: deps.initParts }), initContext(job, mode));
     const env = { AGENT_BROWSER_IDLE_TIMEOUT_MS: String(quietLimitMs(job)), ...withoutSecrets(deps.env), HOIKE_EGRESS_PROXY: fence.url, ...(browser.userAgent !== undefined ? { AGENT_BROWSER_USER_AGENT: browser.userAgent } : {}) };
-    const make: SessionDriverFactory = deps.createDriver ?? ((name, o) => createAgentBrowserDriver(name, { env: o.env, initScript: o.initScript, requestGuard: o.requestGuard, load: deps.load, tellLoad: deps.keyType !== 'hosted' }));
-    raw = make(`hks-${randomBytes(8).toString('hex')}`, { env, initScript, requestGuard });
+    const make: SessionDriverFactory = deps.createDriver ?? ((name, o) => createAgentBrowserDriver(name, { ...o, load: deps.load, tellLoad: deps.keyType !== 'hosted' }));
+    raw = make(`hks-${randomBytes(8).toString('hex')}`, { env, initScript, requestGuard, ...(signInKey !== undefined ? { signInKey } : {}) });
     // On Hoʻike's own runner, and in a live session on any, the values are for the sign-in alone: after it they only redact. Whoever sends a session's commands chooses the field,
     // sees the page, and can send it on, so to type a password for them is to tell it to them. A journey's own steps still type theirs on a customer's runner.
     let typingOpen = true;
     let signingIn = signIn.how === 'recipe';
     let here = [...allowedOrigins, ...(signIn.how === 'recipe' ? signIn.origins : [])];
-    // A session from the login service or from a person needs the wall too, secrets or none: what it holds is taken out of everything the page says.
-    const wall = deps.secrets !== undefined && (deps.secrets.names().length > 0 || deps.loginService !== undefined || signIn.how === 'own_session') ? withNamedSecrets(raw, { secrets: secretsForJob(deps.secrets, jobSecrets(job)), allowedOrigins: () => here, hosted: deps.secretsFromHoike === true, typing: () => typingOpen, signingIn: () => signingIn }) : raw;
+    const { mail: ask } = deps;
+    // From the moment it is here it is a secret like any other: nothing that is said or kept holds it.
+    const mail = ask === undefined ? undefined : async (want: InboxWant): Promise<string> => { const value = await ask(want); deps.redactToo?.(want.want === 'code' ? [value] : secretsOfLink(value, want.path)); return value; };
+    // A session from the login service or from a person needs the wall too, secrets or none: what it holds is taken out of everything the page says. So does a mail.
+    const wall = deps.secrets !== undefined && (deps.secrets.names().length > 0 || deps.loginService !== undefined || signIn.how === 'own_session' || mail !== undefined) ? withNamedSecrets(raw, { mail, secrets: secretsForJob(deps.secrets, jobSecrets(job)), allowedOrigins: () => here, hosted: deps.secretsFromHoike === true, typing: () => typingOpen, signingIn: () => signingIn }) : raw;
     // With `access` the runner has a secret, so `wall` is the named-secrets one: a plain object, which can be spread.
     const d: BrowserDriver = access !== undefined ? { ...wall, ...withoutPicturesOf(raw, wall, deps.secrets!.get(access.secret)!.value) } : wall;
     started({ kill });
@@ -342,15 +350,21 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     };
     const watch = watched(d);
     const driver = withScriptFence(
-      withOriginGuard(withSemanticSig(withSettleOnNavigate(watch.driver)), allowedOrigins, target.baseUrl, refuse, { identityOrigins: rules.identityOrigins }),
+      withOriginGuard(withSemanticSig(withSettleOnNavigate(watch.driver)), allowedOrigins, target.baseUrl, refuse,
+        // Making a test account, a page's bot check is looked for once a step can't go on, not before each one: a check that lets the browser pass stops nothing (`bot-check-stop.ts`).
+        { identityOrigins: job.making !== undefined ? [] : rules.identityOrigins }),
       { beforeProgram: () => fence.freeze() },
     );
     return { driver, fence, allowedOrigins, writePolicy: writePolicyOf(rules, mode), keepSession, close, kill, lost: () => !ours && d.closedReason?.() !== undefined, where: watch.where };
   } catch (err) {
     const waiting = fence.waiting(); // before the proxy closes
+    // Making a test account, someone can't sign in: whether a bot check is why is seen only while its page is still there.
+    const botCheck = err instanceof SignInFailed ? await botCheckOn(raw, job, 'sign_in') : undefined;
     const [why, step] = err instanceof SignInStepStopped ? [err.cause, err.step] : [err, undefined];
-    const stopped = browserStopped(why, { phase, since, address, role: signIn.role, step, keyType: deps.keyType, waiting, load: deps.load });
+    const calls = err instanceof SignInStepStopped ? err.calls : undefined;
+    const stopped = browserStopped(why, { phase, since, address, role: signIn.role, step, calls, keyType: deps.keyType, waiting, load: deps.load });
     await kill().catch(() => undefined);
+    if (botCheck !== undefined) throw new StoppedByBotCheck(botCheck, err);
     if (err instanceof SignInFailed || err instanceof PreviewProtected || err instanceof Unreachable || err instanceof OwnSessionExpired || err instanceof SignInDidNotTake || err instanceof NotKept || err instanceof CannotCopyState) throw err;
     // The preview itself did not open: that is said of the app, not of the runner.
     if (err instanceof DidNotOpenError) throw new Unreachable(err.code !== undefined ? stopped.message : `The preview ${address} did not open.`, err);

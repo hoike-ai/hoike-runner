@@ -84,7 +84,7 @@ const observation = objectOf<ReportedObservation>()({
 
 const write = objectOf<ClassifiedRequest>()({
   method: z.string(), path: z.string(), status: z.number().int().optional(), class: z.enum(['in-scope', 'not-allowed', 'unscoped']), operation: z.string().optional(),
-  blocked: z.boolean().optional(), why: z.string().optional(), denied: z.literal(true).optional(), onOpen: z.literal(true).optional(),
+  blocked: z.boolean().optional(), why: z.string().optional(), site: z.string().optional(), denied: z.literal(true).optional(), onOpen: z.literal(true).optional(),
 });
 
 const nativeDialog = objectOf<NativeDialogRecord>()({
@@ -337,6 +337,16 @@ export type OwnSignInResult = z.infer<typeof ownSignInSchema>;
 
 /** `summary.error` of a job that was not begun because the session a person made no longer works. It says nothing of the app. */
 export const OWN_SESSION_EXPIRED = 'own_session_expired';
+
+/**
+ * `summary.error` of a stage that this runner's store stopped; `summary.reason` says why. Of `sign_up`: it can't be written or wouldn't last, and nobody signed up. Of `check`: the account signed
+ * in and its values could not be taken into use. They are still pending, so the check may be run again.
+ */
+export const TEST_ACCOUNT_STORE = 'test_account_store';
+/** `summary.error` of a later stage on a runner that doesn't hold the account's values: they are on another one, or were deleted. The account must be made again. */
+export const TEST_ACCOUNT_VALUES = 'test_account_values';
+/** `summary.error` of a stage of a making that a bot check stopped. A check that lets the browser pass stops nothing and is not told of. */
+export const BOT_CHECK_STOPPED = 'bot_check';
 
 const finishedSchema = z.object({
   ...keyed,

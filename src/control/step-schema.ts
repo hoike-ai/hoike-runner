@@ -101,6 +101,25 @@ export const SECRET_REF = /^\{\{secret\.([a-z][a-z0-9_]{0,59})\}\}$/;
 export const secretNameIn = (event: { kind: string; payload?: unknown }): string | undefined =>
   ((event.kind === 'fill' || event.kind === 'type') && typeof event.payload === 'string' ? SECRET_REF.exec(event.payload)?.[1] : undefined);
 
+/** What a step may use of the mail sent to the job's own test account: the code in it, or a link. */
+export type InboxWant = { want: 'code' } | { want: 'link'; /** The start of the link's path, for a mail with several. */ path?: string };
+
+/** The code of the newest mail, as the whole of what a fill or type step types. Like a secret's name, it is no template: only the browser's own wall ever turns it into its value. */
+export const INBOX_CODE = '{{inbox.code}}';
+/** A link of the newest mail, as the whole address of a navigate step: `{{inbox.link}}`, or `{{inbox.link:/verify}}` for the one whose path starts so. */
+const INBOX_LINK = /^\{\{inbox\.link(?::(\/[^\s{}?#]{0,199}))?\}\}$/;
+
+/** What this event uses of a mail, when it does. A reference beside other text, or in any other kind of step, is not one and stays an unknown token. */
+export function inboxWantIn(event: { kind: string; payload?: unknown }): InboxWant | undefined {
+  if (typeof event.payload !== 'string') return undefined;
+  if (event.kind === 'fill' || event.kind === 'type') return event.payload === INBOX_CODE ? { want: 'code' } : undefined;
+  const link = event.kind === 'navigate' ? INBOX_LINK.exec(event.payload) : null;
+  return link === null ? undefined : { want: 'link', ...(link[1] !== undefined ? { path: link[1] } : {}) };
+}
+
+/** Whether this event's payload stands for a value that only the browser's own wall knows: a named secret, or what a mail holds. Nothing else reads it, fills it in or reports it. */
+export const holdsReference = (event: { kind: string; payload?: unknown }): boolean => secretNameIn(event) !== undefined || inboxWantIn(event) !== undefined;
+
 /** The secret names these steps type, once each, in the order they first appear. Names only: a value is never in a step. */
 export function secretNamesOf(steps: readonly { event: { kind: string; payload?: unknown } }[]): string[] {
   const names: string[] = [];
@@ -323,7 +342,7 @@ export const captureLevelSchema = z.enum(CAPTURE_LEVELS);
 function checkStepTemplates(s: { event: { kind: string; payload?: unknown }; targetName?: string | undefined }, ctx: z.RefinementCtx): void {
   const bad = (text: unknown): boolean => typeof text === 'string' && hasUnknownTemplateToken(text);
   const payload = s.event.payload;
-  if ((secretNameIn(s.event) === undefined && bad(payload)) || (Array.isArray(payload) && payload.some(bad))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'unknown template token in the payload', path: ['event', 'payload'] });
+  if ((!holdsReference(s.event) && bad(payload)) || (Array.isArray(payload) && payload.some(bad))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'unknown template token in the payload', path: ['event', 'payload'] });
   if (bad(s.targetName)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'unknown template token in the target name', path: ['targetName'] });
 }
 

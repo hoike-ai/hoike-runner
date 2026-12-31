@@ -52,7 +52,7 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
 
   it.each([[true], [false]])('a sign-in sent on to a site nobody confirmed types nothing there; hosted=%s', async (hosted) => {
     const createDriver: SessionDriverFactory = (session, o) => {
-      const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript });
+      const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, ...o });
       made.push({ session, driver });
       return driver;
     };

@@ -3,6 +3,7 @@
 # Debian Chromium and a pinned agent-browser, run as a non-root user under tini. Alpine is out: agent-browser and
 # Chromium expect glibc. No secret is in the image: the runner's key is mounted as a file (HOIKE_RUNNER_KEY_FILE) or passed in the environment when it starts;
 # test passwords likewise (HOIKE_SECRETS_FILE, or HOIKE_SECRET_<NAME>).
+# A runner that makes test accounts writes their passwords: HOIKE_SECRETS_FILE then names a file in a folder on a volume that lasts, shared by the replicas of one key.
 # arm64 is built and run; amd64 builds from this same file but is gated on a real x86 machine (Chromium will not start under QEMU).
 
 # Chromium and agent-browser (stage `browser`) rarely change: whoever builds often can keep them as an image and pass it in. Without the argument this file installs them itself.

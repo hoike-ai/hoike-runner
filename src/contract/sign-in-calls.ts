@@ -5,6 +5,26 @@ import { parseCall } from './calls.js';
 /** How much of a reason the calls may take: a sign-in check keeps the start of one. */
 const MAX_NAMED = 240;
 
+/**
+ * Of calls stopped on sites that the environment lists besides its apps' own: whose they may be, and where such a site belongs. Nothing for no site. It is said before the calls, as what keeps a
+ * reason keeps its start. No comma or full stop touches a site: redaction would read it as part of the address.
+ */
+export function providerSiteWords(sites: readonly string[]): string {
+  const named = [...new Set(sites)].slice(0, 3);
+  if (named.length === 0) return '';
+  const one = named.length === 1;
+  return `If ${named.join(' and ')} ${one ? 'is' : 'are'} the sign-in provider’s, move ${one ? 'it' : 'them'} from the environment’s addresses to the recipe’s origins. `;
+}
+
+/** What a failed sign-in says of calls to such sites, or nothing. `calls`: each as `POST /path`, with its site. */
+export function providerCallsWords(calls: ReadonlyMap<string, string>): string {
+  if (calls.size === 0) return '';
+  const named: string[] = [];
+  for (const c of calls.keys()) if (named.length < 3 && [...named, c].join('').length <= MAX_NAMED) named.push(c);
+  const one = new Set(calls.values()).size === 1;
+  return ` ${providerSiteWords([...calls.values()])}Among the environment’s addresses ${one ? 'it is' : 'they are'} held to reading, as the app is, so Hoʻike stopped ${named.length > 0 ? named.map((c) => `\`${c}\``).join(', ') : 'calls'} while signing in.`;
+}
+
 /** What a failed sign-in says of the app's calls that were stopped, or nothing. `blockedCallsIn` reads the calls back out of it, for Settings to offer. */
 export function blockedCallsWords(calls: readonly string[]): string {
   const named: string[] = [];

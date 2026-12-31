@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -177,7 +177,7 @@ describe('the account changes while the runner runs', () => {
     const inner = w.deps.client!;
     w.deps.check = async (at) => (at.port === '3000' ? { ok: false, problem: 'Nothing is answering at http://localhost:3000. Is your app running, on that port?' } : { ok: true });
     w.deps.accountEveryMs = 5;
-    w.deps.client = (options) => ({ ...inner(options), account: async (waitingFor) => { reasons.push(waitingFor); return { product: { id: 'prd_shop', key: 'shop', name: 'Shop', app } }; } });
+    w.deps.client = (options) => ({ ...inner(options), account: async ({ waitingFor } = {}) => { reasons.push(waitingFor); return { product: { id: 'prd_shop', key: 'shop', name: 'Shop', app } }; } });
     // Compared with the config, as the real one does: a change is said once, however often the account is asked before it is served.
     let kept = shop.app;
     w.deps.takeAccount = async (_served, now) => {
@@ -387,6 +387,32 @@ describe('a session a person made that Hoʻike no longer uses', () => {
     await until(() => !sessions.has(at('owner')));
     expect(sessions.has(at('admin'))).toBe(true);
     expect(w.said).toContain('[shop] Deleted 1 sign-in that a person made and Hoʻike no longer uses.');
+    w.abort.abort();
+    await done;
+  });
+});
+
+describe('a test account that is no longer wanted', () => {
+  it('loses its values within one ask of the account; the others keep theirs', async () => {
+    const file = join(home, 'secrets.json');
+    const value = (account: string) => ({ value: `password of ${account}`, account, products: ['prd_shop'] });
+    writeFileSync(file, JSON.stringify({ 'admin_password@local': value('acc_1'), 'admin_password@local~acc_2': value('acc_2'), owner_password: 'given by a person' }), { mode: 0o600 });
+    const w = world([product('shop', 'prd_shop', 3000)]);
+    w.deps.env['HOIKE_SECRETS_FILE'] = file;
+    const client = w.deps.client!;
+    const account = { role: 'admin', environment: 'local' };
+    let testAccounts: Array<{ id: string; role: string; environment: string; unwanted?: true }> = [{ id: 'acc_1', ...account }, { id: 'acc_2', ...account }];
+    let asks = 0;
+    w.deps.accountEveryMs = 5;
+    w.deps.client = (options) => ({ ...client(options), account: async () => { asks++; return { product: { id: 'prd_shop', key: 'shop', name: 'Shop' }, testAccounts }; } });
+    const done = startRunner(w.deps);
+    const names = (): string[] => Object.keys(JSON.parse(readFileSync(file, 'utf8')) as object);
+    await until(() => asks > 2);
+    expect(names()).toHaveLength(3);
+    testAccounts = [{ id: 'acc_1', ...account, unwanted: true }];
+    await until(() => names().length === 2);
+    expect(names()).toEqual(['admin_password@local~acc_2', 'owner_password']);
+    await until(() => w.said.includes('[shop] Deleted the values of a test account that is no longer wanted: admin_password.'));
     w.abort.abort();
     await done;
   });

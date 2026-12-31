@@ -5,7 +5,7 @@ import { MAP_LIMITS, PatternError, parsePattern, patternText } from '../map/patt
 import { compareSettingsSchema } from './compare.js';
 import { hostSchema, httpUrlSchema, idSchema, originOf, originSchema, refuseWith, type SchemaOf } from './parts.js';
 import { jobWriteModeSchema, requestRulesSchema } from './safety.js';
-import { acceptedSitesSchema, secretsNamed, signInSchema, type SignIn } from './sign-in.js';
+import { acceptedSitesSchema, secretsNamed, signInSchema, sitesTypedOn, type SignIn } from './sign-in.js';
 import { CONTRACT_VERSION } from './version.js';
 
 // The job: everything a runner needs for one piece of work, so that it never asks Hoʻike a question while it works. It holds no secret
@@ -27,6 +27,27 @@ export function secretsTypedBy(signIn: SignIn, steps: readonly { event: { kind: 
 
 /** The secrets a job may type. A job without the list may type none. */
 export const jobSecrets = (job: Pick<Job, 'secrets'>): readonly string[] => job.secrets ?? [];
+
+/** The stages of making a test account by journeys, in order. `give_role` is left out when the sign-up already gives the role, or a person does. */
+export const MAKING_STAGES = ['sign_up', 'give_role', 'check'] as const;
+export type MakingStage = (typeof MAKING_STAGES)[number];
+
+/**
+ * This job is one stage of making a test account, and `making` is the same in all of them but for the stage. Before `sign_up` the runner makes the password and keeps it and the address as
+ * pending, for this account alone; every stage's steps and sign-in get those under the two names, never what the role signs in with now; and once `check` passed they take its place, before
+ * `finished` is sent. A stage that is run again uses the values it finds, so an id is never used for a second account.
+ */
+const makingSchema = z.object({
+  id: idSchema,
+  stage: z.enum(MAKING_STAGES),
+  /** The role the account is for. In `give_role` the job signs in as another one. */
+  role: roleSchema,
+  /** The name the role's sign-in types the address by, and the address, which Hoʻike chose. */
+  email: z.object({ secret: z.string().regex(SECRET_NAME_IN_JOB), address: z.string().max(254).email() }).strict(),
+  /** The name the role's sign-in types the password by. The password itself never leaves the runner. */
+  password: z.object({ secret: z.string().regex(SECRET_NAME_IN_JOB) }).strict(),
+}).strict();
+export type Making = z.infer<typeof makingSchema>;
 
 /** Headers an admin may have a runner add: the ones hosting services made for this, never one the app or the browser sets itself (`authorization`, `cookie`, `host`). */
 export const ACCESS_HEADER = /^(x|cf)-[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -160,6 +181,8 @@ const common = {
    * whether this runner holds it or not. Absent: none.
    */
   secrets: z.array(z.string().regex(SECRET_NAME_IN_JOB)).max(MAX_JOB_SECRETS).optional(),
+  /** Absent: the job makes no test account. */
+  making: makingSchema.optional(),
   safety: z.object({
     writes: jobWriteModeSchema, rules: requestRulesSchema,
     /**
@@ -255,6 +278,29 @@ export const jobSchema = z.discriminatedUnion('kind', [
     if (mapped === undefined && expects.some((e) => e.adHoc !== true)) bad('a step expects a screen by its address, and the job has no map', ['work', 'expects']);
     expects.forEach((e, i) => { if (mapped !== undefined && e.adHoc !== true && !mapped.has(e.screenId)) bad(`a step expects the screen ${e.screenId}, which is not in the job's map`, ['work', 'expects', i, 'screenId']); });
   }
+  if (job.making !== undefined) {
+    const { stage, role, email, password } = job.making;
+    const at = (...path: string[]): string[] => ['making', ...path];
+    const both = [email.secret, password.secret];
+    if (email.secret === password.secret) bad('the address and the password have one name', at('password', 'secret'));
+    if (job.kind !== (stage === 'check' ? 'sign_in_check' : 'journey')) bad(`the stage ${stage} is not a ${job.kind.replace(/_/g, ' ')}`, at('stage'));
+    if (stage === 'sign_up') {
+      if (signIn.how !== 'visitor') bad('nobody is signed in when an account is made', ['signIn']);
+      const left = both.filter((n) => job.kind === 'journey' && !secretNamesOf(job.work.steps).includes(n));
+      if (left.length > 0) bad(`the sign-up never types ${left.join(' or ')}, so nobody could sign in with it`, ['work', 'steps']);
+    } else if (stage === 'give_role') {
+      if (signIn.role === role) bad('the account can\'t give itself its role', ['signIn', 'role']);
+    } else {
+      if (signIn.role !== role) bad(`the check signs in as ${signIn.role}, and the account is for ${role}`, ['signIn', 'role']);
+      const typed = secretsNamed(signIn);
+      if (typed.length !== 2 || !both.every((n) => typed.includes(n))) bad('the check signs in with the account\'s address and password, and nothing else', ['signIn', 'steps']);
+    }
+    // Hoʻike accepts sites on Local and Test environments only, never on a Production one. So no account is made there, whoever asks.
+    const sites = [originOf(target.baseUrl)!, ...(stage === 'check' ? sitesTypedOn(signIn, target.baseUrl) : [])];
+    const not = [...new Set(sites)].filter((s) => target.accepted?.sites.includes(s) !== true);
+    if (not.length > 0) bad(`a test account is made only on the accepted sites of a Local or Test environment, and ${not.join(', ')} ${not.length === 1 ? 'is' : 'are'} not`, ['target', 'accepted']);
+  }
+
   // Whatever the job itself types must be listed: a list that leaves one out would fail the job later, at the keystroke.
   const listed = job.secrets ?? [];
   const left = secretsTypedBy(signIn, job.kind === 'journey' || job.kind === 'sweep' ? job.work.steps : []).filter((n) => !listed.includes(n));

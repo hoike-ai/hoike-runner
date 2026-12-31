@@ -40,7 +40,7 @@ export async function serveSession(job: Extract<Job, { kind: 'session' }>, run: 
     usage: { browserSeconds, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 },
   });
 
-  const held = await sessions.hold(job);
+  const held = await sessions.hold(job, run.mail);
   if (!held.ok) {
     await run.emit(finished('error', 0, { error: held.code, reason: held.message }));
     return;

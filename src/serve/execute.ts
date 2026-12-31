@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OWN_SESSION_EXPIRED, acceptJob, jobSecrets, type AcceptContext, type FinishedEvent, type Job, type JobEvent, type JobOf, type RunnerKeyType } from '../contract/index.js';
+import { BOT_CHECK_STOPPED, OWN_SESSION_EXPIRED, TEST_ACCOUNT_STORE, TEST_ACCOUNT_VALUES, acceptJob, jobSecrets, type AcceptContext, type FinishedEvent, type Job, type JobEvent, type JobOf, type RunnerKeyType } from '../contract/index.js';
 import { DEFAULT_RUNNER_SETTINGS, sitesWritten, type RunnerSettings } from '../contract/safety.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import { runJob } from '../job/run.js';
@@ -11,12 +11,15 @@ import { withSecretPathSegments } from '../replay/scrub.js';
 import { measurementInitParts } from '../review/measure/init-parts.js';
 import { turns } from '../core/turns.js';
 import { sessionKeyOf, type SavedSessions } from '../secrets/saved-sessions.js';
+import { inboxWantIn } from '../control/step-schema.js';
+import { StoreRefused, ValuesMissing, madeAccountsOf, type AccountPlace, type MadeAccounts } from '../secrets/made-accounts.js';
 import { jobSecretsOf, secretStoreOf, secretsAt, type JobSecrets, type SecretStore } from '../secrets/store.js';
 import { allProducts, configDirOf } from '../setup/files.js';
 import { findChrome, thisMachine } from '../start/preflight.js';
 import { OwnSessionExpired } from '../session/own-session.js';
 import { OwnWindowFailed, signInYourself } from '../session/own-window.js';
 import { Unreachable } from '../session/page-status.js';
+import { StoppedByBotCheck, botCheckOn } from '../session/bot-check-stop.js';
 import { openSessionBrowser, type SessionBrowser, type SessionDriverFactory } from '../session/browser.js';
 import { PreviewProtected, cannotOpenPreview, sentence } from '../session/preview-access.js';
 import { redactSecrets } from '../session/redact.js';
@@ -51,6 +54,8 @@ export interface ExecutorDeps {
   settings?: RunnerSettings;
   /** The secrets a sign-in recipe or a step may name. A customer's runner only. */
   secrets?: SecretStore;
+  /** The values of test accounts that journeys make here. Default: this computer's own (`env`). A customer's runner only. */
+  accounts?: MadeAccounts;
   /** Where a customer's runner keeps signed-in sessions, to sign in once per role and site (PW1). Hoʻike's own runner keeps none. */
   savedSessions?: SavedSessions;
   /** How long a reused session has to show it is signed in. A seam for tests. */
@@ -94,10 +99,13 @@ function failed(job: Job, error: string, reason: string): FinishedEvent {
   return { contract: CONTRACT_VERSION, jobId: job.jobId, type: 'finished', at: Date.now(), status: 'error', summary: { steps, error, reason }, usage: NO_USAGE };
 }
 
+const usesMail = ({ signIn, work }: Job): boolean => [...(signIn.how === 'recipe' ? signIn.steps : []), ...('steps' in work ? work.steps : [])].some((s) => inboxWantIn(s.event) !== undefined);
+
 export function makeExecutor(deps: ExecutorDeps): JobExecutor {
   const env = deps.env ?? process.env;
   const settings = deps.settings ?? DEFAULT_RUNNER_SETTINGS;
   const ownSecrets = deps.keyType === 'customer' ? deps.secrets : undefined;
+  const accounts = deps.accounts ?? madeAccountsOf({ env });
   const ends = sessionEnds();
   const productNames = (id: string): string[] => productNamesOf(id, deps.products ?? (() => setUpProducts(env)));
   /** A product as a person's command line names it: its key when this computer was set up for it, else its id. */
@@ -175,13 +183,16 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
 
   async function execute(claimed: Job, run: JobRun): Promise<void> {
     // A session a person made has tokens to take out of everything, whether or not this computer has secrets.
-    const given = deps.keyType === 'customer' ? ownSecrets ?? (claimed.signIn.how === 'own_session' ? secretStoreOf({}) : undefined) : run.secrets;
+    // So has a mail that one of its steps, or its sign-in, uses.
+    const mail = usesMail(claimed) ? run.mail : undefined;
+    const nothing = claimed.signIn.how === 'own_session' || mail !== undefined ? secretStoreOf({}) : undefined;
+    const given = (deps.keyType === 'customer' ? ownSecrets : run.secrets) ?? nothing;
     // This job's own: every saved value, and the values of a session from the login service once it has one.
     const held = given !== undefined ? jobSecretsOf(given) : undefined;
     // The last wall: nothing with a secret's value in it leaves this computer. The browser's own wall took it out of everything the page said already.
     const emit = (e: JobEvent): Promise<void> => run.emit(held === undefined ? e : redactSecrets(e, held.values()));
     // A session's answers are cleaned by the service; what is said of the session itself goes through `emit`.
-    if (claimed.kind === 'session') return serveSession(claimed, { emit, exchange: run.exchange, signal: run.signal, get lost() { return run.lost; } }, { sessions, ends, version: deps.version, where: deps.keyType });
+    if (claimed.kind === 'session') return serveSession(claimed, { emit, exchange: run.exchange, ...(run.mail !== undefined ? { mail: run.mail } : {}), signal: run.signal, get lost() { return run.lost; } }, { sessions, ends, version: deps.version, where: deps.keyType });
     // Check it again here, with this runner's own idea of what it is. The key type is the runner's configuration, never the job.
     // The hosted runner opens nothing without its egress proxy, the wall that refuses private addresses (a session checks the same in its service).
     const behindProxy = (env['HOIKE_EGRESS_PROXY'] ?? '').trim() !== '';
@@ -195,11 +206,25 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       return;
     }
     const job = accepted.job;
+    const { making } = job;
+    const account: AccountPlace | undefined = making !== undefined ? { making, product: job.target.product.id, environment: job.target.environment } : undefined;
+    if (account !== undefined) {
+      // Before anyone signs up the new account's values are kept, and with that it is known that they can be. A later stage goes on only with them.
+      try {
+        if (account.making.stage === 'sign_up') await accounts.begin(account); else accounts.find(account);
+      } catch (err) {
+        if (!(err instanceof StoreRefused || err instanceof ValuesMissing)) throw err;
+        await emit(failed(job, err instanceof ValuesMissing ? TEST_ACCOUNT_VALUES : TEST_ACCOUNT_STORE, err.message));
+        return;
+      }
+    }
+    /** Shown to work only by signing in afresh: no session kept from before, and none that this computer gets another way. */
+    const provesAccount = making?.stage === 'check';
     // A customer's secret saved for other products or another environment is, for this job, one that is not saved: the same words, the same code, before any browser opens.
-    const secrets = held !== undefined && deps.keyType === 'customer' ? secretsAt(held, { product: job.target.product.id, environment: job.target.environment.id, accepted: job.target.accepted }) : held;
+    const secrets = held !== undefined && deps.keyType === 'customer' ? secretsAt(held, { product: job.target.product.id, environment: job.target.environment.id, accepted: job.target.accepted, ...(making !== undefined ? { making: { id: making.id, names: [making.email.secret, making.password.secret] } } : {}) }) : held;
     // A customer's runner may get this role's session from the login service instead of typing the recipe (`session/login-service.ts`). Its file is read for each job.
     let loginService: LoginService | undefined;
-    if (deps.keyType === 'customer' && job.signIn.how === 'recipe') {
+    if (deps.keyType === 'customer' && job.signIn.how === 'recipe' && !provesAccount) {
       try {
         loginService = loginServiceFor(job, deps.loginServices !== undefined ? deps.loginServices() : loadLoginServices(env), productNames(job.target.product.id));
       } catch (err) {
@@ -215,7 +240,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       return;
     }
     // The login service's secrets are named by this computer's own sign-in file, not by the job. A recipe sees only the secrets the job lists; every value still redacts what is sent (`emit`).
-    const unable = loginService !== undefined ? cannotUseLoginService(loginService, secrets) : cannotSignIn(job, deps.keyType, secrets !== undefined ? secretsForJob(secrets, jobSecrets(job)) : undefined, { product: productNamed(job.target.product.id) });
+    const unable = loginService !== undefined ? cannotUseLoginService(loginService, secrets) : cannotSignIn(job, deps.keyType, secrets !== undefined ? secretsForJob(secrets, jobSecrets(job)) : undefined, { product: productNamed(job.target.product.id), readsMail: mail !== undefined });
     if (unable !== undefined) {
       await emit(failed(job, 'cannot_sign_in', `${unable.charAt(0).toUpperCase()}${unable.slice(1)}.`));
       return;
@@ -240,10 +265,31 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     const errors = new Set<unknown>();
     const heard = (err: unknown): void => { if (!run.signal.aborted) errors.add(err); };
     let result: FinishedEvent | undefined;
-    const send = (e: JobEvent): Promise<void> => {
-      if (e.type !== 'finished') return emit(e);
+    /** What the first step that failed in a making found: a bot check, in words, or none. */
+    let atFailure: { botCheck: string | undefined } | undefined;
+    const send = async (sent: JobEvent): Promise<void> => {
+      // Looked for only where a stage of a making can't go on, on the page where it stopped: a check that lets the browser pass is on many pages.
+      if (making !== undefined && sent.type === 'step' && sent.status === 'fail') atFailure ??= { botCheck: await botCheckOn(browser?.driver, job, 'steps') };
+      if (sent.type !== 'finished') return emit(sent);
+      const e = await accountTaken(sent);
       result = e;
       return emit(deps.keyType === 'customer' && (errors.size > 0 || e.status === 'error') ? resultHere(e, { load: here().load, logFile: errors.size > 0 ? here().logFile : undefined }) : e);
+    };
+    /** The end of a making's stage: an account that has signed in is the role's from here on, before Hoʻike hears that it is. */
+    const accountTaken = async (e: FinishedEvent): Promise<FinishedEvent> => {
+      if (account === undefined) return e;
+      if (e.status === 'failed' && atFailure?.botCheck !== undefined) return { ...e, summary: { ...e.summary, error: BOT_CHECK_STOPPED, reason: atFailure.botCheck } };
+      if (e.status !== 'passed' || !provesAccount) return e;
+      try {
+        await accounts.use(account);
+      } catch (err) {
+        if (!(err instanceof StoreRefused || err instanceof ValuesMissing)) throw err;
+        errors.add(err);
+        return { ...e, status: 'error', summary: { ...e.summary, error: err instanceof ValuesMissing ? TEST_ACCOUNT_VALUES : TEST_ACCOUNT_STORE, reason: err.message } };
+      }
+      // Any of them was made with the values that were just replaced.
+      savedSessions?.dropNaming([account.making.email.secret, account.making.password.secret]);
+      return e;
     };
     const limit = new AbortController();
     const beganAt = Date.now();
@@ -262,7 +308,8 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     try {
       browser = await openSessionBrowser(job, {
         settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, keyType: deps.keyType, load: deps.load, secretsFromHoike: deps.keyType === 'hosted',
-        ...(savedSessions !== undefined ? { savedSessions, reuseCheckMs: deps.reuseCheckMs, log: (line: string) => log?.(redactSecrets(`job ${job.jobId}: ${line}`, held?.values() ?? {})) } : {}),
+        ...(mail !== undefined ? { mail: (want) => mail(want, limit.signal) } : {}),
+        ...(savedSessions !== undefined && !provesAccount ? { savedSessions, reuseCheckMs: deps.reuseCheckMs, log: (line: string) => log?.(redactSecrets(`job ${job.jobId}: ${line}`, held?.values() ?? {})) } : {}),
         redactToo: (values: readonly string[]) => held?.redactToo(values), pageReadMs: deps.pageReadMs,
         ...(loginService !== undefined ? { loginService } : {}),
         ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
@@ -288,7 +335,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     } catch (err) {
       if (run.lost) return;
       heard(err);
-      const [code, why] = err instanceof SignInFailed ? ['sign_in_failed', err.message] : err instanceof Unreachable ? ['app_unreachable', err.message]
+      const [code, why] = err instanceof StoppedByBotCheck ? [BOT_CHECK_STOPPED, err.message] : err instanceof SignInFailed ? ['sign_in_failed', err.message] : err instanceof Unreachable ? ['app_unreachable', err.message]
         : err instanceof PreviewProtected ? ['preview_protected', err.message]
         : err instanceof OwnSessionExpired ? [OWN_SESSION_EXPIRED, err.message]
         : ['runner_error', (err instanceof BrowserStopped || err instanceof NotSent ? err

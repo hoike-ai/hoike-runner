@@ -19,11 +19,14 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
   const priv = privateAgentBrowserEnv();
   const made: Array<{ session: string; driver: ReturnType<typeof createAgentBrowserDriver> }> = [];
   const posts: string[] = [];
+  /** What the sign-in page waits for after the click, before it sends the sign-in. */
+  let checked: () => Promise<void>;
   let server: http.Server;
   let origin = '';
   beforeAll(async () => {
     server = http.createServer((req, res) => {
       const path = new URL(req.url ?? '/', 'http://x').pathname;
+      if (path === '/checked') return void checked().then(() => res.writeHead(200).end());
       if (req.method === 'POST') {
         posts.push(path);
         res.writeHead(200, path === '/session' ? { 'set-cookie': 'sid=1; Path=/' } : {}).end('{}');
@@ -32,7 +35,7 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
       const inside = (req.headers.cookie ?? '').includes('sid=1');
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><title>Books</title><main>${path === '/sign-in'
         // It writes before anyone typed (`/early`), and sends the sign-in a while after the click, as a form that checks itself first does.
-        ? `<h1>Sign in</h1><label>Password <input id="p" type="password"></label><button onclick="setTimeout(async()=>{await fetch('/session',{method:'POST',body:document.getElementById('p').value});location.href='/'},900)">Sign in</button><button onclick="fetch('/cookies',{method:'POST'}).catch(()=>{})">Accept cookies</button><script>fetch('/early',{method:'POST'}).catch(()=>{})</script>`
+        ? `<h1>Sign in</h1><label>Password <input id="p" type="password"></label><button onclick="fetch('/checked').then(()=>fetch('/session',{method:'POST',body:document.getElementById('p').value})).then(()=>{location.href='/'})">Sign in</button><button onclick="fetch('/cookies',{method:'POST'}).catch(()=>{})">Accept cookies</button><script>fetch('/early',{method:'POST'}).catch(()=>{})</script>`
         : `<h1>${inside ? 'Hello' : 'Who are you?'}</h1><script>fetch('/late',{method:'POST'}).catch(()=>{})</script>`}</main>`);
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -49,7 +52,7 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
   const signIn = async (secretsFromHoike: boolean, wrap: (d: Driver) => Driver = (d) => d): Promise<void> => {
     posts.length = 0;
     const createDriver: SessionDriverFactory = (session, o) => {
-      const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript });
+      const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, ...o });
       made.push({ session, driver });
       return wrap(driver);
     };
@@ -72,6 +75,7 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
   const runners = [['Hoʻike’s own runner', true], ['a customer’s runner', false]] as const;
 
   it.each(runners)('only the sign-in\'s own request leaves, even when it is sent after the click: %s', async (_name, secretsFromHoike) => {
+    checked = () => new Promise((r) => setTimeout(r, 900));
     await signIn(secretsFromHoike);
     expect(posts).toEqual(['/session']);
   }, 120_000);
@@ -79,16 +83,22 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
   // What a busy computer does by chance: the page is read on the sign-in page, and by the time it is told that what waits may go, the browser is on the page the sign-in came back to.
   it.each(runners)('a page the sign-in comes back to between a look at the page and what is let go sends nothing: %s', async (_name, secretsFromHoike) => {
     let moved = 0;
-    await signIn(secretsFromHoike, (d) => Object.assign(Object.create(d) as Driver, {
-      reviewBatch: async (...args: Parameters<NonNullable<Driver['reviewBatch']>>) => {
+    let go = (): void => undefined;
+    const looked = new Promise<void>((r) => { go = r; });
+    checked = () => looked; // the page can't have moved on before the runner has looked at it
+    await signIn(secretsFromHoike, (d) => {
+      const batch = d.reviewBatch.bind(d);
+      d.reviewBatch = async (...args) => {
         if (moved === 0 && args[0].some((c) => c.kind === 'eval' && c.script.includes('g.release('))) {
-          const landed = async (): Promise<boolean> => { const [a] = await d.reviewBatch!([{ kind: 'eval', script: 'location.pathname === "/" && document.readyState === "complete"' }]); return a?.ok === true && a.value === true; };
+          const landed = async (): Promise<boolean> => { const [a] = await batch([{ kind: 'eval', script: 'location.pathname === "/" && document.readyState === "complete"' }]); return a?.ok === true && a.value === true; };
+          go();
           while (!await landed());
           moved++;
         }
-        return d.reviewBatch!(...args);
-      },
-    }));
+        return batch(...args);
+      };
+      return d;
+    });
     expect(moved).toBe(1);
     expect(posts).toEqual(['/session']);
   }, 120_000);

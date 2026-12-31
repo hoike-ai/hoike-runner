@@ -1,8 +1,8 @@
 import type { z } from 'zod';
 import {
-  CONTRACT_VERSION, accountResponseSchema, claimResponseSchema, eventsResponseSchema, heartbeatResponseSchema, ownSignInResponseSchema, reachCheckResponseSchema, releaseResponseSchema,
+  CONTRACT_VERSION, accountResponseSchema, claimResponseSchema, eventsResponseSchema, heartbeatResponseSchema, inboxResponseSchema, ownSignInResponseSchema, reachCheckResponseSchema, releaseResponseSchema,
   sessionResponseSchema, signInNamesResponseSchema, uploadResponseSchema, visitorJourneyResponseSchema,
-  type AccountResponse, type ClaimRequest, type ClaimResponse, type EventsResponse, type HeartbeatResponse, type JobEvent, type OwnSignInResponse, type ReachCheckResponse, type ReleaseResponse,
+  type AccountResponse, type ClaimRequest, type ClaimResponse, type EventsResponse, type HeartbeatResponse, type InboxRequest, type InboxResponse, type JobEvent, type OwnSignInResponse, type ReachCheckResponse, type ReleaseResponse,
   type RunnerInfo, type SessionAnswer, type SessionResponse, type SignInNeed, type VisitorJourneyResponse,
 } from '../contract/index.js';
 import type { KeptPicture, PictureSink } from '../job/picture.js';
@@ -134,9 +134,9 @@ export class RunnerClient {
     return parsed.data.roles;
   }
 
-  /** What the account says now of this key's product. `waitingFor`: why this runner takes no work at the moment. */
-  async account(waitingFor?: string, signal?: AbortSignal): Promise<AccountResponse> {
-    return this.asked('account', waitingFor !== undefined ? { waitingFor: waitingFor.slice(0, 500) } : {}, accountResponseSchema, signal);
+  /** What the account says now of this key's product. `waitingFor`: why this runner takes no work at the moment. `inUse`: the test accounts it signs in with. */
+  async account({ waitingFor, inUse }: { waitingFor?: string | undefined; inUse?: string[] | undefined } = {}, signal?: AbortSignal): Promise<AccountResponse> {
+    return this.asked('account', { ...(waitingFor !== undefined ? { waitingFor: waitingFor.slice(0, 500) } : {}), ...(inUse !== undefined ? { inUse } : {}) }, accountResponseSchema, signal);
   }
 
   /** Has the key's runner open its product's address, and waits up to `waitMs` for what it found. */
@@ -230,6 +230,17 @@ export class RunnerClient {
     if (status === 409) return { state: 'lost' };
     if (status >= 500) throw new Unavailable(`status ${String(status)}`);
     const parsed = ownSignInResponseSchema.safeParse(json);
+    if (status !== 200 || !parsed.success) throw new RequestRefused(status, codeOf(json));
+    return parsed.data;
+  }
+
+  /** Asks for the code or a link in the mail to the job's own test account, and waits up to `waitMs`. Only the lease says whose mail that is. `lost` is an answer here too. */
+  async inbox(lease: { jobId: string; leaseId: string }, question: Omit<InboxRequest, 'contract' | 'jobId' | 'leaseId'>, signal?: AbortSignal): Promise<InboxResponse> {
+    const { status, json } = await this.post('inbox', { contract: CONTRACT_VERSION, ...lease, ...question }, signal, question.waitMs);
+    checkAccess(status, json);
+    if (status === 409) return { state: 'lost' };
+    if (status >= 500) throw new Unavailable(`status ${String(status)}`);
+    const parsed = inboxResponseSchema.safeParse(json);
     if (status !== 200 || !parsed.success) throw new RequestRefused(status, codeOf(json));
     return parsed.data;
   }

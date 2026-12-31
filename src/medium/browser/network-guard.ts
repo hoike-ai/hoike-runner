@@ -1,21 +1,25 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { BlockedWrite, RequestGuardSpec } from '../../core/driver.js';
+import type { BlockedWrite, RequestGuardSpec, SignInWrites } from '../../core/driver.js';
 import { SAFE_METHODS } from '../../contract/safety.js';
 import { connectCdp, type CdpMessage, type CdpParams } from './cdp.js';
 import { knownRead } from './known-reads.js';
-import { READ_ONLY, TELL, blockedKey, parseBlockedLine, signInOverScript, type KnownReadLine } from './request-guard.js';
+import { READ_ONLY, TELL, blockedKey, parseBlockedLine, parsePassLine, signInOverScript, type KnownReadLine } from './request-guard.js';
 
 // The wall behind the in-page guard (`request-guard.ts`), at the browser's network layer. A script in a page judges only what that page's own script sends: not a worker's calls, a
 // link's `ping`, a form in a shadow root, or a tab that opened a moment ago. So the runner keeps a second DevTools connection to its own browser (`agent-browser get cdp-url`), beside
 // agent-browser's. The browser stops every new tab, frame and worker before its first line runs until this side has set it up, and in a read-only browser it holds every request
 // to the app's origins until this side has judged it. agent-browser (0.45.1) can stop a request by its address, and no route of it knows a method, so this connection stays. Two connections that hold the
-// same request get along: each is asked, in either order, and it leaves only when both have let it go (measured, with routes, headers and 60 requests at once). It does three things:
+// same request get along: each is asked, in either order, and it leaves only when both have let it go (measured, with routes, headers and 60 requests at once). It does this:
 //   - every new tab and frame gets the browser's init script. agent-browser (0.45.1) gives it to the tabs it opens itself, and not to
 //     one that a page opens, which would have no guard at all;
-//   - while a recipe signs in, a write that another site sends on (a 307) to one of the environment's addresses is stopped: the page's guard judged only where it was sent first. The one exception
-//     is the provider coming back to the app: a page of the recipe's sign-in sites sent it first, and it opens a page of the app or is a call a person said is part of signing in. Who sent it first
-//     is what the browser says of the first request (`Origin`, and `Sec-Fetch-Site` where the page keeps its address to itself), which no script can write;
-//   - from `arm` on (after the sign-in, whose own writes the in-page guard counts), no call that may write reaches the app, whatever sent it, and no worker starts.
+//   - while a recipe signs in, a write to one of the environment's addresses leaves only when the page's guard has named it (`pass` there), from the frame it named it in, and each naming is good
+//     for one. The guard names a write just before it leaves, so what is not named was sent by a road no script sees (a form in a sandboxed frame, a page that loads itself again, a report). How many
+//     may leave is counted here, against what the runner says (`limitSignIn`), so a page that fooled its guard gains nothing. Not counted: a call a person said is part of signing in, and what a listed
+//     sign-in site's own page sends to that site;
+//   - a write that another site sends on (a 307) to one of those addresses is stopped then too. The one exception is the provider coming back to the app, which is counted: a page of the recipe's
+//     sign-in sites sent it first, and it opens a page of the app or is a call a person said is part of signing in. Who sent it first is what the browser says of the first request (`Origin`, and
+//     `Sec-Fetch-Site` where the page keeps its address to itself), which no script can write;
+//   - from `arm` on (after the sign-in), no call that may write reaches the app, whatever sent it, and no worker starts.
 // It fails closed. A tab that could not be set up stays stopped. When the connection is lost, the browser's process is ended at once, before anything else is
 // done: chosen over taking the network away through agent-browser's connection, which is one more command to wait for. Chrome lets go what was held when the connection ends, so
 // for the few milliseconds until then only the in-page guard stops a write.
@@ -75,7 +79,7 @@ export function judgeRequest(spec: RequestGuardSpec, r: SentRequest): Judgement 
   const matches = (source: string): boolean => { try { return new RegExp(source).test(path); } catch { return false; } };
   if (spec.blockEveryPath !== true && path !== '/api' && !path.startsWith('/api/')) return go;
   if (spec.allowUnsafePaths.some(matches)) return go;
-  const no = (method: string, why: string): Judgement => ({ go: false, blocked: { method, path: path.slice(0, 300), reason: 'read-only', why: why.slice(0, 200) } });
+  const no = (method: string, why: string): Judgement => ({ go: false, blocked: { method, path: path.slice(0, 300), reason: 'read-only', why: why.slice(0, 200), ...(spec.otherOrigins?.includes(u.origin) === true ? { site: u.origin } : {}) } });
   const method = r.method.toUpperCase();
   const asked = overridesOf(r).find((o) => !isSafe(o.method));
   if (asked !== undefined) return no(asked.method, `${READ_ONLY}, and this ${method} asks to be taken as ${asked.method} by ${asked.by}`);
@@ -104,6 +108,8 @@ export function socketMayOpen(spec: RequestGuardSpec, url: string): boolean {
 }
 
 export interface NetworkGuard {
+  /** While a recipe signs in: how many writes may reach the app in all (`BrowserDriver.limitSignIn`). */
+  limitSignIn(most: number | undefined): SignInWrites;
   /** From here on the browser is held to `spec`. False: it could not be, and must not be used. */
   arm(spec: RequestGuardSpec): Promise<boolean>;
   readonly armed: boolean;
@@ -136,14 +142,20 @@ interface Chain {
   then?: () => void;
 }
 
+/** A write that a page's guard let go: from which frame, and at which address its page is. */
+interface Named { method: string; url: string; frame: string; origin: string }
+const contextOf = (sessionId: string | undefined, id: unknown): string => `${sessionId ?? ''} ${String(id)}`;
+
 /** How long a browser that was ended is waited for. */
 const ENDING_MS = 2_000;
 
 export interface NetworkGuardOptions {
   cdpUrl: string;
   initScript: string;
-  /** What the browser is held to while a recipe signs in, until `arm`: no other site sends a write on to one of `origins`. */
+  /** What the browser is held to until `arm`, while a recipe may sign in. */
   signingIn?: RequestGuardSpec | undefined;
+  /** What the page's guard proves with that a write it names is one it let go. */
+  signInKey?: string | undefined;
   /** The connection ended and nobody released it. The browser's process has been ended by then, if there still was one. `died`: there was not. */
   onLost: (died: boolean) => void;
 }
@@ -153,12 +165,20 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
   let spec: RequestGuardSpec | undefined;
   const nothing = (): Judged => ({ blocked: [], reads: [], sent: [], gaps: [] });
   let judged = nothing();
-  /** While a recipe signs in: its sites, the addresses that are the app's and not theirs, the address each request was let go to, and the writes under way by the browser's own id for each. */
+  /**
+   * While a recipe signs in: its sites, the addresses that are the app's and not theirs, the address each write that may go on was let go to, and the writes under way by the browser's own id
+   * for each.
+   */
   const during = o.signingIn?.blockUnsafe === true ? o.signingIn : undefined;
   const sites = during?.signInOrigins ?? [];
   const apps = during?.origins.filter((x) => !sites.includes(x)) ?? [];
   const letGo = new Map<string, string>();
   const chains = new Map<string, Chain>();
+  /** The writes the pages' guards named and that have not left yet, and the frame and address of each script context, by its session and its number there. */
+  let named: Named[] = [];
+  const contexts = new Map<string, { frame: string; origin: string }>();
+  let most: number | undefined;
+  const signIn: SignInWrites = { sent: 0, stopped: [] };
   let pid: number | undefined;
   let expected = false;
 
@@ -171,13 +191,25 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
   });
   const { send } = cdp;
 
+  const add = (to: BlockedWrite[], b: BlockedWrite): void => {
+    if (to.length < KEPT && !to.some((x) => blockedKey(x) === blockedKey(b))) to.push(b);
+  };
   const note = (b: BlockedWrite): void => {
-    if (judged.blocked.length < KEPT && !judged.blocked.some((x) => blockedKey(x) === blockedKey(b))) judged.blocked.push(b);
+    add(judged.blocked, b);
+    if (spec === undefined) add(signIn.stopped, b);
   };
 
   /** What the guard in a page says (`TELL`). */
-  const told = (text: string): void => {
-    const b = spec?.blockUnsafe === true ? parseBlockedLine(text) : undefined;
+  const told = (text: string, context: string): void => {
+    const pass = o.signInKey !== undefined ? parsePassLine(text, o.signInKey) : undefined;
+    if (pass !== undefined) {
+      const from = contexts.get(context);
+      if (spec !== undefined || from === undefined) return;
+      if (pass.back) takeNamed(pass, from.frame); else named.push({ ...pass, ...from });
+      return;
+    }
+    // While a recipe signs in too: the page that says it may be gone, or no longer answer, by the time the sign-in fails.
+    const b = (spec ?? during)?.blockUnsafe === true ? parseBlockedLine(text) : undefined;
     if (b !== undefined) note(b);
   };
 
@@ -240,6 +272,19 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
     targets.set(sessionId, { type, ready, late: watched !== undefined });
   };
 
+  /** The oldest naming of this write, used up. `frame`: only one made there. */
+  const takeNamed = (w: { method: string; url: string }, frame?: string): Named | undefined => {
+    const i = named.findIndex((n) => n.method === w.method && n.url === w.url && (frame === undefined || n.frame === frame));
+    return i < 0 ? undefined : named.splice(i, 1)[0];
+  };
+
+  /** One more write to the app, if the sign-in has one left. */
+  const count = (): boolean => {
+    if (most === undefined || signIn.sent >= most) return false;
+    signIn.sent++;
+    return true;
+  };
+
   /** A write that leaves a page while a recipe signs in: who sent it, as far as the browser says so yet. */
   const begin = (id: string, r: { method: string; headers?: Record<string, string> }, to: string): void => {
     if (isSafe(r.method.toUpperCase())) return;
@@ -257,31 +302,46 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
     then?.();
   };
 
-  /** Is this the provider coming back to the app? It opens a page there, or is a call a person listed, and never what the deny list names. */
-  const comesBack = (rules: RequestGuardSpec, method: string, url: URL, opensPage: boolean): boolean =>
-    apps.includes(url.origin) && !rules.deniedPaths.some((d) => onPath(d.pattern, url.pathname))
-    && (opensPage || (rules.signInCalls ?? []).some((c) => c.method === method && onPath(c.path, url.pathname)));
+  /** May this write to one of the environment's addresses leave while a recipe signs in? Undefined: that can't be said yet, and `again` is called when it can. */
+  const partOfSignIn = (rules: RequestGuardSpec, p: Params, sessionId: string | undefined, asked: boolean, again: (asked: boolean) => void): boolean | undefined => {
+    const r = p['request'] as { method: string; url: string };
+    const method = r.method.toUpperCase();
+    const { origin, pathname } = new URL(r.url);
+    const opensPage = p['resourceType'] === 'Document';
+    const from = p['redirectedRequestId'] as string | undefined;
+    if (rules.deniedPaths.some((d) => onPath(d.pattern, pathname))) return false;
+    const listed = most !== undefined && (rules.signInCalls ?? []).some((c) => c.method === method && onPath(c.path, pathname));
+    if (from === undefined) {
+      const by = takeNamed({ method, url: r.url }, opensPage ? undefined : String(p['frameId'])); // a form may open its answer in another frame, or a new tab
+      if (by !== undefined) return listed || (sites.includes(origin) && by.origin === origin) || count();
+      // A page's guard is heard before the form it let go, which comes the same way. A call comes by another, so the page is asked first: by its answer, what it said before has been heard.
+      if (opensPage || asked) return false;
+      void send('Runtime.evaluate', { expression: '0' }, sessionId).catch(() => undefined).then(() => again(true));
+      return undefined;
+    }
+    // What an address sends on to itself, or one of the app's to another, is the write that was let go.
+    const before = letGo.get(from);
+    if (before === origin || (before !== undefined && apps.includes(before) && apps.includes(origin))) return true;
+    // The provider comes back to the app: it opens a page there, or is a call a person listed.
+    if (!apps.includes(origin) || !(opensPage || listed)) return false;
+    const chain = chains.get(String(p['networkId']));
+    if (chain !== undefined && chain.bySignIn === undefined) { chain.then = () => again(asked); return undefined; }
+    return chain?.bySignIn === true && (listed || count());
+  };
 
-  const paused = (p: Params, sessionId: string | undefined): void => {
+  const paused = (p: Params, sessionId: string | undefined, asked = false): void => {
     const r = p['request'] as { method: string; url: string; headers?: Record<string, string>; postData?: string; hasPostData?: boolean };
     const requestId = p['requestId'];
-    const from = p['redirectedRequestId'] as string | undefined;
-    const url = new URL(r.url);
-    const { origin } = url;
-    const id = String(p['networkId']);
-    if (spec === undefined && from === undefined) begin(id, r, origin);
-    // While a recipe signs in, the page's guard has judged what a page sends here itself, and with it what this address sends on to itself, or one of the app's to another.
-    const before = from === undefined ? undefined : letGo.get(from);
-    const seen = spec === undefined && (from === undefined || before === origin || (before !== undefined && apps.includes(before) && apps.includes(origin)));
+    const { origin } = new URL(r.url);
+    if (spec === undefined && p['redirectedRequestId'] === undefined && !asked) begin(String(p['networkId']), r, origin);
     const rules = spec ?? during;
-    let verdict: Judgement = seen || rules === undefined ? { go: true } : judgeRequest(rules, { method: r.method, url: r.url, headers: r.headers ?? {}, body: r.postData ?? (r.hasPostData === true ? null : undefined) });
-    if (!verdict.go && spec === undefined && rules !== undefined && comesBack(rules, r.method.toUpperCase(), url, p['resourceType'] === 'Document')) {
-      const chain = chains.get(id);
-      if (chain !== undefined && chain.bySignIn === undefined) { chain.then = () => paused(p, sessionId); return; }
-      if (chain?.bySignIn === true) verdict = { go: true };
+    let verdict: Judgement = rules === undefined ? { go: true } : judgeRequest(rules, { method: r.method, url: r.url, headers: r.headers ?? {}, body: r.postData ?? (r.hasPostData === true ? null : undefined) });
+    if (!verdict.go && spec === undefined) {
+      const part = partOfSignIn(rules!, p, sessionId, asked, (a) => paused(p, sessionId, a));
+      if (part === undefined) return;
+      if (part) { verdict = { go: true }; letGo.set(String(requestId), origin); }
     }
     if (verdict.go) {
-      if (spec === undefined) letGo.set(String(requestId), origin);
       if ('read' in verdict && verdict.read !== undefined && judged.reads.length < KEPT) judged.reads.push(verdict.read);
       void send('Fetch.continueRequest', { requestId }, sessionId).catch(() => undefined);
       return;
@@ -302,13 +362,16 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
       if (url?.startsWith('chrome-extension://') === true) void send('Runtime.runIfWaitingForDebugger', {}, id).catch(() => undefined);
       else attach(id, type, /^chrome(-untrusted)?:/.test(url ?? ''), m.params!['waitingForDebugger'] === true);
     } else if (m.method === 'Target.detachedFromTarget') targets.delete(String(m.params!['sessionId']));
-    else if (m.method === 'Fetch.requestPaused') paused(m.params!, m.sessionId);
+    else if (m.method === 'Runtime.executionContextCreated') {
+      const c = m.params!['context'] as { id: number; origin: string; auxData?: { frameId?: string } };
+      if (during !== undefined && spec === undefined && c.auxData?.frameId !== undefined) contexts.set(contextOf(m.sessionId, c.id), { frame: c.auxData.frameId, origin: c.origin });
+    } else if (m.method === 'Fetch.requestPaused') paused(m.params!, m.sessionId);
     else if (m.method === 'Network.requestWillBeSentExtraInfo') left(String(m.params!['requestId']), m.params!['headers'] as Record<string, string>);
     else if (m.method === 'Network.webSocketCreated') {
       const address = String(m.params!['url']);
       if (spec !== undefined && !socketMayOpen(spec, address)) gap(`the page opened a live connection (WebSocket) to ${new URL(address).pathname.slice(0, 200)} that this read-only browser could not stop, so something may have been changed through it`);
     }
-    else if (m.method === 'Runtime.bindingCalled' && m.params!['name'] === TELL) told(String(m.params!['payload']));
+    else if (m.method === 'Runtime.bindingCalled' && m.params!['name'] === TELL) told(String(m.params!['payload']), contextOf(m.sessionId, m.params!['executionContextId']));
   };
 
   /** Every target there is, set up. One that closed meanwhile needs nothing. */
@@ -331,9 +394,15 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
   }
 
   return {
+    limitSignIn(next) {
+      most = next;
+      return { sent: signIn.sent, stopped: [...signIn.stopped] };
+    },
     async arm(next) {
       const waiting = [...chains.values()];
       letGo.clear();
+      contexts.clear();
+      named = [];
       chains.clear();
       judged = nothing(); // what the sign-in was refused is no part of the work
       const first = spec === undefined;

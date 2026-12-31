@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { BlockedWrite, FixtureSpec, FixtureState, FixtureTransition } from '../core/driver.js';
 import type { JourneyStep } from '../control/types.js';
 import { GUARD_NAMES } from '../control/types.js';
+import { redactText } from '../replay/scrub.js';
 import { engine, policy, spyDriver, stepCtx } from './test-kit.js';
 
 // Writes the in-page guard refused before they left the browser: they are reported by the driver as `blockedWrites`, never as network
@@ -40,6 +41,24 @@ describe('writes the in-page guard refused', () => {
     // On a pod that only warns about read-only writes, the refusal still fails the step: nothing was written, and the step did not do what it said.
     const warned = await run(app([READ_ONLY]), click('Save'), { writePolicy: policy }, { flags: { unscopedWrites: 'warn' } });
     expect(warned.outcome.status).toBe('fail');
+  });
+
+  it('a write to an address of the environment that may be the sign-in provider’s says so, and where to put it, and never that a person may list the call as one that only reads', async () => {
+    const { outcome } = await run(app([{ ...READ_ONLY, path: '/v1/environment', site: 'https://api.login.test', onOpen: true }]), click('Save'), { writePolicy: policy });
+    expect(outcome.status).toBe('fail');
+    expect(outcome.writes[0]).toMatchObject({ path: '/v1/environment', site: 'https://api.login.test' });
+    const said = outcome.checks.filter((c) => c.status === 'fail').map((c) => JSON.stringify(c)).join();
+    expect(said).toContain('POST https://api.login.test/v1/environment');
+    expect(said).toMatch(/If https:\/\/api\.login\.test\/? is the sign-in provider’s, move it from the environment’s addresses to the recipe’s origins/);
+    expect(said).not.toContain('Calls that only read');
+  });
+
+  it('where to move the provider’s address comes first, so that a result cut at 300 characters still says it, however many calls were stopped', async () => {
+    const blocked = ['/v1/environment', '/v1/client', '/v1/client/sign_ins'].map((path) => ({ ...READ_ONLY, path, site: 'https://api.login.test', onOpen: true as const }));
+    const { outcome } = await run(app(blocked), click('Save'), { writePolicy: policy });
+    const actual = outcome.checks.filter((c) => c.status === 'fail').map((c) => redactText(c.actual ?? '', 300));
+    expect(actual.length).toBeGreaterThan(0);
+    for (const a of actual) expect(a).toMatch(/^If https:\/\/api\.login\.test\/? is the sign-in provider’s, move it from the environment’s addresses to the recipe’s origins\. /);
   });
 
   it('a denied call fails guard:denied-write with the reason, in a read-only and in a scoped step', async () => {

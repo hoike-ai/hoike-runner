@@ -80,7 +80,8 @@ export function writePrivateFile(file: string, text: string): void {
   const fresh = `${file}.${String(process.pid)}.new`;
   rmSync(fresh, { force: true });
   try {
-    writeFileSync(fresh, text, { mode: 0o600, flag: 'wx' });
+    // `flush`: on the disk before it takes the old one's place, so a computer that goes down leaves one of the two, whole.
+    writeFileSync(fresh, text, { mode: 0o600, flag: 'wx', flush: true });
     chmodSync(fresh, 0o600);
     renameSync(fresh, file);
   } finally {

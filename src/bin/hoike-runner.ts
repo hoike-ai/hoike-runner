@@ -12,12 +12,13 @@ import { loadSettings, settingsPathOf } from '../local/settings.js';
 import { hostPortsOf, inContainer, startHostForwarder, type HostAccess } from '../net/host-forwarder.js';
 import { askHidden, askShown, dropRetiredSessions, runSecretsCommand, warnMissingSecrets } from '../secrets/command.js';
 import { ownBrowsers } from '../medium/browser/own-browsers.js';
+import { madeAccountsOf, settleAccounts } from '../secrets/made-accounts.js';
 import { savedSessionsOf } from '../secrets/saved-sessions.js';
 import { liveSecrets } from '../secrets/live.js';
 import type { SecretStore } from '../secrets/store.js';
 import { serve } from '../serve/serve.js';
 import { appAnswers, findChrome, thisMachine } from '../start/preflight.js';
-import { startRunner, UPDATED, type Served } from '../start/start.js';
+import { ACCOUNT_EVERY_MS, startRunner, UPDATED, type Served } from '../start/start.js';
 import { describeError } from '../serve/describe-error.js';
 import { logBehind } from '../serve/stopped-log.js';
 import { takeAccount } from '../setup/account.js';
@@ -459,6 +460,17 @@ async function runServe(): Promise<number> {
   const savedSessions = config.keyType === 'customer' ? savedSessionsOf({ HOME: homedir(), ...process.env }) : undefined;
   // Its key's product isn't known here (it may serve a workspace): no session is deleted for a retired role, and none of another product's ever is.
   if (secrets !== undefined) dropRetiredSessions(savedSessions, undefined, await warnMissingSecrets(client, secrets, log), log);
+  // The values of test accounts that are no longer wanted go, as `hoike-runner start` has it.
+  const accounts = madeAccountsOf({ env: process.env });
+  const askAccount = async (): Promise<void> => {
+    try {
+      const inUse = accounts.inUse();
+      const { testAccounts } = await client.account({ inUse }, abort.signal);
+      if (testAccounts !== undefined) await settleAccounts(accounts, savedSessions, testAccounts, inUse, log);
+    } catch { /* asked again soon; a Hoʻike that doesn't answer, or refuses the key, is said by the claims */ }
+  };
+  const asking = config.keyType === 'customer' ? setInterval(() => { void askAccount(); }, ACCOUNT_EVERY_MS) : undefined;
+  if (asking !== undefined) void askAccount();
   try {
     await serve({
       hoikeUrl: config.url,
@@ -472,6 +484,7 @@ async function runServe(): Promise<number> {
     log(`stopped: ${describeError(err, secrets?.values())}`);
     return 1;
   } finally {
+    clearInterval(asking);
     await browsers.end();
     await hostAccess?.close();
   }

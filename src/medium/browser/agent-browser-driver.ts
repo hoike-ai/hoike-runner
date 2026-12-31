@@ -14,7 +14,7 @@ import type { EngineEvent } from '../../core/types.js';
 import type { InitScriptEvent } from './init-script-part.js';
 import type { BrowserAuthState } from '../../core/auth.js';
 import { RunnerSaid } from '../../core/runner-said.js';
-import type { ClosedReason, FieldKind, TypingGuard } from '../../core/driver.js';
+import type { ClosedReason, FieldKind, SignInWrites, TypingGuard } from '../../core/driver.js';
 import { loadNow, type Load } from '../../core/load.js';
 import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, DEFAULT_COMMAND_TIMEOUT_MS, SessionControl, VIEWPORT_PROBE, browserWords, originProbe,WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
 import { closeAndKill, type CloseAndKillResult } from './session-kill.js';
@@ -277,6 +277,13 @@ export class AgentBrowserDriver implements BrowserDriver {
   }) {
     this.toFront = opts.toFront;
     this.connectWall = opts.networkGuard;
+    if (opts.networkGuard !== undefined) {
+      this.limitSignIn = (most) => this.through(async () => {
+        const wall = await this.theWall();
+        if (wall === undefined) throw new Error('what the browser sends could not be watched');
+        return wall.limitSignIn(most);
+      });
+    }
     this.control = opts.control;
     this.bare = { cli: opts.cli, guardCli: opts.guardCli };
     const { textReader } = opts;
@@ -325,6 +332,7 @@ export class AgentBrowserDriver implements BrowserDriver {
 
   /** Present only when the driver can reach its browser beside the command line (`createAgentBrowserDriver`). See BrowserDriver.shownText. */
   shownText?: () => Promise<string[]>;
+  limitSignIn?: (most: number | undefined) => Promise<SignInWrites>;
 
   /** Present only when the driver was given a way to kill its browser (`createAgentBrowserDriver` gives one). See BrowserDriver.forceClose. */
   forceClose?: (reason?: ClosedReason) => Promise<{ how: 'closed' | 'killed' | 'gone' | 'not_killed'; detail?: string }>;
@@ -1326,6 +1334,8 @@ export interface AgentBrowserDriverOptions {
    * parts the caller chose. The wall holds a browser that signs in by a recipe to it (`NetworkGuardOptions.signingIn`).
    */
   requestGuard?: RequestGuardSpec;
+  /** For a browser that signs in by a recipe: the key its in-page guard was given. The wall lets go only what the guard names to it with this. */
+  signInKey?: string;
   /** The init script this browser is started with, assembled by the caller from its parts. Default: the dialog shim, and the request guard when one was given. */
   initScript?: AssembledInitScript;
   /** Seams for tests: the environment the commands run in, and the watchdog's times. */
@@ -1385,7 +1395,7 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
     guardCli,
     ...(guarded ? {
       networkGuard: async () => startNetworkGuard({
-        cdpUrl: await cdpUrl(), initScript: assembled.source, signingIn: opts.requestGuard,
+        cdpUrl: await cdpUrl(), initScript: assembled.source, signingIn: opts.requestGuard, signInKey: opts.signInKey,
         onLost: (died) => { if (control.closed === undefined) driver?.wallLost(died); },
       }),
     } : {}),

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { RequestGuardSpec } from '../../core/driver.js';
 import { AgentBrowserDriver } from './agent-browser-driver.js';
 import { AgentBrowserCli, AgentBrowserRefusedError, assertAllowedArgs, rawRefusal, type CliRunner } from './cli.js';
-import { BLOCKED_MARKER, allowDeniedScript, parseNewTabForm, parseNewTabFormCanceled, parseSentWrites, releaseScript, requestGuardScript, sentWritesScript, SIGN_IN_COOKIE, signInMarker, signInOverScript, signInScript, splitBlockedMessages, refusedScript, signInCallsMarker, unlistedSitesScript, waitsScript } from './request-guard.js';
+import { BLOCKED_MARKER, allowDeniedScript, TELL, parseNewTabForm, parseNewTabFormCanceled, parsePassLine, parseSentWrites, releaseScript, requestGuardScript, sentWritesScript, SIGN_IN_COOKIE, signInMarker, signInOverScript, signInScript, splitBlockedMessages, refusedScript, signInCallsMarker, unlistedSitesScript, waitsScript } from './request-guard.js';
 
 // The in-page request guard. The script is run here against a small fake page (a `vm` context with a fake window, fetch, XMLHttpRequest,
 // sendBeacon and document), and in a real Chrome by the opt-in integration test. What matters: a call the guard refuses never reaches the real
@@ -343,6 +343,31 @@ describe('the in-page request guard script', () => {
       expect([page.calls(), next.page.calls()]).toEqual([['POST /first'], []]);
       (page.window['document'] as { readyState?: string }).readyState = 'loading';
       expect(page.run(waitsScript())).toBe('');
+    });
+
+    it('names to the runner each write to the app that it lets go, as it goes and not before, and takes back a form that the page cancels', async () => {
+      const page = fakePage();
+      const told: string[] = [];
+      page.window[TELL] = (line: string) => { told.push(line); };
+      page.run(requestGuardScript(spec, 'k'));
+      const post = (u: string) => (page.window['fetch'] as Send)(u, { method: 'post' });
+      const passed = () => told.splice(0).flatMap((l) => parsePassLine(l, 'k') ?? []).map((p) => `${p.back ? '-' : '+'} ${p.method} ${p.url}`);
+      await expect(post('/early')).rejects.toThrow(/read-only/);
+      expect(passed()).toEqual([]);
+      page.run(signInScript('k'));
+      page.submit({ method: 'post', action: '/form' }, true);
+      await soon();
+      expect(passed()).toEqual([`+ POST ${ORIGIN}/form`, `- POST ${ORIGIN}/form`]);
+      await post('/session?a=1#top');
+      await (page.window['fetch'] as Send)('/read');
+      await post('https://elsewhere.example/x');
+      const waits = post('/second');
+      await soon();
+      expect(passed()).toEqual([`+ POST ${ORIGIN}/session?a=1`]);
+      page.run(releaseScript('k', 1));
+      await waits;
+      expect(passed()).toEqual([`+ POST ${ORIGIN}/second`]);
+      expect(parsePassLine(`guess + POST ${ORIGIN}/x`, 'k')).toBeUndefined();
     });
 
     it('a call a person listed waits for the runner, then passes uncounted until the sign-in ends; the page can’t let it go itself', async () => {

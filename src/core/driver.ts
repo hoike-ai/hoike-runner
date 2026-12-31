@@ -178,6 +178,11 @@ export interface RequestGuardSpec {
    * counted by the runner (`release(key, n)`), and nowhere else. Absent = none.
    */
   signInOrigins?: string[];
+  /**
+   * Of `origins`, those that the environment lists besides its apps' own and that the job's sign-in recipe doesn't name. A sign-in provider's put there by mistake is held to the app's rules, so
+   * a call stopped on one says its site. Absent = none.
+   */
+  otherOrigins?: string[];
   /** The calls to the app that a person said are part of signing in (`contract/sign-in-calls.ts`). They pass during the sign-in only, uncounted. Absent = none. */
   signInCalls?: Array<{ method: string; path: string }>;
 }
@@ -190,11 +195,14 @@ export interface BlockedWrite {
   /** `read-only`: the browser may not write at all. `denied`: this call is on the deny list (email, paid model or speech). */
   reason: 'read-only' | 'denied';
   why: string;
-  /** The site it was for, when a page of the sign-in sent it to one that the recipe doesn't name. */
+  /** The site it was for, when that is not one of the app's own: one that the recipe doesn't name, which a page of the sign-in sent it to, or one of `otherOrigins`. */
   site?: string;
   /** The page made this call when it opened, before any action on it (nothing had been clicked, typed or submitted since it opened or changed route). */
   onOpen?: true;
 }
+
+/** What a browser's network guard has let go and stopped since it started, while a recipe signs in. */
+export interface SignInWrites { sent: number; stopped: BlockedWrite[] }
 
 export interface ConsoleRead {
   messages: Array<{ level: string; text: string }>;
@@ -295,6 +303,8 @@ export interface BrowserDriver {
   close(): Promise<void>;
   /** A fill or type whose payload is `{{secret.name}}` types that secret (`src/secrets/named-secrets.ts`). Absent: such a step is refused. Every driver wrapper must forward it. */
   typesNamedSecrets?: true;
+  /** A step may use a mail's code or link (`{{inbox.code}}`, `{{inbox.link}}`): the same wall asks for it and uses it. Absent: such a step is refused. Every driver wrapper must forward it. */
+  readsMail?: true;
   /**
    * Optional capability: true when `text` written in a step may not go into the browser because it holds, in any form, the value of one of this runner's saved secrets; with `into`
    * (a field's ref, for a `type` that adds to it), also when it would make one together with what that field holds now. Yes or no only, never which secret: the step refuses
@@ -395,6 +405,11 @@ export interface BrowserDriver {
    * Every driver wrapper must forward it.
    */
   guardRequests?(spec: RequestGuardSpec): Promise<{ applied: boolean }>;
+  /**
+   * Optional capability: how many writes may reach the app while a recipe signs in, all told, whoever sends them. The calls that a person said are part of signing in are not among them.
+   * Undefined: no recipe is signing in, and nothing may. Until it is first told, that is so. Answers how many did reach it, and each write that was stopped. Every driver wrapper must forward it.
+   */
+  limitSignIn?(most: number | undefined): Promise<SignInWrites>;
   /**
    * Optional capability: lets the guard's deny list through (true) or holds it again (false), for one step that is explicitly
    * allowed to make such a call (`guards: {"denied-write": "off"}`). It never lifts a read-only browser. Every driver wrapper must forward it.
@@ -703,6 +718,12 @@ export class FixtureDriver implements BrowserDriver {
   async guardRequests(spec: RequestGuardSpec): Promise<{ applied: boolean }> {
     this.guardCalls.push(structuredClone(spec));
     return { applied: true };
+  }
+  /** Every limit a sign-in set, in order. */
+  readonly signInLimits: Array<number | undefined> = [];
+  async limitSignIn(most: number | undefined): Promise<SignInWrites> {
+    this.signInLimits.push(most);
+    return { sent: 0, stopped: [] };
   }
   async setDeniedAllowed(allowed: boolean): Promise<void> {
     this.deniedAllowedCalls.push(allowed);

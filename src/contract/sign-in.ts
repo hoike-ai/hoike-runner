@@ -1,15 +1,15 @@
 import { z } from 'zod';
-import { SECRET_REF, conditionSchema, refuseLayoutKinds, selectorSchema, stepIdSchema, stepWaitSchema, stepWhenSchema, targetLocatorSchema } from '../control/step-schema.js';
+import { INBOX_CODE, SECRET_REF, conditionSchema, refuseLayoutKinds, selectorSchema, stepIdSchema, stepWaitSchema, stepWhenSchema, targetLocatorSchema } from '../control/step-schema.js';
 import type { Condition, Selector, StepWait, StepWhen, TargetLocator } from '../control/types.js';
 import { originOf, originSchema, type SchemaOf } from './parts.js';
 import { MAX_CALLS, callLineSchema } from './calls.js';
 
 // How a job signs in: steps that NAME secrets. The runner looks each value up at the keystroke. There is no way to write a value
-// here: whatever a step types is a secret's name and nothing else, the user name too, and the steps that could hide one (`script`, `raw`, typing key by key) are not allowed.
+// here: whatever a step types is a secret's name, or the code mailed to a test account that a journey made, and nothing else, the user name too, and the steps that could hide one (`script`, `raw`, typing key by key) are not allowed.
 
 export const secretRef = (name: string): string => `{{secret.${name}}}`;
 
-const typedSecret = z.string().refine((s) => SECRET_REF.test(s), { message: 'a sign-in step types a named secret and nothing else, such as {{secret.owner_password}}: never the value itself' });
+const typedSecret = z.string().refine((s) => SECRET_REF.test(s) || s === INBOX_CODE, { message: 'a sign-in step types a named secret and nothing else, such as {{secret.owner_password}}, or the mailed code {{inbox.code}}: never the value itself' });
 
 const recipeEventSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('navigate'), payload: z.string().min(1).max(2000).refine((s) => !s.includes('{{') && !/^[a-z][a-z0-9+.-]*:\/\/[^/]*@/i.test(s), { message: 'an address in a sign-in recipe carries no secret' }) }).strict(),

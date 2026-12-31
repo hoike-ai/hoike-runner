@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { originOf, originSchema } from '../contract/parts.js';
+import { idSchema, originOf, originSchema } from '../contract/parts.js';
 import { MIN_SECRET_LENGTH } from '../contract/safety.js';
 import type { AcceptedSites } from '../contract/sign-in.js';
 import { STORE_KINDS, STORE_NAMES, SecureStoreError, storeOf, type StoreKind } from './secure-store.js';
@@ -21,6 +21,8 @@ import { STORE_KINDS, STORE_NAMES, SecureStoreError, storeOf, type StoreKind } f
 // A test account may have another password in another environment: `secrets set admin_password --environment Staging` keeps a second value, under the name and the environment's id:
 //                                                {"admin_password": "…", "admin_password@env_1": {"value": "…"}}
 // A job on that environment enters it; every other job enters the one with no environment.
+// The values of a test account that a journey is making wait beside those the role signs in with, under the account's id too (`made-accounts.ts`), until it has signed in:
+//                                                {"admin_password@env_1~acc_1": {"value": "…", "account": "acc_1"}}
 
 export interface NamedSecret {
   value: string;
@@ -33,6 +35,8 @@ export interface NamedSecret {
    * Absent: every product this computer runs jobs for.
    */
   products?: readonly string[];
+  /** The test account a journey made that it is a value of (its making's id). Absent: a person gave it. */
+  account?: string;
 }
 
 export interface SecretStore {
@@ -48,12 +52,13 @@ export class SecretsError extends Error {
 }
 
 export const SECRET_NAME = /^[a-z][a-z0-9_]{0,59}$/;
-/** What a value is kept under: its name, and for one environment's value the environment's id too. */
-const ENTRY = /^([a-z][a-z0-9_]{0,59})(?:@([A-Za-z0-9][A-Za-z0-9_.:-]{0,199}))?$/;
+/** What a value is kept under: its name, for one environment's value the environment's id too, and for one that is pending the id of its account. */
+const ENTRY = /^([a-z][a-z0-9_]{0,59})(?:@([A-Za-z0-9][A-Za-z0-9_.:-]{0,199})(?:~([A-Za-z0-9][A-Za-z0-9_.:-]{0,199}))?)?$/;
 export const entryOf = (name: string, environment?: string): string => (environment === undefined ? name : `${name}@${environment}`);
-export const nameOfEntry = (entry: string): { name: string; environment?: string } => {
-  const [, name = entry, environment] = ENTRY.exec(entry) ?? [];
-  return { name, ...(environment !== undefined ? { environment } : {}) };
+export const pendingEntryOf = (name: string, environment: string, account: string): string => `${entryOf(name, environment)}~${account}`;
+export const nameOfEntry = (entry: string): { name: string; environment?: string; pending?: string } => {
+  const [, name = entry, environment, pending] = ENTRY.exec(entry) ?? [];
+  return { name, ...(environment !== undefined ? { environment } : {}), ...(pending !== undefined ? { pending } : {}) };
 };
 export const ENV_PREFIX = 'HOIKE_SECRET_';
 export const ENV_SITES = 'HOIKE_SECRETS_SITES';
@@ -61,6 +66,9 @@ export const ENV_SITES = 'HOIKE_SECRETS_SITES';
 /** A secret whose value the computer's secure store keeps: the file holds where, and the sites. */
 export interface StoredSecret {
   store: StoreKind;
+  /** What the store keeps it under, when that isn't the entry's own name: a value that was pending stays where it was put. */
+  at?: string;
+  account?: string;
   origins?: readonly string[];
   sites?: readonly string[];
   products?: readonly string[];
@@ -74,11 +82,12 @@ const MAX_SITES = 5000;
 const sitesSchema = {
   origins: z.array(originSchema).min(1).max(MAX_SITES).optional(), sites: z.array(originSchema).min(1).max(MAX_SITES).optional(),
   products: z.array(z.string().min(1).max(200)).min(1).max(50).optional(),
+  account: idSchema.optional(),
 };
 const fileSchema = z.record(z.union([
   z.string(),
   z.object({ value: z.string(), ...sitesSchema }).strict(),
-  z.object({ store: z.enum(STORE_KINDS), ...sitesSchema }).strict(),
+  z.object({ store: z.enum(STORE_KINDS), at: z.string().regex(ENTRY).optional(), ...sitesSchema }).strict(),
 ]));
 
 export function secretStoreOf(secrets: Readonly<Record<string, string | NamedSecret>>): SecretStore {
@@ -109,8 +118,8 @@ export function parseSecretsFile(text: string, file: string): Record<string, Fil
   }
   const out: Record<string, FileEntry> = {};
   for (const [name, s] of Object.entries(parsed.data)) {
-    const where = typeof s === 'string' ? undefined : placesOf(s);
-    out[name] = typeof s === 'string' ? s : 'store' in s ? { store: s.store, ...where } : { value: s.value, ...where };
+    const rest = typeof s === 'string' ? undefined : { ...placesOf(s), ...accountOf(s) };
+    out[name] = typeof s === 'string' ? s : 'store' in s ? { store: s.store, ...(s.at !== undefined ? { at: s.at } : {}), ...rest } : { value: s.value, ...rest };
   }
   return out;
 }
@@ -121,12 +130,14 @@ export function fromStore(name: string, e: StoredSecret, env: NodeJS.ProcessEnv)
   const where = STORE_NAMES[e.store];
   if (store === undefined) throw new SecretsError(`The secret ${name} is kept in ${where}, which this runner can't reach here. Run it where you set it, or set ${name} again.`);
   let value: string | undefined;
-  try { value = store.get(name); } catch (err) {
+  try { value = store.get(e.at ?? name); } catch (err) {
     throw new SecretsError(err instanceof SecureStoreError ? `${err.message} If it is locked, unlock it and start the runner again.` : `The secret ${name} could not be read from ${where}.`);
   }
   if (value === undefined) throw new SecretsError(`The secret ${name} is not in ${where} any more. Set it again: hoike-runner secrets set ${name}`);
-  return { value, ...placesOf(e) };
+  return { value, ...placesOf(e), ...accountOf(e) };
 }
+
+const accountOf = (e: { account?: string | undefined }): Pick<NamedSecret, 'account'> => (e.account !== undefined ? { account: e.account } : {});
 
 /** Where a secret may be typed and for which products: everything of an entry but its value. */
 export const placesOf = (e: { origins?: readonly string[] | undefined; sites?: readonly string[] | undefined; products?: readonly string[] | undefined }): Pick<NamedSecret, 'origins' | 'sites' | 'products'> => ({
@@ -152,14 +163,16 @@ export function acceptedFor(entry: string, s: Pick<NamedSecret, 'origins' | 'sit
 /**
  * The secrets a job on `at` may use, each under its name: its environment's own value, else the one for any environment. One bound to other products, or saved for another
  * environment only, reads as not saved, through the same lookup as a name nobody saved. Every value stays in `values()`, so redaction still takes out all of them.
+ * In a job that makes a test account (`making`), the account's own two names are its values alone, pending or in use already: never what the role signs in with now.
  * With no `at` (Claude using this runner directly, where no job names a product or an environment), the values for any environment.
  */
-export function secretsAt(store: SecretStore, at?: { product: string; environment: string; accepted?: AcceptedSites | undefined }): SecretStore {
+export function secretsAt(store: SecretStore, at?: { product: string; environment: string; accepted?: AcceptedSites | undefined; making?: { id: string; names: readonly string[] } | undefined }): SecretStore {
   const get = (name: string): NamedSecret | undefined => {
     if (at === undefined) return store.get(name);
-    for (const entry of [entryOf(name, at.environment), name]) {
+    const its = at.making?.names.includes(name) === true ? at.making.id : undefined;
+    for (const entry of its !== undefined ? [pendingEntryOf(name, at.environment, its), entryOf(name, at.environment)] : [entryOf(name, at.environment), name]) {
       const s = store.get(entry);
-      if (s === undefined || s.products?.includes(at.product) === false) continue;
+      if (s === undefined || s.products?.includes(at.product) === false || (its !== undefined && s.account !== its)) continue;
       const accepted = acceptedFor(entry, s, at.accepted);
       return accepted.length === 0 ? s : { ...s, origins: [...new Set([...confirmedOf(s), ...accepted])] };
     }
@@ -242,7 +255,9 @@ export function loadSecrets(env: NodeJS.ProcessEnv, readFile?: (path: string) =>
     try { text = read(where.path); } catch (err) {
       if (err instanceof SecretsError) throw err;
       // The usual file is there only once a secret was set.
-      if (!(where.ownFolder && (err as NodeJS.ErrnoException).code === 'ENOENT')) throw new SecretsError(`The secrets file ${where.path} could not be read.`);
+      const missing = (err as NodeJS.ErrnoException).code === 'ENOENT';
+      if (missing && !where.ownFolder) throw new SecretsError(`The secrets file ${where.path} is not there. If the path is right and the file is new, make it first, holding {} and readable by you only (chmod 600).`);
+      if (!missing) throw new SecretsError(`The secrets file ${where.path} could not be read.`);
     }
   }
   if (text !== undefined) for (const [name, e] of Object.entries(parseSecretsFile(text, file!))) out[name] = isStored(e) ? fromStore(name, e, env) : e;

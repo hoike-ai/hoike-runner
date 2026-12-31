@@ -26,6 +26,8 @@ export interface ClassifiedRequest {
   blocked?: boolean;
   /** Why Hoʻike stopped it, when it was the in-page request guard: `this browser is read-only`, or the deny list's reason. */
   why?: string;
+  /** The site it was for, when that is one the environment lists besides its apps' own, in a job that signs in with a recipe that doesn't name it. */
+  site?: string;
   /** Set when the in-page guard stopped it for being on the deny list (a call that emails people or pays for a model), as opposed to the browser being read-only. */
   denied?: true;
   /**

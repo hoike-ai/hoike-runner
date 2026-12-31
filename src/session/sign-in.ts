@@ -3,15 +3,16 @@ import { originOf } from '../contract/parts.js';
 import type { Job } from '../contract/job.js';
 import { addressVerdict, type RunnerKeyType } from '../contract/safety.js';
 import { secretsNamed, sitesTypedOn, type SignIn } from '../contract/sign-in.js';
-import { blockedCallsWords } from '../contract/sign-in-calls.js';
-import { secretNameIn } from '../control/step-schema.js';
+import { blockedCallsWords, providerCallsWords } from '../contract/sign-in-calls.js';
+import { inboxWantIn, secretNameIn } from '../control/step-schema.js';
 import type { DeviceSpec, JourneyStep } from '../control/types.js';
-import type { BrowserDriver } from '../core/driver.js';
+import type { BlockedWrite, BrowserDriver, SignInWrites } from '../core/driver.js';
 import { forwardOptional } from '../medium/browser/forward.js';
 import { PROVIDER, READ_ONLY, SIGN_IN_COOKIE, SOCKET, UNLISTED_SITE, refusedScript, releaseScript, signInCallsMarker, signInMarker, signInScript, signInWhereScript, unlistedSitesScript, waitsScript } from '../medium/browser/request-guard.js';
 import { withSemanticSig } from '../medium/browser/semantic-sig.js';
 import { withSettleOnNavigate } from '../medium/browser/settle.js';
 import { plainAddresses } from '../net/refused-address.js';
+import { scrubUrl } from '../replay/scrub.js';
 import { isGuardRefusal, withOriginGuard } from '../screens/origin-guard.js';
 import { ranOutOfTime } from './stopped.js';
 import { createStepEngine, evaluateStory } from '../steps/engine.js';
@@ -25,7 +26,9 @@ import { abortableSleep } from '../steps/wait.js';
 // Signs in with a job's recipe: the same step engine as everything else, in a browser that only Hoʻike has touched. The steps name secrets, and the
 // browser's wall (`secrets/named-secrets.ts`) types them. A sign-in is usually a POST to the app itself, which a read-only browser refuses, so the runner lets the sign-in's own writes
 // through, counted, with the browser's own key (`request-guard.ts`): none before a secret is typed, then one for each secret typed and one for the page the
-// sign-in comes back to. Nothing else a recipe does may write on the app, on any runner: an agent can save a recipe, and its other steps would change data where nothing may. The calls a
+// sign-in comes back to. A mailed code counts twice: many pages send it by themselves as its last digit goes in, and others wait for a click. The browser's network guard keeps the
+// count (`limitSignIn`), so it holds for what no page's guard sees too, and for a write the provider sends back to the app. Nothing else a recipe does may write on the app, on any
+// runner: an agent can save a recipe, and its other steps would change data where nothing may. The calls a
 // person said are part of signing in (`calls`) pass all through it and aren't counted. What goes to the recipe's sign-in site itself (the identity provider) is not limited.
 
 /** The sign-in did not work. The message is for a person, and holds no secret. `cause`: the browser's own error, for this computer's log alone. */
@@ -35,13 +38,16 @@ export class SignInFailed extends Error {
 
 /** The browser could not go on at a step of the sign-in. `cause` is its error, whose words are never shown: `browserStopped` says what stalled. */
 export class SignInStepStopped extends Error {
-  constructor(readonly step: number, override readonly cause: unknown) { super(`the sign-in stopped at step ${String(step)}`); this.name = 'SignInStepStopped'; }
+  constructor(readonly step: number, override readonly cause: unknown, /** The calls that were stopped on the way, in words. */ readonly calls: string) { super(`the sign-in stopped at step ${String(step)}`); this.name = 'SignInStepStopped'; }
 }
 
 const NAMES_NO_SECRET = 'this sign-in recipe types no named secret, so it is not a sign-in. Save one that types the test user name and password by name, such as {{secret.owner_password}}';
 
+/** A mailed code among what a sign-in typed. No secret is named so. */
+const MAILED_CODE = 'the mailed code';
+
 /** Who the refusal below tells what to run: the product a job from Hoʻike is for. Absent: Claude used this runner directly, and no role of Hoʻike's is there to name. */
-export interface SignInFor { product?: string | undefined }
+export interface SignInFor { product?: string | undefined; /** The job can ask Hoʻike for the code mailed to its test account. */ readsMail?: boolean | undefined }
 
 /**
  * Why this runner cannot sign in as the job asks, said before any browser opens, or undefined. A customer's runner holds its own secrets; Hoʻike's own is given them with the job.
@@ -52,6 +58,7 @@ export interface SignInFor { product?: string | undefined }
 export function cannotSignIn(job: { signIn: SignIn; target: Pick<Job['target'], 'baseUrl'> }, keyType: RunnerKeyType, secrets: SecretStore | undefined, by: SignInFor = {}): string | undefined {
   const { signIn } = job;
   if (signIn.how !== 'recipe') return undefined;
+  if (by.readsMail !== true && signIn.steps.some((s) => inboxWantIn(s.event) !== undefined)) return 'this sign-in asks for a mailed code ({{inbox.code}}), and no mail can be read here: only a job from Hoʻike has a test inbox';
   const names = secretsNamed(signIn);
   if (names.length === 0) return NAMES_NO_SECRET;
   if (keyType === 'hosted' && secrets === undefined) return 'Hoʻike\'s own runner cannot sign in here: it was given no test sign-in for this job. Run this on your own runner, which keeps the secrets';
@@ -171,7 +178,7 @@ function unlistedSitesWords(sites: readonly string[]): string {
   const named = sites.filter((s) => originOf(s) === s).slice(0, 3);
   if (named.length === 0) return '';
   const one = named.length === 1;
-  return ` The sign-in page tried to send to ${named.join(', ')}, which the recipe doesn’t name, and Hoʻike stopped it. If ${one ? 'that site is' : 'those sites are'} part of signing in, add ${one ? 'it' : 'them'} to the recipe's origins.`;
+  return ` The sign-in page tried to send to ${named.join(' and ')} but the recipe doesn’t name ${one ? 'it' : 'them'}, so Hoʻike stopped it. If ${one ? 'that site is' : 'those sites are'} part of signing in, add ${one ? 'it' : 'them'} to the recipe's origins.`;
 }
 
 /** How the page was shown: a phone's size in Chrome is not that phone's own browser, and the reason must not read as if it were. */
@@ -209,6 +216,7 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   const engine = deps.engine ?? createStepEngine();
   const raw = deps.driver;
 
+  const notHeld = (): SignInFailed => new SignInFailed('The sign-in was stopped: the page could not be held to reading.');
   /** What the app was let be sent so far, and whether the sign-in was sent at all: only then does anything that waits go. */
   let spent = 0;
   let under = false;
@@ -220,6 +228,7 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   /** Tells the app's pages to come, as they start, that a sign-in is under way. Without it their writes are refused, never let through, so a failure costs the sign-in at most. */
   const mark = async (on: boolean, over = false): Promise<void> => {
     under = on;
+    await hold(over);
     const next = on ? 'under' : hasCalls && !over ? 'calls' : 'off';
     if (marked === next) return;
     marked = next;
@@ -238,19 +247,22 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   };
   /** Any other key than the browser's own ends it. A hold that did not happen ends the sign-in: the page could still write. Answers whether this is a page of the sign-in site. */
   const holdToReads = async (): Promise<boolean> => {
-    const stopped = new SignInFailed('The sign-in was stopped: the page could not be held to reading.');
-    if (raw.reviewBatch === undefined) throw stopped;
+    if (raw.reviewBatch === undefined) throw notHeld();
     // The batch answers `{ ok: false }` when the page's script fails, and throws only when the whole command does. The guard answers `false` when it holds.
     let answers: Awaited<ReturnType<NonNullable<BrowserDriver['reviewBatch']>>>;
-    try { answers = await raw.reviewBatch([{ kind: 'eval', script: signInScript('') }, { kind: 'eval', script: signInWhereScript() }]); } catch { throw stopped; }
+    try { answers = await raw.reviewBatch([{ kind: 'eval', script: signInScript('') }, { kind: 'eval', script: signInWhereScript() }]); } catch { throw notHeld(); }
     const [held, where] = answers;
-    if (held?.ok !== true || held.value !== false) throw stopped;
+    if (held?.ok !== true || held.value !== false) throw notHeld();
     return where?.ok === true && where.value === PROVIDER;
   };
   // One write for each different secret typed, so a recipe cannot click "Delete" and type again to earn a second. And one for the page the sign-in comes back to.
   const typedNames = new Set<string>();
   const earned = new Set<string>();
   const limit = (): number => earned.size + 1;
+  /** Holds the whole browser to what the sign-in may write now, whatever sends it. `over`: it is done. Answers what was sent and stopped so far. */
+  const hold = async (over = false): Promise<SignInWrites> => {
+    try { return await raw.limitSignIn!(over ? undefined : under ? limit() : 0); } catch { throw notHeld(); }
+  };
   /**
    * What waits in the page, asked before a look at it. Only this may go once that look shows the sign-in unfinished: by then the browser may be on the page the sign-in came back to, whose
    * own writes nobody has looked at. Undefined: nothing may go.
@@ -262,14 +274,22 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   };
   /** Lets go what the page was waiting to send to the app at `seen`: the sign-in's calls, and the rest as far as the count allows. */
   const release = async (seen: string | undefined): Promise<void> => {
+    if (seen === undefined) return;
+    spent = Math.max(spent, (await hold()).sent); // what the provider sent back is among them
     const left = under ? Math.max(0, limit() - spent) : 0;
-    if (seen === undefined || (left === 0 && !hasCalls)) return;
+    if (left === 0 && !hasCalls) return;
     const went = await ask(releaseScript(deps.key, left, seen));
     if (typeof went === 'number') spent += went;
   };
   const beforeAction = async (event: Parameters<BrowserDriver['dispatch']>[0]): Promise<void> => {
     const name = secretNameIn(event);
     if (name !== undefined) typedNames.add(name);
+    if (inboxWantIn(event) !== undefined && !earned.has(MAILED_CODE)) {
+      earned.add(MAILED_CODE);
+      typedNames.add(`${MAILED_CODE} sent by a click`);
+      await letThrough();
+      return;
+    }
     const fresh = [...typedNames].filter((n) => !earned.has(n));
     if ((event.kind === 'click' || event.kind === 'press') && fresh.length > 0) {
       for (const n of fresh) earned.add(n);
@@ -313,6 +333,8 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   /** The app's own writes a read-only browser stopped: a person may say one is part of signing in. The rest is what the job's rules never allow. */
   const stoppedCalls = new Set<string>();
   const refusedWrites = new Set<string>();
+  /** Those to a site that may be the provider's (`otherOrigins`), as `POST /path`, each with its site. */
+  const providerCalls = new Map<string, string>();
   /** Sites a page of the sign-in tried to send to, and the recipe doesn't name. */
   const unlistedSites = new Set<string>();
   const context = (budgetMs: number): StepContext => ({
@@ -321,12 +343,28 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
     // It is not the app that is on trial here, only whether it lets this person in: `doneWhen` says so.
     guards: { 'no-change': 'off', 'console-error': 'off', 'failed-request': 'off' },
   });
-  /** What was stopped on the way, in words. What the page is still waiting to send is stopped now, and named too. */
+  const stoppedWrite = (b: BlockedWrite): void => {
+    if (b.method === SOCKET) return;
+    if (b.why === UNLISTED_SITE && b.site !== undefined) unlistedSites.add(b.site);
+    else if (b.why === READ_ONLY && b.site !== undefined) providerCalls.set(`${b.method} ${scrubUrl(b.path)}`, b.site); // the provider's ids are in it
+    else (b.why === READ_ONLY ? stoppedCalls : refusedWrites).add(`${b.method} ${b.path}`);
+  };
+  /** What was stopped on the way as far as the runner's own connection to the browser heard, in words. It asks no page, so it can be asked of a browser that no longer answers. */
+  const heard = async (): Promise<string> => {
+    for (const b of (await hold(true).catch(() => undefined))?.stopped ?? []) stoppedWrite(b); // a browser that is gone names none, and the reason stands
+    return unlistedSitesWords([...unlistedSites]) + providerCallsWords(providerCalls) + blockedCallsWords([...stoppedCalls]) + other();
+  };
+  /** The same, and what the page is still waiting to send, which is stopped now. */
   const told = async (): Promise<string> => {
     await ask(signInScript(''));
-    try { for (const c of JSON.parse(String(await ask(refusedScript()) ?? '[]')) as unknown[]) if (typeof c === 'string') stoppedCalls.add(c); } catch { /* the page named none */ }
+    try {
+      for (const c of JSON.parse(String(await ask(refusedScript()) ?? '[]')) as unknown[]) {
+        const [, method, site, path] = typeof c === 'string' ? /^(\S+) (https?:\/\/[^/]+)?(\/.*)$/.exec(c) ?? [] : [];
+        if (method !== undefined && path !== undefined) stoppedWrite({ method, path, reason: 'read-only', why: READ_ONLY, ...(site !== undefined ? { site } : {}) });
+      }
+    } catch { /* the page named none */ }
     try { for (const s of JSON.parse(String(await ask(unlistedSitesScript()) ?? '[]')) as unknown[]) if (typeof s === 'string') unlistedSites.add(s); } catch { /* the page named none */ }
-    return unlistedSitesWords([...unlistedSites]) + blockedCallsWords([...stoppedCalls]) + other();
+    return heard();
   };
   const other = (): string => (refusedWrites.size > 0 ? ` The page also tried something this job does not allow: ${[...refusedWrites].slice(0, 3).join(', ')}.` : '');
 
@@ -335,7 +373,7 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   let clicked: StepOutcome | undefined;
   if (recipe.steps[0]!.event.kind !== 'navigate') await driver.open(target.baseUrl);
   for (const [i, s] of recipe.steps.entries()) {
-    if (deps.signal?.aborted === true) throw new SignInFailed('The sign-in was stopped.');
+    if (deps.signal?.aborted === true) throw new SignInFailed(`The sign-in was stopped.${await heard()}`);
     const step = s as JourneyStep;
     looking = true;
     waited = undefined;
@@ -345,15 +383,11 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
     try {
       o = await engine.execute(step, context(stepBudgetMs(step, undefined)));
     } catch (err) {
-      if (isGuardRefusal(err)) throw new SignInFailed(`The sign-in did not work at step ${String(i + 1)}: ${plainAddresses((err as Error).message)}`);
-      throw new SignInStepStopped(i + 1, err);
+      if (isGuardRefusal(err)) throw new SignInFailed(`The sign-in did not work at step ${String(i + 1)}: ${plainAddresses((err as Error).message)}${await heard()}`);
+      throw new SignInStepStopped(i + 1, err, await heard());
     }
-    if (o.status === 'fail' && stalled !== undefined) throw new SignInStepStopped(i + 1, stalled.err);
-    for (const b of o.observation?.blockedWrites ?? []) {
-      if (b.method === SOCKET) continue;
-      if (b.why === UNLISTED_SITE && b.site !== undefined) unlistedSites.add(b.site);
-      else (b.why === READ_ONLY ? stoppedCalls : refusedWrites).add(`${b.method} ${b.path}`);
-    }
+    for (const b of o.observation?.blockedWrites ?? []) stoppedWrite(b);
+    if (o.status === 'fail' && stalled !== undefined) throw new SignInStepStopped(i + 1, stalled.err, await heard());
     if (o.event?.kind === 'click' && o.status !== 'skipped') clicked = o;
     if (o.status === 'fail') {
       const unanswered = await unansweredClick(clicked === o && actionError === undefined ? o : undefined, o.after, raw, deps.device);

@@ -28,6 +28,8 @@ export interface Doing {
   /** The role that signs in, and the step of the sign-in it was at, from 1. */
   role?: string | undefined;
   step?: number | undefined;
+  /** What a sign-in says of the calls that were stopped on the way, as sentences. */
+  calls?: string | undefined;
   /** What was being done to the page (`Watch.where`). */
   action?: string | undefined;
   keyType?: RunnerKeyType | undefined;
@@ -125,7 +127,7 @@ export function browserStopped(err: unknown, doing: Doing): BrowserStopped {
   const { why, waited, net } = cause(err, took);
   const after = waited === undefined && took >= 1000 ? ` after ${seconds(took)}` : '';
   const again = hosted ? 'Run it again, and tell Hoʻike if it keeps happening.' : undefined;
-  const tell = (...parts: Array<string | undefined>): BrowserStopped => new BrowserStopped(phase, parts.filter((p) => p !== undefined).join(' ').slice(0, 500), err);
+  const tell = (...parts: Array<string | undefined>): BrowserStopped => new BrowserStopped(phase, parts.filter((p) => p !== undefined).join(' ').slice(0, 500) + (doing.calls ?? ''), err);
 
   // The numbers are said of any stop. Only a wait that ran out on a very busy computer is put down to it, in what to try.
   // A page that was given up on has the numbers of when it stalled.

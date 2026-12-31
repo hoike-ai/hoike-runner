@@ -1,4 +1,5 @@
 import type { BrowserDriver } from '../core/driver.js';
+import { inboxWantIn } from '../control/step-schema.js';
 import { RunnerSaid } from '../core/runner-said.js';
 import { forwardOptional } from '../medium/browser/forward.js';
 import { isAllowedUrl, rawAddressPositions, resolveNavigateTarget, resolveRawAddress } from '../net/origin.js';
@@ -131,6 +132,8 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
     dispatch: async (event) => {
       if (event.kind === 'navigate') {
         forget();
+        // A mail's link is known only to the wall below, which holds it to the environment's own addresses. Where it led is judged by the next read, as after any navigation.
+        if (inboxWantIn(event) !== undefined) { lastUrl = undefined; return inner.dispatch(event); }
         const target = resolveNavigateTarget(event.payload, baseUrl);
         if (!isAllowedUrl(target, allowedOrigins)) throw new OutsideEnvironmentError('navigating to', target);
         refused(`navigating to "${withoutQuery(target)}"`, target);

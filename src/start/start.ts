@@ -1,6 +1,7 @@
 import { platform, arch } from 'node:os';
 import { loadSettings, settingsPathOf } from '../local/settings.js';
 import { dropForgottenSessions, dropRetiredSessions, warnMissingSecrets } from '../secrets/command.js';
+import { madeAccountsOf, settleAccounts, type MadeAccounts } from '../secrets/made-accounts.js';
 import { savedSessionsOf, type SavedSessions } from '../secrets/saved-sessions.js';
 import { liveSecrets } from '../secrets/live.js';
 import type { SecretStore } from '../secrets/store.js';
@@ -19,7 +20,7 @@ import { LOOK_EVERY_MS, type HeldJob, type Taken } from './requests.js';
 type Client = ServeOptions['client'] & { signInNames?: RunnerClient['signInNames']; account?: RunnerClient['account'] };
 
 /** How often each product's Hoʻike is asked what the account says of it. Well within the time Hoʻike keeps what a runner says of why it takes no work. */
-const ACCOUNT_EVERY_MS = 30_000;
+export const ACCOUNT_EVERY_MS = 30_000;
 
 export interface StartDeps {
   argv: readonly string[];
@@ -168,8 +169,9 @@ export async function startRunner(deps: StartDeps): Promise<number> {
   const concurrency = products[0]!.options.config.concurrency;
   const pool = new Pool(concurrency);
   const savedSessions = deps.savedSessions ?? savedSessionsOf(env);
+  const accounts = madeAccountsOf({ env });
   // One executor for every product: a job sees only its own product's secrets (`secretsAt`, in the executor), whichever loop claimed it.
-  const execute = deps.execute ?? makeExecutor({ keyType: 'customer', version: deps.version, env, settings: loaded.settings, secrets, log, logFile: deps.logFile, maxSessions: concurrency, ...(savedSessions !== undefined ? { savedSessions } : {}), ...deps.executor });
+  const execute = deps.execute ?? makeExecutor({ keyType: 'customer', version: deps.version, env, settings: loaded.settings, secrets, accounts, log, logFile: deps.logFile, maxSessions: concurrency, ...(savedSessions !== undefined ? { savedSessions } : {}), ...deps.executor });
   if (secrets.names().length > 0) log(`secrets by name: ${secrets.names().join(', ')}`);
   if (deps.products !== undefined) log(`Hoʻike runner ${deps.build ?? deps.version}. Serving ${products.map((p) => `${p.name} (${p.options.app.origin})`).join(', ')} in ${chrome.path}.`);
 
@@ -191,7 +193,7 @@ export async function startRunner(deps: StartDeps): Promise<number> {
     for (const line of lines) log(`${p.prefix}${line}`);
     if (lines.length > 0) reload();
   };
-  const shared: Shared = { pool, execute, savedSessions, secrets, chromePath: chrome.path, signal: all.signal, track, takeAccount };
+  const shared: Shared = { pool, execute, savedSessions, accounts, secrets, chromePath: chrome.path, signal: all.signal, track, takeAccount };
 
   // Every loop still going (one being drained among them), and the one serving each product now.
   const going = new Set<Promise<number>>();
@@ -327,6 +329,7 @@ interface Shared {
   pool: Pool;
   execute: JobExecutor;
   savedSessions: SavedSessions | undefined;
+  accounts: MadeAccounts;
   secrets: SecretStore;
   chromePath: string;
   signal: AbortSignal;
@@ -369,7 +372,9 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
     if (inner.account === undefined || looping.aborted) return;
     try {
       const asOf = Date.now();
-      const { product: now, ownSessions } = await inner.account(waitingFor, looping);
+      const inUse = shared.accounts.inUse(productId);
+      const { product: now, ownSessions, testAccounts } = await inner.account({ waitingFor, inUse }, looping);
+      if (testAccounts !== undefined) await settleAccounts(shared.accounts, shared.savedSessions, testAccounts, inUse, log);
       if (now === undefined || looping.aborted) return;
       if (ownSessions !== undefined) dropForgottenSessions(shared.savedSessions, now.id, ownSessions, asOf, log);
       await shared.takeAccount(product, now);
@@ -382,6 +387,7 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
     events: (lease, events) => inner.events(lease, events),
     ...(inner.session ? { session: inner.session.bind(inner) } : {}),
     ...(inner.ownSignIn ? { ownSignIn: inner.ownSignIn.bind(inner) } : {}),
+    ...(inner.inbox ? { inbox: inner.inbox.bind(inner) } : {}),
     ...(inner.sendPicture ? { sendPicture: inner.sendPicture.bind(inner) } : {}),
     ...(inner.release ? { release: inner.release.bind(inner) } : {}),
     claim: async (req, signal) => {

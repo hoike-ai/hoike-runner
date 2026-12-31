@@ -22,6 +22,9 @@ import { openSessionBrowser, type SessionDriverFactory } from './browser.js';
 const PASSWORD = 'correct-horse/9 &c';
 const post = (url: string, then = ''): string => `await fetch('${url}',{method:'POST'});${then}`;
 
+/** An id the provider gives a sign-in, as it stands in its calls. */
+const ATTEMPT = 'sia_2kQ7vXw9LmN4pRt8YzB3cDf6GhJ';
+
 describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () => {
   const priv = privateAgentBrowserEnv();
   const made: Array<{ session: string; driver: ReturnType<typeof createAgentBrowserDriver> }> = [];
@@ -96,6 +99,8 @@ describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () 
         return page(`<h1>Shop</h1><button onclick="${send(`${provider}/orders`)}">Order</button><button onclick="${send(`${other}/sent-on`)}">Order elsewhere</button>`
           + `<form method="post" action="${other}/sent-on-form" target="f"><button>Order by form</button></form><iframe name="f" src="${searchParams.get('frame') ?? 'about:blank'}"></iframe><a href="${provider}/login?next=${encodeURIComponent(`${app}/callback`)}">Continue</a>`);
       }
+      // The provider's own calls come from the app's page: one as it opens, and one for the user name, before it asks for the password.
+      if (path === '/embedded') return page(`<h1>Sign in</h1><div id="f"><label>User name <input></label><button id="go">Next</button></div><script>fetch('${provider}/v1/environment',{method:'POST',mode:'no-cors'}).catch(()=>{});document.getElementById('go').onclick=async()=>{await fetch('${provider}/v1/client/sign_ins',{method:'POST',mode:'no-cors'});await fetch('${provider}/v1/client/sign_ins/${ATTEMPT}/attempt',{method:'POST',mode:'no-cors'});document.getElementById('f').innerHTML='<label>Password <input type="password"></label><button>Sign in</button>'}</script>`);
       if (path === '/own-login') return page(`<h1>Sign in</h1><button onclick="fetch('/delete',{method:'POST'}).catch(()=>{})">Delete everything</button><a href="${provider}/login?next=${encodeURIComponent(`${app}/callback`)}">Continue</a>`);
       page((req.headers.cookie ?? '').includes('sid=1') ? `<h1>Hello</h1><script>fetch('/late',{method:'POST'}).catch(()=>{})</script>` : '<h1>Who are you?</h1>');
     });
@@ -113,10 +118,10 @@ describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () 
   }, 60_000);
 
   /** `listed`: the environment's addresses besides the app's. `origins`: the sites the recipe names. */
-  const signIn = async (first: unknown[], calls?: string[], { listed = [], origins = [provider] }: { listed?: string[]; origins?: string[] } = {}): Promise<string> => {
-    const createDriver: SessionDriverFactory = (session, o) => { const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript, requestGuard: o.requestGuard }); made.push({ session, driver }); return driver; };
+  const signIn = async (first: unknown[], calls?: string[], { listed = [], origins = [provider], kind = 'journey' }: { listed?: string[]; origins?: string[]; kind?: 'journey' | 'session' } = {}): Promise<string> => {
+    const createDriver: SessionDriverFactory = (session, o) => { const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, ...o }); made.push({ session, driver }); return driver; };
     const job = {
-      contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 100, secrets: ['password', 'username'],
+      contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind, capture: 'light', maxSeconds: 100, secrets: ['password', 'username'],
       target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging' }, baseUrl: `${app}/`, baseUrls: { web: `${app}/` }, allowedOrigins: [app, ...listed], refusedHosts: [] },
       signIn: { how: 'recipe', role: 'member', origins, ...(calls !== undefined ? { calls } : {}), doneWhen: [{ kind: 'text', contains: 'Hello' }],
         steps: [...first, { event: { kind: 'fill', payload: '{{secret.password}}' }, targetName: 'Password' }, { event: { kind: 'click' }, targetName: 'Sign in', locator: { role: 'button' } }] },
@@ -132,7 +137,7 @@ describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () 
   };
   /** Opens a page, once signed in, that writes to the listed address, and answers what the guard stopped. */
   const ordersIn = async (over: object, deps: object, open = `${app}/orders`): Promise<string[]> => {
-    const createDriver: SessionDriverFactory = (session, o) => { const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript, requestGuard: o.requestGuard }); made.push({ session, driver }); return driver; };
+    const createDriver: SessionDriverFactory = (session, o) => { const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, ...o }); made.push({ session, driver }); return driver; };
     const job = {
       contract: CONTRACT_VERSION, jobId: 'job_2', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 100, secrets: [],
       target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging' }, baseUrl: `${app}/`, baseUrls: { web: `${app}/` }, allowedOrigins: [app, provider], refusedHosts: [] },
@@ -145,7 +150,7 @@ describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () 
     await new Promise((r) => setTimeout(r, 700));
     const seen = await b.driver.endObservation!();
     expect(b.writePolicy.classify('POST', `${provider}/orders`)).toBe('write');
-    return (seen.blockedWrites ?? []).map((w) => `${w.method} ${w.path}: ${w.why}`);
+    return (seen.blockedWrites ?? []).map((w) => `${w.method} ${w.site ?? ''}${w.path}: ${w.why}`);
   };
   const login = (next: string) => ({ event: { kind: 'navigate', payload: `${provider}/login?next=${encodeURIComponent(next)}` } });
   const goTo = (payload: string) => ({ event: { kind: 'navigate', payload } });
@@ -171,11 +176,30 @@ describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () 
     expect(heard('provider')).toEqual(['/moved', '/moved-here']);
   }, 100_000);
 
+  it('a provider that the environment lists and the recipe doesn’t name: the live session that can’t sign in says which calls were stopped, whose address it is, and where to put it', async () => {
+    const steps = [goTo('/embedded'), { event: { kind: 'fill', payload: '{{secret.username}}' }, targetName: 'User name' }, { ...click('Next'), wait: { for: { kind: 'element', targetName: 'Password', state: 'present' }, timeoutMs: 4_000 } }];
+    const why = await signIn(steps, undefined, { listed: [provider], origins: [], kind: 'session' });
+    expect(why).toContain('did not work at step 3 of 5');
+    expect(why).toContain('`POST /v1/environment`');
+    expect(why).not.toContain(ATTEMPT);
+    expect(why).toContain('`POST /v1/client/sign_ins/…/attempt`'); // never the id in it
+    expect(why).toContain(`If ${provider} is the sign-in provider’s, move it from the environment’s addresses to the recipe’s origins`);
+    expect(blockedCallsIn(why)).toEqual([]); // no calls of the app's, for a person to add
+    // Moved, it signs in.
+    expect(await signIn(steps, undefined, { origins: [provider], kind: 'session' })).not.toContain('step 3');
+  }, 100_000);
+
   it('once a recipe has signed in, a write to a listed address it went through is stopped and said', async () => {
     const signedInBy = { how: 'recipe', role: 'member', origins: [provider], doneWhen: [{ kind: 'text', contains: 'Hello' }],
       steps: [login(`${app}/callback`), { event: { kind: 'fill', payload: '{{secret.password}}' }, targetName: 'Password' }, { event: { kind: 'click' }, targetName: 'Sign in', locator: { role: 'button' } }] };
     expect(await ordersIn({ signIn: signedInBy, secrets: ['password'] }, { secrets: storeFor([app, provider], { password: PASSWORD }), secretsFromHoike: true })).toEqual(['POST /orders: this browser is read-only']);
     expect(heard('provider')).toEqual(['/introspect', '/authenticate']);
+  }, 100_000);
+
+  it('right after a sign-in whose recipe doesn’t name a listed address, a write to it is stopped with its site', async () => {
+    const steps = [goTo('/three/start'), { event: { kind: 'fill', payload: '{{secret.username}}' }, targetName: 'User name' }, click('Next'), { event: { kind: 'fill', payload: '{{secret.password}}' }, targetName: 'Password' }, click('Sign in')];
+    expect(await ordersIn({ signIn: { how: 'recipe', role: 'member', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }], steps }, secrets: ['password', 'username'] }, { secrets: storeFor([app], { password: PASSWORD, username: 'member@books.test' }), secretsFromHoike: true })).toEqual([`POST ${provider}/orders: this browser is read-only`]);
+    expect(heard('provider')).toEqual([]);
   }, 100_000);
 
   /** Signed in through the listed provider, then `open` is opened. */
@@ -250,7 +274,7 @@ describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () 
 
   it('a site that the sign-in page sends to and the recipe doesn’t name is stopped and named, with what to do', async () => {
     const why = await signIn([{ event: { kind: 'navigate', payload: `${provider}/elsewhere` } }]);
-    expect(why).toContain(`tried to send to ${other}, which the recipe doesn’t name`);
+    expect(why).toContain(`tried to send to ${other} but the recipe doesn’t name it`);
     expect(why).toContain("add it to the recipe's origins");
     expect(posts).toEqual([]);
   }, 100_000);

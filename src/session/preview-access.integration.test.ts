@@ -40,7 +40,7 @@ describe.skipIf(!AB_BIN)('a protected preview, in a real browser', () => {
   const priv = privateAgentBrowserEnv();
   const made: Array<{ session: string; driver: ReturnType<typeof createAgentBrowserDriver> }> = [];
   const createDriver: SessionDriverFactory = (session, o) => {
-    const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript });
+    const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, ...o });
     made.push({ session, driver });
     return driver;
   };

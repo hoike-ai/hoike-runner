@@ -19,6 +19,7 @@ import type { MapWords } from '../replay/scrub.js';
 import { createStepEngine, evaluateStory } from '../steps/engine.js';
 import { stepBudgetMs, validateStep } from '../steps/execute-step.js';
 import { ranKeysOf } from '../steps/ran.js';
+import type { InboxWant } from '../control/step-schema.js';
 import { openSavePoint, tagFor } from '../steps/resume.js';
 import { secretFieldReason } from '../steps/secret-field.js';
 import type { ExtraName, StepContext, StepEngine, StepOutcome } from '../steps/types.js';
@@ -36,7 +37,7 @@ import { proposeLayoutChecks, type TouchedTarget } from './suggest-checks.js';
 // Live sessions inside the runner: one browser for each session, driven by commands (`contract/session.ts`). It knows nothing of drafts, people or
 // rows; it keeps a browser, does what it is told inside the job's rules, and says what it saw. `handle` never throws: every command has an answer.
 
-export interface SessionServiceDeps extends Partial<Omit<OpenBrowserDeps, 'settings' | 'signal'>> {
+export interface SessionServiceDeps extends Partial<Omit<OpenBrowserDeps, 'settings' | 'signal' | 'mail'>> {
   /** From how this runner is configured, never from a job. */
   keyType: RunnerKeyType;
   settings?: RunnerSettings;
@@ -76,8 +77,12 @@ interface Held {
   openWrites: boolean;
   /** The values it may type. */
   secrets: SecretStore | undefined;
-  /** Only of a session that a person made themselves: its tokens, taken out of every answer, and what gives it back to the role's other jobs. */
-  own?: { tokens: JobSecrets; release?: () => void };
+  /** The values it met on the way (a session's tokens, a mail's code), taken out of every answer with the saved ones. */
+  met?: JobSecrets;
+  /** Only of a session that a person made themselves: what gives it back to the role's other jobs. */
+  own?: { release?: () => void };
+  /** Asks for what the mail to its test account holds. */
+  mail?: SessionMail;
   /** Steps the command in hand has done: they may have changed something in the app, so an answer that loses them says how many. */
   did: number;
   templates: StepContext['templates'];
@@ -87,6 +92,8 @@ interface Held {
   idle?: NodeJS.Timeout;
   life: NodeJS.Timeout;
 }
+/** What gives a mail's code or link to the session's sign-in and steps. */
+export type SessionMail = (want: InboxWant, signal?: AbortSignal) => Promise<string>;
 type Open = Held & { browser: SessionBrowser };
 /** The commands that wait their turn. */
 type Queued = Exclude<SessionCommand, { kind: 'close' | 'stop' }>;
@@ -127,8 +134,8 @@ export class SessionService {
   }
 
   /** Takes on a claimed job of kind `session`. Its browser opens with the first `open` command. */
-  hold(raw: unknown): Promise<Accepted<'job', SessionJob>> {
-    return this.take(raw, { direct: false, openWrites: false });
+  hold(raw: unknown, mail?: SessionMail): Promise<Accepted<'job', SessionJob>> {
+    return this.take(raw, { direct: false, openWrites: false, mail });
   }
 
   /**
@@ -139,7 +146,7 @@ export class SessionService {
     return this.take(raw, { direct: true, openWrites: opts.writes === 'open' });
   }
 
-  private async take(raw: unknown, { direct, openWrites }: { direct: boolean; openWrites: boolean }): Promise<Accepted<'job', SessionJob>> {
+  private async take(raw: unknown, { direct, openWrites, mail }: { direct: boolean; openWrites: boolean; mail?: SessionMail | undefined }): Promise<Accepted<'job', SessionJob>> {
     const accepted = await acceptJob(raw, {
       keyType: this.deps.keyType, settings: this.settings, ...(this.deps.lookup !== undefined ? { lookup: this.deps.lookup } : {}),
       deferWithoutDns: this.deps.keyType === 'hosted' && (this.env['HOIKE_EGRESS_PROXY'] ?? '').trim() !== '',
@@ -153,7 +160,7 @@ export class SessionService {
     // A job from Hoʻike has the values of its own product and environment. Used directly, the person's own are all for it.
     const forJob = this.deps.secrets === undefined || this.deps.keyType === 'hosted' ? undefined
       : secretsAt(this.deps.secrets, direct ? undefined : { product: job.target.product.id, environment: job.target.environment.id, accepted: job.target.accepted });
-    const unable = cannotSignIn(job, this.deps.keyType, forJob, direct ? {} : { product: this.deps.productNamed?.(job.target.product.id) ?? job.target.product.id });
+    const unable = cannotSignIn(job, this.deps.keyType, forJob, direct ? {} : { product: this.deps.productNamed?.(job.target.product.id) ?? job.target.product.id, readsMail: mail !== undefined });
     if (unable !== undefined) return no(unable);
     if (openWrites) {
       if (job.safety.writes !== 'none') return no('open writes are asked for beside the job, not in it');
@@ -168,11 +175,9 @@ export class SessionService {
       templates: { gen: { tag: tagFor(job.jobId), now: () => new Date() } }, words: job.map !== undefined ? wordsOf(job.map.entries) : undefined,
       life: setTimeout(() => void this.finish(held, 'time_up'), Math.min(job.maxSeconds * 1000, 2 ** 31 - 1)),
     };
-    if (job.signIn.how === 'own_session') {
-      const tokens = jobSecretsOf(forJob ?? secretStoreOf({}));
-      held.own = { tokens };
-      held.secrets = tokens;
-    }
+    if (job.signIn.how === 'own_session') held.own = {};
+    if (mail !== undefined) held.mail = mail;
+    if (held.own !== undefined || mail !== undefined) held.secrets = held.met = jobSecretsOf(forJob ?? secretStoreOf({}));
     held.life.unref();
     this.held.set(job.jobId, held);
     this.rest(held);
@@ -321,7 +326,7 @@ export class SessionService {
 
   /** No secret in an answer. One whose shape a secret's removal broke is not sent at all. The picture is as it was taken: the browser's wall has kept values out of it (`secrets/pictures.ts`). */
   private clean(h: Held, answer: SessionAnswer): SessionAnswer {
-    const secrets = { ...this.deps.secrets?.values(), ...h.own?.tokens.values() };
+    const secrets = { ...this.deps.secrets?.values(), ...h.met?.values() };
     if (Object.keys(secrets).length === 0) return answer;
     const { picture, ...rest } = answer as SessionAnswer & { picture?: SessionPicture };
     const out = { ...redactSecrets(rest, secrets), ...(picture !== undefined ? { picture: { ...redactSecrets({ ...picture, data: '' }, secrets), data: picture.data } } : {}) };
@@ -343,7 +348,10 @@ export class SessionService {
         h.openedAt = Date.now();
         await this.takeOwn(h);
         // A recipe signs in every time here; only a person's own session is loaded, and kept.
-        const own = h.own === undefined ? { savedSessions: undefined } : { redactToo: (values: readonly string[]) => h.own!.tokens.redactToo(values) };
+        const own = {
+          ...(h.own === undefined ? { savedSessions: undefined } : {}), redactToo: (values: readonly string[]) => { h.met?.redactToo(values); },
+          ...(h.mail !== undefined ? { mail: (want: InboxWant) => h.mail!(want, h.signal) } : {}),
+        };
         h.browser = await openSessionBrowser(h.job, { ...this.deps, ...own, secrets: h.secrets, env: this.env, settings: this.settings, engine: this.engine, signal: h.signal }, (b) => { h.opening = b; }, h.openWrites ? 'open' : h.job.safety.writes);
       } catch (err) {
         throw new Failure(err instanceof OwnSessionExpired ? 'own_session_expired' : 'open_failed', messageOf(err), err);

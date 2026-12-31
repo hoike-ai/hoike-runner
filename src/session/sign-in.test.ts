@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { CONTRACT_VERSION, acceptEvent, type Job, type JobEvent, type RunnerSettings } from '../contract/index.js';
 import { readOnlyRules } from '../contract/safety.js';
-import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommandResult } from '../core/driver.js';
+import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommandResult, type SignInWrites } from '../core/driver.js';
 import type { EngineEvent } from '../core/types.js';
+import { AgentBrowserTimeoutError } from '../medium/browser/cli.js';
+import { READ_ONLY } from '../medium/browser/request-guard.js';
 import { NO_SECRETS } from '../secrets/store.js';
 import { storeFor } from '../secrets/test-kit.js';
 import { makeExecutor, type ExecutorDeps } from '../serve/execute.js';
@@ -64,6 +66,19 @@ function service(over: Partial<SessionServiceDeps> = {}) {
 }
 
 describe('a live session that signs in', () => {
+  it('one whose browser stops answering at a step still names the calls that were stopped, without asking the page', async () => {
+    class Stalls extends Fake {
+      override async limitSignIn(): Promise<SignInWrites> { return { sent: 0, stopped: [{ method: 'POST', path: '/v1/environment', reason: 'read-only', why: READ_ONLY, site: 'https://api.login.test' }, { method: 'POST', path: '/telemetry', reason: 'read-only', why: READ_ONLY }] }; }
+      override async dispatch(e: EngineEvent): Promise<void> { if (e.kind === 'click') throw new AgentBrowserTimeoutError('click', 30_000); await super.dispatch(e); }
+    }
+    const { s } = service({ createDriver: () => new Stalls(spec) });
+    await s.hold(sessionJob(SITE, withRecipe));
+    const { message } = await refusal(s, 'open');
+    expect(message).toContain('stopped at step 4');
+    expect(message).toMatch(/If https:\/\/api\.login\.test\/? is the sign-in provider’s, move it .* so Hoʻike stopped `POST \/v1\/environment` while signing in\./);
+    expect(message).toContain('The app tried to send `POST /telemetry` while signing in');
+  });
+
   it('types the secrets by name, starts signed in, and shows no value in any answer', async () => {
     const { s, b } = service();
     expect(await s.hold(sessionJob(SITE, withRecipe))).toMatchObject({ ok: true });

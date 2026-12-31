@@ -1,6 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { JOB_KINDS, RUNNER_LIMITS, type ClaimResponse, type FinishedEvent, type Job, type JobEvent, type RunnerInfo, type RunnerUpdate, type SessionAnswer, type SessionResponse } from '../contract/index.js';
 import { toldOf, type UpdateOutcome } from '../update/update.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
+import type { InboxWant } from '../control/step-schema.js';
+import { RunnerSaid } from '../core/runner-said.js';
 import type { PictureSink } from '../job/picture.js';
 import { secretStoreOf, type SecretStore } from '../secrets/store.js';
 import { Blocked, BLOCKED_WORDS, KeyRefused, PictureNotSent, RequestRefused, Unavailable, type RunnerClient } from './client.js';
@@ -24,6 +27,11 @@ export interface JobRun {
   mayKeep?(told: { followed: string[]; sites: string[] }): Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Only of an `own_sign_in` job, when a window is open on this computer already: the role it is for. This job opens none. */
   otherWindow?: string;
+  /**
+   * Gives the code or a link in the mail to the job's own test account, waiting for the mail as long as a step may. Throws in words for a person when there is none, and as `emit` does when
+   * the job can't go on. The value is a secret: whoever asked takes it out of everything. Absent: no mail can be read.
+   */
+  mail?(want: InboxWant, signal?: AbortSignal): Promise<string>;
   /** Puts a step's picture into Hoʻike's storage and gives its id. A throw says why it is not there, in words for whoever reads the run. Absent: pictures can't be sent. */
   keepPicture?: PictureSink['keep'];
   /** What came with the lease for this job's sign-in. Only Hoʻike's own runner is ever sent any, and only it uses them. */
@@ -33,7 +41,7 @@ export interface JobRun {
 export type JobExecutor = (job: Job, run: JobRun) => Promise<void>;
 
 export interface ServeOptions {
-  client: Pick<RunnerClient, 'claim' | 'heartbeat' | 'events'> & Partial<Pick<RunnerClient, 'session' | 'ownSignIn' | 'sendPicture' | 'release'>>;
+  client: Pick<RunnerClient, 'claim' | 'heartbeat' | 'events'> & Partial<Pick<RunnerClient, 'session' | 'ownSignIn' | 'inbox' | 'sendPicture' | 'release'>>;
   config: Pick<ServeConfig, 'concurrency'>;
   version: string;
   platform?: string;
@@ -47,6 +55,8 @@ export interface ServeOptions {
   /** Ends the loop once this many jobs have finished (tests, and `--once`). */
   stopAfterJobs?: number;
   claimWaitMs?: number;
+  /** How long a step waits for its mail in all. A seam for tests. */
+  mailTotalMs?: number;
   /** Where Hoʻike is, to name it when it can't be reached. */
   hoikeUrl?: string;
   retry?: { attempts: number; baseMs: number };
@@ -237,6 +247,43 @@ export async function serve(opts: ServeOptions): Promise<Served> {
       throw new Error('the lease is lost');
     };
     const { client } = opts;
+    const mail: JobRun['mail'] = client.inbox === undefined ? undefined : async (want, signal) => {
+      const wanted = want.want === 'code' ? 'code' : 'link';
+      // One question, however often it is asked: an answer that got lost on the way is given again, not used up.
+      const ask = randomBytes(16).toString('hex');
+      const stopped = signal !== undefined ? AbortSignal.any([abort.signal, signal]) : abort.signal;
+      const totalMs = opts.mailTotalMs ?? RUNNER_LIMITS.inboxTotalMs;
+      const until = Date.now() + totalMs;
+      let unreached: Unavailable | undefined;
+      for (let failures = 0; !h.lost; ) {
+        const left = until - Date.now();
+        if (stopped.aborted) throw new RunnerSaid(`the job was stopped while it waited for a mail with a ${wanted}`);
+        if (left <= 0) {
+          throw new RunnerSaid(unreached !== undefined ? `Hoʻike could not be asked for the ${wanted} in the mail: ${unreached.detail}`
+            : `no mail with a ${wanted} came to the test account’s address within ${String(Math.round(totalMs / 1000))} seconds. Check that the app sends mail there, and to addresses it hasn’t seen before`);
+        }
+        const asked = Date.now();
+        try {
+          const res = await client.inbox!({ jobId: job.jobId, leaseId: job.leaseId }, { ask, ...want, waitMs: Math.min(RUNNER_LIMITS.inboxWaitMs, left) }, stopped);
+          unreached = undefined;
+          failures = 0;
+          if (res.state === 'found') return res.value;
+          if (res.state === 'refused') throw new RunnerSaid(res.reason);
+          if (res.state === 'lost') break;
+          // An answer that did not wait (Hoʻike is stopping) is not asked for again at once.
+          if (Date.now() - asked < 1_000) await sleep(Math.min(1_000, left), stopped);
+        } catch (err) {
+          if (stopped.aborted) continue;
+          if (err instanceof KeyRefused) { fatal = err; break; }
+          if (!(err instanceof Unavailable)) throw err;
+          unreached = err;
+          await sleep(Math.min(retry.baseMs * 2 ** Math.min(failures++, 4), left), stopped);
+        }
+      }
+      h.lost = true;
+      abort.abort();
+      throw new Error('the lease is lost');
+    };
     const keepPicture: JobRun['keepPicture'] = client.sendPicture === undefined ? undefined : async (picture) => {
       for (let attempt = 1; ; attempt++) {
         try {
@@ -252,7 +299,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
     // The window has no place of its own among the jobs, and there is one at a time. Hoʻike isn't asked for another meanwhile, but a claim that was out already may bring one.
     const hasWindow = job.kind === 'own_sign_in' && pool.openWindow(job.work.roleName);
     const otherWindow = job.kind === 'own_sign_in' && !hasWindow ? pool.window : undefined;
-    const run: JobRun = { emit, exchange, ...(otherWindow !== undefined ? { otherWindow } : {}), ...(mayKeep !== undefined ? { mayKeep } : {}), ...(keepPicture !== undefined ? { keepPicture } : {}), ...(leased !== undefined ? { secrets: leased } : {}), signal: abort.signal, get lost() { return h.lost; } };
+    const run: JobRun = { emit, exchange, ...(otherWindow !== undefined ? { otherWindow } : {}), ...(mayKeep !== undefined ? { mayKeep } : {}), ...(mail !== undefined ? { mail } : {}), ...(keepPicture !== undefined ? { keepPicture } : {}), ...(leased !== undefined ? { secrets: leased } : {}), signal: abort.signal, get lost() { return h.lost; } };
     held.set(job.jobId, h);
     h.done = (async (): Promise<void> => {
       log(`job ${job.jobId}: ${job.kind} started`);

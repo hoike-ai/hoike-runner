@@ -1,4 +1,4 @@
-import { TEMPLATE_NAMES_LINE, TEMPLATE_TOKEN, hasUnknownTemplateToken, secretNameIn } from '../control/step-schema.js';
+import { TEMPLATE_NAMES_LINE, TEMPLATE_TOKEN, hasUnknownTemplateToken, holdsReference } from '../control/step-schema.js';
 import type { Check, Condition, JourneyStep, Predicate } from '../control/types.js';
 import type { StepContext } from './types.js';
 
@@ -121,8 +121,8 @@ export function mapConditionStrings<C extends Condition | Check>(c: C, fn: Fn): 
  */
 export function mapStepStrings(step: JourneyStep, fn: Fn): JourneyStep {
   const payload = step.event.payload;
-  // A named secret stays a name: it is not resolved here, and nothing is restored into it.
-  const mapped = secretNameIn(step.event) !== undefined ? payload : typeof payload === 'string' ? fn(payload) : Array.isArray(payload) ? payload.map((x) => (typeof x === 'string' ? fn(x) : x)) : payload;
+  // A named secret stays a name, and so does what a mail holds: it is not resolved here, and nothing is restored into it.
+  const mapped = holdsReference(step.event) ? payload : typeof payload === 'string' ? fn(payload) : Array.isArray(payload) ? payload.map((x) => (typeof x === 'string' ? fn(x) : x)) : payload;
   return {
     ...step,
     event: { ...step.event, ...(step.event.payload !== undefined ? { payload: mapped } : {}) },

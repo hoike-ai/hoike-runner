@@ -50,7 +50,7 @@ describe.skipIf(!AB_BIN)('signing in on a phone, in a real browser', () => {
 
   const signIn = async (device: unknown, gap: number, savedSessions?: SavedSessions, more = ''): Promise<number> => {
     const createDriver: SessionDriverFactory = (session, o) => {
-      const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript });
+      const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, ...o });
       made.push({ session, driver });
       return driver;
     };

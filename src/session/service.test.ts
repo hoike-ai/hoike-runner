@@ -81,6 +81,22 @@ describe('taking on a session', () => {
     expect((await holding('owner_password@books-staging').holdDirect(job(), { writes: 'none' })).ok).toBe(false);
   });
 
+  it('types a code from the mail of its test account, and no answer holds it; asked for on this computer, it says there is no such mail', async () => {
+    const CODE = '481516';
+    const asked: unknown[] = [];
+    const { service } = setup({ createDriver: () => new Fake({ start: 'code', transitions: [], states: [{ sig: 'code', url: `${SITE}/`, elements: [{ ref: '@e1', role: 'textbox', name: 'Code' }], text: [{ text: `The code ${CODE} was sent`, region: [] }] }] }) });
+    expect((await service.hold(sessionJob(SITE), async (want) => { asked.push(want); return CODE; })).ok).toBe(true);
+    await done(service, 'open');
+    const step = { event: { kind: 'fill', payload: '{{inbox.code}}' }, targetName: 'Code' };
+    const answer = await done(service, 'execute', { steps: [step] });
+    expect(asked).toEqual([{ want: 'code' }]);
+    expect(JSON.stringify(answer)).toContain('{{inbox.code}}');
+    expect(JSON.stringify([answer, await done(service, 'observe')])).not.toContain(CODE);
+    const here = setup().service;
+    const recipe = { how: 'recipe', role: 'anonymous', origins: [], doneWhen: [{ kind: 'text', contains: 'Hello' }], steps: [step] };
+    expect(await here.holdDirect(sessionJob(SITE, (j) => { j.signIn = recipe; }), { writes: 'none' })).toMatchObject({ ok: false, message: expect.stringContaining('no mail can be read here') });
+  });
+
   it('Hoʻike\'s own runner takes none without its egress proxy', async () => {
     const lookup = async () => [{ address: '93.184.216.34', family: 4 }];
     expect(await setup({ keyType: 'hosted', lookup }).service.hold(sessionJob(SITE))).toMatchObject({ ok: false, message: expect.stringContaining('HOIKE_EGRESS_PROXY') });

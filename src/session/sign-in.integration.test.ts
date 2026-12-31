@@ -68,7 +68,7 @@ describe.skipIf(!AB_BIN)('signing in, in a real browser', () => {
   const said: string[] = [];
   const createDriver: SessionDriverFactory = (session, o) => {
     said.push(JSON.stringify(o.env)); // what the browser's processes are given
-    const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript });
+    const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, ...o });
     made.push({ session, driver });
     return driver;
   };

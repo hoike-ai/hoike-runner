@@ -5,6 +5,7 @@ import type { StepObservation } from '../replay/scrub.js';
 import { ELLIPSIS, scrubUrl } from '../replay/scrub.js';
 import type { ReplayRequest } from '../replay/types.js';
 import { mayBeKnownRead } from '../medium/browser/known-reads.js';
+import { providerSiteWords } from '../contract/sign-in-calls.js';
 import { READ_ONLY, SOCKET } from '../medium/browser/request-guard.js';
 import { pathOfUrl, plain } from './util.js';
 
@@ -90,7 +91,7 @@ export function classifyWrites(observation: StepObservation | undefined, mode: W
       const allowed = policy.allowed({ method: b.method.toUpperCase(), path, ...(operation !== undefined ? { operation } : {}) });
       klass = allowed.ok ? 'in-scope' : 'not-allowed';
     }
-    writes.push({ method: b.method.toUpperCase(), path, class: klass, ...(operation !== undefined ? { operation } : {}), blocked: true, why: b.why, ...(b.reason === 'denied' ? { denied: true as const } : {}), ...(b.onOpen === true ? { onOpen: true as const } : {}) });
+    writes.push({ method: b.method.toUpperCase(), path, class: klass, ...(operation !== undefined ? { operation } : {}), blocked: true, why: b.why, ...(b.site !== undefined ? { site: b.site } : {}), ...(b.reason === 'denied' ? { denied: true as const } : {}), ...(b.onOpen === true ? { onOpen: true as const } : {}) });
   }
   return { writes, whyNot, ...(sockets.size > 0 ? { sockets: [...sockets] } : {}) };
 }
@@ -117,7 +118,7 @@ export function isBlockedRoute(globs: readonly string[], path: string): boolean 
 }
 
 const OPEN_NOTE = '; the page made this call when it opened, before any action on it';
-const show = (w: ClassifiedRequest): string => `${w.method} ${w.path}${w.status !== undefined ? ` ${String(w.status)}` : w.why !== undefined ? `: blocked by Hoʻike before it left the browser, never sent (${w.why})` : w.blocked === true ? ': blocked by Hoʻike (billing or outbound mail), never sent' : ': no response'}${w.onOpen === true ? OPEN_NOTE : ''}`;
+const show = (w: ClassifiedRequest): string => `${w.method} ${w.site ?? ''}${w.path}${w.status !== undefined ? ` ${String(w.status)}` : w.why !== undefined ? `: blocked by Hoʻike before it left the browser, never sent (${w.why})` : w.blocked === true ? ': blocked by Hoʻike (billing or outbound mail), never sent' : ': no response'}${w.onOpen === true ? OPEN_NOTE : ''}`;
 
 /** What the write guards found in one step. Each is a violation the step's guard modes then judge (fail, warn or ignore). */
 export interface WriteViolations {
@@ -142,10 +143,13 @@ const asSetting = (w: ClassifiedRequest): string | undefined => {
 
 /** Hoʻike never guesses that a POST only reads: a person says so, once for the product. Not said of a call that was refused for another reason than that the browser only reads. Kept short: the stored result keeps 300 characters of a check's `actual`. */
 function readCallHint(writes: ClassifiedRequest[]): string {
-  const calls = [...new Set(writes.filter((x) => x.method === 'POST' && x.blocked === true && x.why === READ_ONLY).flatMap((x) => asSetting(x) ?? []))].slice(0, 5);
+  const calls = [...new Set(writes.filter((x) => x.method === 'POST' && x.blocked === true && x.why === READ_ONLY && x.site === undefined).flatMap((x) => asSetting(x) ?? []))].slice(0, 5);
   if (calls.length === 0) return '';
   return `. If ${calls.length === 1 ? 'it only reads' : 'they only read'}, an Admin adds ${calls.map((c) => `\`${c}\``).join(' and ')} in Settings › Product › Calls that only read (on Hoʻike’s runner, verify the domain too)`;
 }
+
+/** A call to a site that may be the sign-in provider's: said before anything else, since then none of the rest holds, and a stored result keeps only the start. */
+const siteHint = (writes: ClassifiedRequest[]): string => providerSiteWords(writes.flatMap((x) => (x.blocked === true ? x.site ?? [] : [])));
 
 /** What a step says of a live connection the browser did not open, or undefined. The list a person keeps has no line for a socket, so a line with its path stands for it. */
 export function socketWarning(paths: readonly string[] | undefined): string | undefined {
@@ -172,7 +176,7 @@ export function writeViolations(w: ClassifiedWrites): WriteViolations {
   const unscoped = w.writes.filter((x) => x.class === 'unscoped');
   if (unscoped.length > 0) {
     const list = plain(unscoped.map(show).join('; '));
-    out.unscoped = { label: 'This step made no write request', expected: 'no write request (writes is none)', actual: `${list}${readCallHint(unscoped)}${byItselfHint(unscoped)}`, warning: `write request in a read-only step: ${list}` };
+    out.unscoped = { label: 'This step made no write request', expected: 'no write request (writes is none)', actual: `${siteHint(unscoped)}${list}${readCallHint(unscoped)}${byItselfHint(unscoped)}`, warning: `write request in a read-only step: ${list}` };
   }
   const notAllowed = w.writes.filter((x) => x.class === 'not-allowed');
   if (notAllowed.length > 0) {
@@ -192,7 +196,7 @@ export function writeViolations(w: ClassifiedWrites): WriteViolations {
     out.failed = {
       label: 'Every write request succeeded', expected: 'a status below 400',
       actual: answered ? `${list}. This is the failed-request guard. If the step means to get this answer (a lockout, a refused password), add allow: ["failed-request"] to the step`
-        : `${list}${readCallHint(failed)}${byItselfHint(failed)}`,
+        : `${siteHint(failed)}${list}${readCallHint(failed)}${byItselfHint(failed)}`,
       warning: `write request failed: ${list}`,
     };
   }
