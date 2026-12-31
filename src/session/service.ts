@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { harmless } from '../core/printable.js';
 import { acceptJob, acceptSessionCommand, type Accepted } from '../contract/accept.js';
 import { idSchema } from '../contract/parts.js';
 import { DEFAULT_RUNNER_SETTINGS, addressVerdict, writeModeVerdict, type RunnerKeyType, type RunnerSettings } from '../contract/safety.js';
@@ -272,7 +273,7 @@ export class SessionService {
       browser = h.browser === undefined ? await h.opening?.kill() : force ? await h.browser.kill() : await this.closeOrKill(h.browser);
     } catch (err) {
       if (h.browser !== undefined || h.opening !== undefined) browser = 'not_killed';
-      console.error('session: the browser did not close cleanly:', messageOf(err));
+      console.error('session: the browser did not close cleanly:', harmless(messageOf(err)));
     }
     h.own?.release?.();
     h.answers.clear(); // pictures are in them

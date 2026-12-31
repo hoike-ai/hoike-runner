@@ -4,6 +4,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { platform, arch, homedir, hostname } from 'node:os';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { harmless, printableJson } from '../core/printable.js';
 import { RunnerClient, KeyRefused } from '../serve/client.js';
 import { ConfigError, readServeConfig } from '../serve/config.js';
 import { makeExecutor } from '../serve/execute.js';
@@ -69,7 +70,7 @@ const VERSION = ((): string => {
   }
 })();
 
-const log = (line: string): void => { process.stderr.write(`${new Date().toISOString()} ${line}\n`); };
+const log = (line: string): void => { process.stderr.write(`${new Date().toISOString()} ${harmless(line)}\n`); };
 
 /** This program, and the source commit its release was exported from (none when run from source). */
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -88,7 +89,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'unlock') return runUnlock();
   if (command === 'secrets') return runSecrets(argv.slice(1));
   if (command === 'serve') return runServe();
-  if (command === 'run') return (await import('../ci/run.js')).runPipeline(argv.slice(1), { env: process.env, say: (line) => { process.stderr.write(`${line}\n`); } });
+  if (command === 'run') return (await import('../ci/run.js')).runPipeline(argv.slice(1), { env: process.env, say: (line) => { process.stderr.write(`${harmless(line)}\n`); } });
   // Only this command needs the MCP server's library: it is read when it is used.
   if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log, BUILD);
   // Asked for, the usage is the answer; otherwise it says what was wrong.
@@ -166,7 +167,7 @@ const isRunnerProcess = (pid: number): boolean => {
 
 /** `hoike-runner unlock`: removes the update lock when no runner process holds it. */
 function runUnlock(): number {
-  const say = (line: string): void => { process.stderr.write(`${line}\n`); };
+  const say = (line: string): void => { process.stderr.write(`${harmless(line)}\n`); };
   const dir = configDirOf(process.env, homedir());
   const done = unlock(dir, { isRunner: isRunnerProcess });
   if (done.kind === 'none') { say('There is no update lock on this computer: nothing to do.'); return 0; }
@@ -211,7 +212,7 @@ function oneRunner(env: NodeJS.ProcessEnv, home: string, say: (line: string) => 
 }
 
 async function runSetupCommand(command: 'setup' | 'stop' | 'status' | 'uninstall' | 'update', argv: string[]): Promise<number> {
-  const say = (line: string): void => { process.stderr.write(`${line}\n`); };
+  const say = (line: string): void => { process.stderr.write(`${harmless(line)}\n`); };
   try {
     return await setupCommand(command, argv, say);
   } catch (err) {
@@ -250,7 +251,7 @@ async function setupCommand(command: 'setup' | 'stop' | 'status' | 'uninstall' |
   return runSetup({
     argv, env, cwd: process.cwd(), home, hostname: hostname(), say, fetch, runner, moveOld: () => moveOld(), claude: claudeCode(env, home),
     sleep: pause, now: () => Date.now(),
-    out: (line) => { process.stdout.write(`${line}\n`); }, ask: process.stdin.isTTY === true ? (prompt) => askShown(prompt) : undefined,
+    out: (line) => { process.stdout.write(`${printableJson(line)}\n`); }, ask: process.stdin.isTTY === true ? (prompt) => askShown(prompt) : undefined,
     browser: () => findChrome(thisMachine(env)), appAnswers: (app) => appAnswers(app),
     // Holding the computer's lock: an update, or another setup, may be installing a copy too.
     install: ({ stage }) => withLockSync(dir, () => installApp({ home, env, script: SCRIPT, node: process.execPath, exec: npmCommand, stage })),
@@ -269,7 +270,7 @@ async function setupCommand(command: 'setup' | 'stop' | 'status' | 'uninstall' |
 
 async function runSecrets(argv: string[]): Promise<number> {
   const env = process.env;
-  const say = (line: string): void => { process.stderr.write(`${line}\n`); };
+  const say = (line: string): void => { process.stderr.write(`${harmless(line)}\n`); };
   // What the roles need is asked of each Hoʻike that setup signed this computer in to, with the key it keeps.
   const set = allProducts(configDirOf(env, homedir()));
   const askedOf = async ({ place, record }: (typeof set)[number]): Promise<SignInNeed[]> => {
@@ -289,7 +290,7 @@ const WORKS_AFTER_MS = 10 * 60_000;
 
 async function runStart(argv: string[]): Promise<number> {
   // Plain lines, no timestamps: a person is reading them as they appear.
-  const say = (line: string): void => { process.stderr.write(`${line}\n`); };
+  const say = (line: string): void => { process.stderr.write(`${harmless(line)}\n`); };
   // Read before the start takes things out of the environment. `started` is the environment as it was, key and all: it is given only to the new release after an update, in its
   // environment, the way this one got it.
   const asService = process.env[SERVICE_MARK] !== undefined;

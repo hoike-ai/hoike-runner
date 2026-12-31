@@ -315,6 +315,9 @@ export interface RunCounts {
   queued: number;
 }
 
+/** A journey that matched the tags a run was asked for and could not run: a draft, one that only cleans up after another, or one that makes or deletes test accounts. `name`: as it was then. */
+export interface LeftOut { id: string; name: string; why: 'drafting' | 'cleanup' | 'test_accounts' }
+
 export interface Run {
   id: string;
   productId: string;
@@ -343,6 +346,11 @@ export interface Run {
   verdict?: RunVerdict;
   /** The runner chosen for it: a runner key's id, or `hoike` for Hoʻike's own. Absent: nobody chose, and the product's keys decide. */
   runner?: string;
+  /** Given when it was started, and fixed. */
+  tags: string[];
+  /** The filter by tags that picked its journeys. Absent: they were not picked by tags. */
+  askedTags?: string;
+  leftOut: LeftOut[];
 }
 /**
  * Why an execution was made. `journey_run` belongs to a run; `legacy` is a run from before purposes, and nothing writes it now. `compare` only takes
@@ -402,6 +410,8 @@ export interface JourneyRunRecord {
   /** The release of the runner that did it, by number, and the source commit that release was made from, as the runner said when it was handed it. */
   runnerRelease?: number;
   runnerSource?: string;
+  /** Its journey's, as they were when it was queued. Absent: none. */
+  tags?: string[];
 }
 
 /** Where a queued run stands: `position` is 1 for the next run to start, and `ahead` is the queued runs before it. */

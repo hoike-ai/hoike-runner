@@ -3,6 +3,7 @@ import { JOB_KINDS, RUNNER_LIMITS, type ClaimResponse, type FinishedEvent, type 
 import { toldOf, type UpdateOutcome } from '../update/update.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import type { InboxWant } from '../control/step-schema.js';
+import { harmless } from '../core/printable.js';
 import { RunnerSaid } from '../core/runner-said.js';
 import type { PictureSink } from '../job/picture.js';
 import { secretStoreOf, type SecretStore } from '../secrets/store.js';
@@ -133,7 +134,8 @@ interface Held { jobId: string; leaseId: string; abort: AbortController; lost: b
 
 /** Runs until `signal` aborts, a key is refused, or `stopAfterJobs` jobs have finished. Resolves when every held job is over. A refused key throws `KeyRefused`. */
 export async function serve(opts: ServeOptions): Promise<Served> {
-  const log = opts.log ?? ((): void => undefined);
+  // Much of what it logs is Hoʻike’s words, or a page’s: all of it is filtered.
+  const log = (line: string): void => { opts.log?.(harmless(line)); };
   const sleep = opts.sleep ?? defaultSleep;
   const held = new Map<string, Held>();
   let finishedJobs = 0;
@@ -191,7 +193,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
           if (res.state === 'cancel') abort.abort();
           if (event.type === 'finished') {
             sentFinished = true;
-            if (event.status === 'error' && event.summary.reason !== undefined) log(`job ${job.jobId}: ${event.summary.reason}`);
+            if (event.status === 'error' && event.summary.reason !== undefined) log(`job ${job.jobId}: ${event.summary.reason.replace(/\s+/g, ' ')}`);
           }
           return;
         } catch (err) {

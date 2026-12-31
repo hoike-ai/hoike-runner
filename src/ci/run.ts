@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { flagsOf, hoikeAddress, NO_PROOF, POLL_MS, proofOf, report, Setup, START_ATTEMPTS, Unavailable } from './caller.js';
+import { flagsOf, hoikeAddress, NO_PROOF, oneLine, POLL_MS, proofOf, report, Setup, START_ATTEMPTS, Unavailable } from './caller.js';
+import { harmless } from '../core/printable.js';
 
 // `hoike-runner run`: a pipeline step asks Hoʻike for a run on an environment and, with --wait, ends with what the run said.
 //
@@ -12,9 +13,12 @@ const MAX_MINUTES = 120;
 /** What Hoʻike takes as a version. */
 const MAX_VERSION = 200;
 
-export const RUN_USAGE = 'usage: hoike-runner run --product <key> --environment <name> [--journeys <id,id>] [--version <text>]\n'
-  + '       [--wait] [--timeout <minutes>] [--allow-unavailable] [--hoike <address>]\n'
+export const RUN_USAGE = 'usage: hoike-runner run --product <key> --environment <name> [--journeys <id,id> | --tags <filter>]\n'
+  + '       [--run-tags <tag,tag>] [--version <text>] [--wait] [--timeout <minutes>] [--allow-unavailable] [--hoike <address>]\n'
   + '\n  --journeys           only these journeys, by id. Without it, every active journey.\n'
+  + '  --tags               only the journeys that match these tags: smoke; smoke,critical for either one; "smoke -slow" for smoke without slow.\n'
+  + '                       When none matches, nothing runs and it exits 2. An empty --tags or --journeys does the same.\n'
+  + '  --run-tags           tags for the run itself, to find it by later, such as deploy:abc123.\n'
   + `  --version            what is deployed there, as the run will show it: one line, at most ${String(MAX_VERSION)} characters. Without it, the version the\n`
   + '                       environment’s last deploy report named.\n'
   + '  --wait               wait for the run to end and exit with its verdict. It also waits its turn while another run is on that environment.\n'
@@ -40,8 +44,10 @@ interface Answer { state: string; verdict?: string; summary?: string }
 const BUSY = new Set(['run_in_progress', 'queue_full']);
 const ALLOW = 'allow-unavailable';
 
-export async function runPipeline(argv: string[], deps: PipelineDeps): Promise<number> {
-  const { say } = deps;
+export async function runPipeline(argv: string[], given: PipelineDeps): Promise<number> {
+  // Everything it prints goes through here.
+  const say = (line: string): void => given.say(harmless(line));
+  const deps = { ...given, say };
   if (argv.includes('--help') || argv.includes('-h')) { say(RUN_USAGE); return 0; }
   try {
     return await run(argv, deps);
@@ -60,7 +66,7 @@ async function run(argv: string[], deps: PipelineDeps): Promise<number> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
-  const flags = flagsOf(argv, { valued: ['product', 'environment', 'journeys', 'version', 'timeout', 'hoike'], switches: ['wait', ALLOW] });
+  const flags = flagsOf(argv, { valued: ['product', 'environment', 'journeys', 'tags', 'run-tags', 'version', 'timeout', 'hoike'], switches: ['wait', ALLOW], filters: ['journeys', 'tags'] });
   if (typeof flags === 'string') throw new Setup(`${flags}\n${RUN_USAGE}`);
   const { product, environment } = flags.values;
   const wait = flags.on.has('wait');
@@ -68,8 +74,15 @@ async function run(argv: string[], deps: PipelineDeps): Promise<number> {
   if (flags.values['timeout'] !== undefined && !wait) throw new Setup('--timeout says how long to wait: use it with --wait.');
   const minutes = Number(flags.values['timeout'] ?? DEFAULT_MINUTES);
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_MINUTES) throw new Setup(`--timeout is a whole number of minutes, 1 to ${String(MAX_MINUTES)}.`);
-  const journeys = flags.values['journeys']?.split(',').map((j) => j.trim()).filter((j) => j !== '');
-  if (journeys?.length === 0) throw new Setup('--journeys names no journey. Leave it out to run them all.');
+  const listed = (flag: string): string[] | undefined => flags.values[flag]?.split(',').map((v) => v.trim()).filter((v) => v !== '');
+  const journeys = listed('journeys');
+  if (journeys?.length === 0) throw new Setup('--journeys is empty, so nothing ran. Name a journey, or leave out --journeys to run them all.');
+  // Hoʻike judges the tags: it says what is wrong with one.
+  const tags = flags.values['tags']?.trim();
+  if (tags === '') throw new Setup('--tags is empty, so nothing ran. Name a tag, or leave out --tags to run every journey.');
+  if (tags !== undefined && journeys !== undefined) throw new Setup('Use --journeys or --tags, not both.');
+  const runTags = listed('run-tags');
+  if (runTags?.length === 0) throw new Setup('--run-tags names no tag. Leave it out for a run without tags.');
   const version = flags.values['version']?.trim();
   if (version !== undefined && (version === '' || version.length > MAX_VERSION || /[\r\n]/.test(version))) throw new Setup(`--version is one line of text, 1 to ${String(MAX_VERSION)} characters.`);
   const hoike = hoikeAddress(flags.values['hoike'], env);
@@ -79,9 +92,9 @@ async function run(argv: string[], deps: PipelineDeps): Promise<number> {
   const until = now() + minutes * 60_000;
   const waited = `within ${String(minutes)} ${minutes === 1 ? 'minute' : 'minutes'}`;
   // One id for every attempt: when an answer is lost on the way, the next attempt is answered with the run the first one started.
-  const body = JSON.stringify({ product, environment, ...(journeys !== undefined ? { journeys } : {}), ...(version !== undefined ? { version } : {}), requestId: randomUUID() });
+  const body = JSON.stringify({ product, environment, ...(journeys !== undefined ? { journeys } : {}), ...(tags !== undefined ? { tags } : {}), ...(runTags !== undefined ? { runTags } : {}), ...(version !== undefined ? { version } : {}), requestId: randomUUID() });
   const started = await start();
-  say(`${started.message}${started.url !== undefined ? ` ${started.url}` : ''}`);
+  say(oneLine(`${started.message}${started.url !== undefined ? ` ${started.url}` : ''}`));
   if (!wait) return 0;
 
   const ended = await end(started);
@@ -102,7 +115,7 @@ async function run(argv: string[], deps: PipelineDeps): Promise<number> {
         json = (await res.json()) as typeof json;
       } catch { /* no answer: tried again */ }
       if (status === 200 && json?.id !== undefined && json.token !== undefined) return json as Started;
-      const why = json?.message ?? json?.error ?? `status ${String(status)}`;
+      const why = oneLine(json?.message ?? json?.error ?? `status ${String(status)}`);
       if (status === 409 && json?.error !== undefined && BUSY.has(json.error)) {
         if (!wait) throw new Unavailable(`No run was started: ${why} Use --wait to wait for its turn.`);
         if (now() >= until) throw new Unavailable(`No run could start ${waited}: ${why}`);

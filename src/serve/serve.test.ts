@@ -104,6 +104,23 @@ const finishedEvent = (jobId: string) => ({ contract: CONTRACT_VERSION, jobId, t
 describe('serve', () => {
   const opts = { config: { concurrency: 1 }, version: '1.0.0', kinds: ['journey'] as const, sleep: fastSleep, retry: { attempts: 3, baseMs: 1 } };
 
+  it('logs a job’s reason, and Hoʻike’s own words, with no order for a CI system and nothing that turns the line', async () => {
+    const said = 'Card\n::error::x ##[error]y \u202ez\u2069';
+    const lines: string[] = [];
+    const jobs: ClaimResponse[] = [jobOf(1), { status: 'refused', code: 'key_revoked', message: said }];
+    await expect(serve({
+      ...opts, kinds: ['journey'], signal: new AbortController().signal, log: (l) => { lines.push(l); },
+      client: {
+        claim: async () => jobs.shift() ?? noJob(),
+        heartbeat: async (jobs) => ({ jobs: jobs.map((j) => ({ ...j, state: 'active' as const })) }),
+        events: async () => ({ accepted: 1, repeated: 0, state: 'active' as const }),
+      },
+      execute: async (job, run) => { await run.emit({ ...finishedEvent(job.jobId), status: 'error', summary: { steps: 0, error: 'runner_failed', reason: said } }); },
+    })).rejects.toThrow(KeyRefused);
+    expect(lines).toContain('job job1: Card ::error::x #\u200b#[error]y z');
+    expect(lines.join('\n')).not.toMatch(/^\s*::|##\[|\u202e|\u2069/m);
+  });
+
   it('a stage that Hoʻike could not take is let go: it is not sent again, and the job keeps its lease', async () => {
     const sent: string[] = [];
     await serve({

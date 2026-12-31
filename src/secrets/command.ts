@@ -1,4 +1,5 @@
 import { dirname } from 'node:path';
+import { harmless } from '../core/printable.js';
 import { originOf } from '../contract/parts.js';
 import { confirmLine } from '../session/sign-in.js';
 import type { OwnSessions, SignInNeed } from '../contract/transport.js';
@@ -695,7 +696,7 @@ export function askShown(prompt: string, input: NodeJS.ReadStream = process.stdi
 
 function askLine(prompt: string, echo: boolean, input: NodeJS.ReadStream, output: NodeJS.WriteStream): Promise<string | undefined> {
   return new Promise((resolve) => {
-    output.write(prompt);
+    output.write(harmless(prompt));
     let typed = '';
     const wasRaw = input.isRaw;
     input.setRawMode(true);
