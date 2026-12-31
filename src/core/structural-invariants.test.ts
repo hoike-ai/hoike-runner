@@ -33,6 +33,19 @@ describe('structural invariants', () => {
     expect(noErrorSurface.check(broken, {})?.kind).toBe('invariant-failed');
   });
 
+  // FIX-NOERROR (run jr_b16241fe008dbb59): a filter's option "…errors (10)" is data the page lists, not a message.
+  const fails = (role: string, name: string) => noErrorSurface.check(snap([{ ref: '@1', role, name }]), {}) !== null;
+
+  it.each(['option', 'cell', 'gridcell', 'row', 'rowheader', 'columnheader', 'link', 'menuitem', 'menuitemradio', 'tab', 'button', 'listitem', 'combobox', 'textbox', 'generic', 'status'])(
+    'a %s named with an error word is data, not an error', (role) => {
+      expect(fails(role, 'admin.finance.quickbooks.errors (10)')).toBe(false);
+      expect(fails(role, 'TypeError')).toBe(false);
+    });
+
+  it.each(['alert', 'alertdialog', 'dialog', 'heading'])('a %s that says an error fails', (role) => {
+    expect(fails(role, 'Something went wrong')).toBe(true);
+  });
+
   // The table's rows.
   const caught = (name: string, args: Record<string, unknown> = {}) =>
     noErrorSurface.check(snap([{ ref: '@1', role: 'alert', name }]), args)?.kind === 'invariant-failed';

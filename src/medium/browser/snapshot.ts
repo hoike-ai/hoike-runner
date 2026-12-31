@@ -8,6 +8,7 @@ import type {
   ElementOption,
   ElementState,
   Landmark,
+  PageMessage,
   SnapshotElement,
   TextLine,
 } from '../../core/driver.js';
@@ -291,6 +292,74 @@ function textLinesOf(nodes: TreeNode[]): TextLine[] {
   return out;
 }
 
+/** Regions a page announces: an element of one has no ref and mostly no name, its words are in the subtree. A `status` (an `<output>` too) is not one: it says progress, good news and counts of data. Nor is a `log`: a feed, a transcript or an audit list is data. */
+const MESSAGE_ROLES: ReadonlySet<string> = new Set(['alert', 'alertdialog']);
+/** Inside such a region these still list or take data, or name an action. Their whole subtree is left out. A heading is an element of its own. */
+const NOT_SAID_ROLES: ReadonlySet<string> = new Set([
+  ...ENTRY_ROLES, 'listbox', 'option', 'table', 'grid', 'treegrid', 'row', 'cell', 'gridcell', 'columnheader', 'rowheader', 'tree', 'menu', 'menubar', 'tablist', 'button', 'heading',
+  'date', 'datetime', 'inputtime', 'log', 'status',
+]);
+
+/** Whether a tree has an alert, so whether `parseSnapshot` needs the page's title. */
+export const hasAlert = (tree: string): boolean => /^ *- alert(?![\w-])/im.test(tree);
+
+/** Everything the node at `i` says, its own name included, as one line. */
+function wholeText(nodes: TreeNode[], i: number): string {
+  let text = '';
+  for (const n of nodes.slice(i, subtreeEnd(nodes, i))) {
+    const role = n.role.toLowerCase();
+    if (role === 'listmarker' || role === 'inlinetextbox') continue;
+    text += `${INLINE_ROLES.has(role) || role === 'statictext' ? '' : ' '}${n.name ?? ''}`;
+  }
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** What the page announces, one entry per line. A region inside another one is read once, as its own. An alert that says the page's title and no more tells a screen reader of a new page, and is left out. */
+function messagesOf(nodes: TreeNode[], title: string): PageMessage[] {
+  const out: PageMessage[] = [];
+  const add = (role: string, text: string, ref?: string): void => {
+    const line = text.replace(/\s+/g, ' ').trim();
+    if (line !== '') out.push({ role, text: line, ...(ref !== undefined ? { ref } : {}) });
+  };
+  let line: { block: number; role: string; text: string; ref?: string } | undefined;
+  const flush = (): void => {
+    if (line) add(line.role, line.text, line.ref);
+    line = undefined;
+  };
+  // The message region each node is in, or is.
+  const regionOf: Array<string | undefined> = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]!;
+    const role = n.role.toLowerCase();
+    const own = MESSAGE_ROLES.has(role);
+    const region = own ? role : n.parent >= 0 ? regionOf[n.parent] : undefined;
+    regionOf[i] = region;
+    if (own) {
+      flush();
+      if (role === 'alert' && title !== '' && wholeText(nodes, i) === title) i = subtreeEnd(nodes, i) - 1;
+      else add(role, n.name ?? '');
+    } else if (region === undefined || NOT_SAID_ROLES.has(role)) {
+      flush();
+      if (region !== undefined) i = subtreeEnd(nodes, i) - 1;
+    } else if (role === 'statictext' || role === 'link') {
+      let block = n.parent;
+      while (block >= 0 && INLINE_ROLES.has(nodes[block]!.role.toLowerCase())) block = nodes[block]!.parent;
+      if (line && line.block !== block) flush();
+      if (line) {
+        line.text += n.name ?? '';
+        delete line.ref; // more than the one link
+      } else line = { block, role: region, text: n.name ?? '', ...(role === 'link' && n.ref !== undefined ? { ref: `@${n.ref}` } : {}) };
+      if (role === 'link') i = subtreeEnd(nodes, i) - 1; // its text is its name
+    } else if (role !== 'listmarker' && !INLINE_ROLES.has(role)) {
+      flush();
+      // A table used for layout says its text as the cell's name.
+      if (role === 'layouttablecell' && subtreeEnd(nodes, i) === i + 1) add(region, n.name ?? '');
+    }
+  }
+  flush();
+  return out;
+}
+
 /**
  * Roles and names come from the `refs` map (as they always did, so structural signatures are unchanged);
  * the tree text supplies document order, each element's landmark region and, for live authoring, values,
@@ -299,8 +368,10 @@ function textLinesOf(nodes: TreeNode[]): TextLine[] {
  *
  * The tree must be a plain `snapshot`, not `snapshot -c`: on 0.27.0 the compact form dropped most page text,
  * such as the "Oops! That date/time overlaps…" warning; 0.45.1 keeps it, and the plain form is still the one with everything. The refs map is identical in both forms (checked on four pages), so the signature does not move.
+ *
+ * `title`: the page's title, needed only where the tree has an alert (`hasAlert`).
  */
-export function parseSnapshot(raw: AgentSnapshotData, url: string): A11ySnapshot {
+export function parseSnapshot(raw: AgentSnapshotData, url: string, title = ''): A11ySnapshot {
   let nodes: TreeNode[] = [];
   try {
     nodes = parseTree(raw.snapshot);
@@ -357,6 +428,7 @@ export function parseSnapshot(raw: AgentSnapshotData, url: string): A11ySnapshot
       ? {
           text: textLinesOf(nodes),
           dialogs: nodes.filter((n) => n.role.toLowerCase() === 'dialog' || n.role.toLowerCase() === 'alertdialog').map((n) => ({ role: n.role.toLowerCase(), ...(n.name !== undefined ? { name: n.name } : {}) })),
+          messages: messagesOf(nodes, title.replace(/\s+/g, ' ').trim()),
           dateFields,
         }
       : {}),

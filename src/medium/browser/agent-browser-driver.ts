@@ -26,7 +26,7 @@ import { directExec, nativeAgentBrowser, openWithHeaders } from './direct.js';
 import { dialogPolicyScript } from './dialog-shim.js';
 import { parseTarget, selectorExpression } from './target-ref.js';
 import { REDACTED, scrubKeyed, scrubMessage, scrubValue } from './scrub-output.js';
-import { MODAL_BOX_SCRIPT, coveredBy, lonelyDialogs, parseSnapshot, type AgentSnapshotData } from './snapshot.js';
+import { MODAL_BOX_SCRIPT, coveredBy, hasAlert, lonelyDialogs, parseSnapshot, type AgentSnapshotData } from './snapshot.js';
 import { startNetworkGuard, type NetworkGuard } from './network-guard.js';
 import type { SavedState } from '../../core/browser-state.js';
 import { bringToFront } from './cdp.js';
@@ -453,7 +453,10 @@ export class AgentBrowserDriver implements BrowserDriver {
       covered = coveredBy(before, after, modal);
       data = { ...whole, origin: whole.origin ?? first.origin };
     }
-    const snap: A11ySnapshot = { ...parseSnapshot(data, await this.addressOf((data as { origin?: unknown } | null)?.origin)), ...(covered !== undefined ? { covered } : {}) };
+    const address = await this.addressOf((data as { origin?: unknown } | null)?.origin);
+    // An alert may only announce the title of the page that was opened. Without the title it is read as any other.
+    const title = typeof data?.snapshot === 'string' && hasAlert(data.snapshot) ? (await this.cli.run<{ title?: unknown } | null>(['get', 'title']).catch(() => null))?.title : undefined;
+    const snap: A11ySnapshot = { ...parseSnapshot(data, address, typeof title === 'string' ? title : ''), ...(covered !== undefined ? { covered } : {}) };
     this.lastRead = { snap, at: Date.now(), changes };
     return snap;
   }

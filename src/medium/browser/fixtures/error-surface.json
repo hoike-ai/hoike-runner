@@ -1,0 +1,386 @@
+{
+  "alert text": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e1": {
+        "name": "Orders",
+        "role": "heading"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Orders\" [level=1, ref=e1]\n  - alert\n    - StaticText \"Something went wrong\""
+  },
+  "alert text in inline tags": {
+    "origin": "https://app.test/",
+    "refs": {},
+    "snapshot": "- main\n  - alert\n    - paragraph\n      - StaticText \"Something went \"\n      - emphasis\n        - StaticText \"wrong\"\n      - StaticText \".\""
+  },
+  "alert name": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e2": {
+        "name": "Retry",
+        "role": "button"
+      }
+    },
+    "snapshot": "- main\n  - alert \"Something went wrong\"\n    - button \"Retry\" [ref=e2]"
+  },
+  "alert toast": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e3": {
+        "name": "Orders",
+        "role": "heading"
+      },
+      "e4": {
+        "name": "Close",
+        "role": "button"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Orders\" [level=1, ref=e3]\n- alert\n  - StaticText \"Upload error\"\n  - button \"Close\" [ref=e4]"
+  },
+  "alert in a status": {
+    "origin": "https://app.test/",
+    "refs": {},
+    "snapshot": "- main\n  - status\n    - paragraph\n      - StaticText \"Import finished, 0 errors\"\n    - alert\n      - StaticText \"Upload error\""
+  },
+  "alert with secrets": {
+    "origin": "https://app.test/",
+    "refs": {},
+    "snapshot": "- main\n  - alert\n    - StaticText \"Error: Bearer abcdef123456 https://a.test/reset?token=abc123\""
+  },
+  "alert beside a route announcer": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e5": {
+        "name": "Issues",
+        "role": "heading"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Issues\" [level=1, ref=e5]\n  - alert\n    - StaticText \"Something went wrong\"\n- alert\n  - StaticText \"Error tracking - Acme\""
+  },
+  "alert that says more than the title": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e6": {
+        "name": "Issues",
+        "role": "heading"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Issues\" [level=1, ref=e6]\n  - alert\n    - paragraph\n      - StaticText \"Error tracking - Acme\"\n    - paragraph\n      - StaticText \"It did not load\""
+  },
+  "log line": {
+    "origin": "https://app.test/",
+    "refs": {},
+    "snapshot": "- main\n  - log\n    - paragraph\n      - StaticText \"Started\"\n    - paragraph\n      - StaticText \"TypeError: x is undefined\""
+  },
+  "error-summary link": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e7": {
+        "name": "Email",
+        "role": "textbox"
+      },
+      "e8": {
+        "name": "There is a problem",
+        "role": "heading"
+      },
+      "e9": {
+        "name": "Error: enter your email",
+        "role": "link"
+      }
+    },
+    "snapshot": "- main\n  - alert\n    - heading \"There is a problem\" [level=2, ref=e8]\n    - list\n      - listitem [level=1]\n        - ListMarker \"• \"\n        - link \"Error: enter your email\" [ref=e9]\n  - textbox \"Email\" [ref=e7]"
+  },
+  "field error in an alert": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e10": {
+        "name": "Email",
+        "role": "textbox"
+      }
+    },
+    "snapshot": "- main\n  - LabelText\n    - StaticText \"Email\"\n  - textbox \"Email\" [ref=e10]\n  - alert\n    - StaticText \"Error: enter your email\""
+  },
+  "dialog name": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e11": {
+        "name": "Orders",
+        "role": "heading"
+      },
+      "e12": {
+        "name": "OK",
+        "role": "button"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Orders\" [level=1, ref=e11]\n- dialog \"Something went wrong\"\n  - button \"OK\" [ref=e12]"
+  },
+  "modal dialog name": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e14": {
+        "name": "OK",
+        "role": "button"
+      }
+    },
+    "snapshot": "- dialog \"Something went wrong\"\n  - button \"OK\" [ref=e14]"
+  },
+  "alertdialog text": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e15": {
+        "name": "Orders",
+        "role": "heading"
+      },
+      "e16": {
+        "name": "OK",
+        "role": "button"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Orders\" [level=1, ref=e15]\n- alertdialog \"Oops\"\n  - paragraph\n    - StaticText \"The request is forbidden\"\n  - button \"OK\" [ref=e16]"
+  },
+  "heading": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e17": {
+        "name": "404 Not Found",
+        "role": "heading"
+      }
+    },
+    "snapshot": "- main\n  - heading \"404 Not Found\" [level=1, ref=e17]"
+  },
+  "alert in a frame": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e18": {
+        "name": "Orders",
+        "role": "heading"
+      },
+      "e19": {
+        "name": "",
+        "role": "Iframe"
+      }
+    },
+    "snapshot": "- heading \"Orders\" [level=1, ref=e18]\n- Iframe [ref=e19]\n  - alert\n    - StaticText \"Something went wrong\""
+  },
+  "option (Example App)": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e20": {
+        "name": "Audit",
+        "role": "heading"
+      },
+      "e21": {
+        "name": "Action",
+        "role": "combobox"
+      },
+      "e22": {
+        "name": "All",
+        "role": "option"
+      },
+      "e23": {
+        "name": "admin.finance.quickbooks.errors (10)",
+        "role": "option"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Audit\" [level=1, ref=e20]\n  - LabelText\n    - StaticText \"Action\"\n  - combobox \"Action\" [expanded=false, ref=e21]: admin.finance.quickbooks.errors (10)\n    - MenuListPopup\n      - option \"All\" [ref=e22]\n      - option \"admin.finance.quickbooks.errors (10)\" [selected, ref=e23]"
+  },
+  "\"Error log\" data table": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e24": {
+        "name": "Activity",
+        "role": "heading"
+      },
+      "e25": {
+        "name": "Error",
+        "role": "columnheader"
+      },
+      "e26": {
+        "name": "When",
+        "role": "columnheader"
+      },
+      "e27": {
+        "name": "Error loading data",
+        "role": "cell"
+      },
+      "e28": {
+        "name": "TypeError",
+        "role": "cell"
+      },
+      "e29": {
+        "name": "TypeError",
+        "role": "link"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Activity\" [level=1, ref=e24]\n  - table \"Error log\"\n    - row\n      - columnheader \"Error\" [ref=e25]\n      - columnheader \"When\" [ref=e26]\n    - row\n      - cell \"Error loading data\" [ref=e27]\n      - cell \"TypeError\" [ref=e28]\n        - link \"TypeError\" [ref=e29]"
+  },
+  "links and buttons": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e30": {
+        "name": "Tools",
+        "role": "heading"
+      },
+      "e31": {
+        "name": "Errors",
+        "role": "link"
+      },
+      "e32": {
+        "name": "Error report",
+        "role": "button"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Tools\" [level=1, ref=e30]\n  - link \"Errors\" [ref=e31]\n  - button \"Error report\" [ref=e32]"
+  },
+  "data inside a status": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e33": {
+        "name": "Audit",
+        "role": "heading"
+      },
+      "e34": {
+        "name": "Action",
+        "role": "combobox"
+      },
+      "e35": {
+        "name": "Error report",
+        "role": "button"
+      },
+      "e36": {
+        "name": "quickbooks.errors (10)",
+        "role": "option"
+      },
+      "e37": {
+        "name": "Name",
+        "role": "columnheader"
+      },
+      "e38": {
+        "name": "Error loading data",
+        "role": "cell"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Audit\" [level=1, ref=e33]\n  - status\n    - paragraph\n      - StaticText \"10 results\"\n    - combobox \"Action\" [expanded=false, ref=e34]: quickbooks.errors (10)\n      - MenuListPopup\n        - option \"quickbooks.errors (10)\" [selected, ref=e36]\n    - table\n      - row\n        - columnheader \"Name\" [ref=e37]\n      - row\n        - cell \"Error loading data\" [ref=e38]\n    - button \"Error report\" [ref=e35]"
+  },
+  "toast in a status": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e39": {
+        "name": "Orders",
+        "role": "heading"
+      },
+      "e40": {
+        "name": "Close",
+        "role": "button"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Orders\" [level=1, ref=e39]\n- status\n  - StaticText \"Upload error\"\n  - button \"Close\" [ref=e40]"
+  },
+  "output element": {
+    "origin": "https://app.test/",
+    "refs": {},
+    "snapshot": "- main\n  - status\n    - StaticText \"Internal server error\""
+  },
+  "good news in a status": {
+    "origin": "https://app.test/",
+    "refs": {},
+    "snapshot": "- main\n  - status\n    - StaticText \"Import finished, 0 errors\"\n  - status\n    - StaticText \"No errors found\""
+  },
+  "result count in a status": {
+    "origin": "https://app.test/",
+    "refs": {},
+    "snapshot": "- main\n  - status\n    - StaticText \"12 results for \\\"error\\\"\""
+  },
+  "chosen option in a status": {
+    "origin": "https://app.test/",
+    "refs": {},
+    "snapshot": "- main\n  - status\n    - StaticText \"quickbooks.errors (10) has been selected.\""
+  },
+  "list in a status": {
+    "origin": "https://app.test/",
+    "refs": {},
+    "snapshot": "- main\n  - status\n    - list\n      - listitem [level=1]\n        - ListMarker \"• \"\n        - StaticText \"quickbooks.errors (10)\""
+  },
+  "labels in a status": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e41": {
+        "name": "Error type",
+        "role": "combobox"
+      },
+      "e42": {
+        "name": "Error details",
+        "role": "DisclosureTriangle"
+      },
+      "e43": {
+        "name": "All",
+        "role": "option"
+      }
+    },
+    "snapshot": "- main\n  - status\n    - LabelText\n      - StaticText \"Error type\"\n    - combobox \"Error type\" [expanded=false, ref=e41]: All\n      - MenuListPopup\n        - option \"All\" [selected, ref=e43]\n    - group\n      - DisclosureTriangle \"Error details\" [expanded=false, ref=e42]\n        - StaticText \"Error details\""
+  },
+  "route announcer": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e44": {
+        "name": "Issues",
+        "role": "heading"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Issues\" [level=1, ref=e44]\n- alert\n  - paragraph\n    - StaticText \"Error tracking - Acme\""
+  },
+  "text after a status": {
+    "origin": "https://app.test/",
+    "refs": {},
+    "snapshot": "- main\n  - status\n    - StaticText \"Saved\"\n  - paragraph\n    - StaticText \"How to read an error message\""
+  },
+  "audit log (Example App)": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e45": {
+        "name": "Audit",
+        "role": "heading"
+      },
+      "e46": {
+        "name": "Sync failed: Error loading data",
+        "role": "link"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Audit\" [level=1, ref=e45]\n  - log \"Audit log\"\n    - list\n      - listitem [level=1]\n        - ListMarker \"• \"\n        - StaticText \"admin.finance.quickbooks.errors viewed\"\n      - listitem [level=1]\n        - ListMarker \"• \"\n        - link \"Sync failed: Error loading data\" [ref=e46]"
+  },
+  "log inside a status": {
+    "origin": "https://app.test/",
+    "refs": {},
+    "snapshot": "- main\n  - status\n    - paragraph\n      - StaticText \"Live\"\n    - log\n      - paragraph\n        - StaticText \"Job failed with an error\""
+  },
+  "quiet alert": {
+    "origin": "https://app.test/",
+    "refs": {},
+    "snapshot": "- main\n  - alert\n    - StaticText \"Terror and Exceptional are fine\""
+  },
+  "dialog about data": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e47": {
+        "name": "Orders",
+        "role": "heading"
+      },
+      "e48": {
+        "name": "OK",
+        "role": "button"
+      }
+    },
+    "snapshot": "- main\n  - heading \"Orders\" [level=1, ref=e47]\n- dialog \"Filters\"\n  - paragraph\n    - StaticText \"Show each error\"\n  - button \"OK\" [ref=e48]"
+  },
+  "invalid field, message with no role": {
+    "origin": "https://app.test/",
+    "refs": {
+      "e49": {
+        "name": "Email",
+        "role": "textbox"
+      }
+    },
+    "snapshot": "- main\n  - LabelText\n    - StaticText \"Email\"\n  - textbox \"Email\" [ref=e49]\n  - paragraph\n    - StaticText \"Error: enter your email\""
+  }
+}

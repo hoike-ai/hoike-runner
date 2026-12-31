@@ -34,6 +34,13 @@ export interface TextLine {
   region: Landmark[];
 }
 
+/** One line the page announces: the text and links of an `alert` or `alertdialog`, or its own name. `ref`: the link, where the line is one link. */
+export interface PageMessage {
+  role: string;
+  text: string;
+  ref?: string;
+}
+
 export type DateFieldKind = 'date' | 'time' | 'datetime';
 export type DateUnit = 'year' | 'month' | 'day' | 'hour' | 'minute' | 'ampm';
 
@@ -91,6 +98,8 @@ export interface A11ySnapshot {
   text?: TextLine[];
   /** The open `dialog` and `alertdialog` landmarks. */
   dialogs?: Landmark[];
+  /** What the page announces, in document order. Data listed inside (options, cells), buttons and an alert that only repeats the page's title are not in it. Read by `ui/no-error-surface`; like `text`, never hashed or stored. */
+  messages?: PageMessage[];
   /** Composite date and time fields with their segment refs. */
   dateFields?: DateField[];
   /** A modal dialog covers the page. `read`: what is behind it is in this snapshot too. `unread`: the browser does not show it (a `<dialog>` opened with `showModal`, or a page hidden behind an `aria-modal` box). */
@@ -545,6 +554,7 @@ export interface FixtureState {
   /** Live-authoring snapshot fields, passed through by FixtureDriver.snapshot(). */
   text?: TextLine[];
   dialogs?: Landmark[];
+  messages?: PageMessage[];
   dateFields?: DateField[];
   /** The viewport elementBoxes() reports (default 1280x800). */
   viewport?: { width: number; height: number };
@@ -668,6 +678,7 @@ export class FixtureDriver implements BrowserDriver {
       })),
       ...(state.text !== undefined ? { text: state.text.map((t) => ({ text: t.text, region: t.region.map((l) => ({ ...l })) })) } : {}),
       ...(state.dialogs !== undefined ? { dialogs: state.dialogs.map((l) => ({ ...l })) } : {}),
+      ...(state.messages !== undefined ? { messages: state.messages.map((m) => ({ ...m })) } : {}),
       ...(dateFields !== undefined ? { dateFields: structuredClone(dateFields) } : {}),
     };
   }

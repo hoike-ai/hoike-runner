@@ -38,6 +38,19 @@ describe('AgentBrowserDriver', () => {
     expect(cli.calls).toEqual([['snapshot'], ['get', 'url']]);
   });
 
+  it('asks for the title only where the page has an alert, and reads the alert when there is none to be had', async () => {
+    const page = (tree: string) => ({ snapshot: { origin: 'https://x.test/', refs: {}, snapshot: tree } });
+    const read = async (cli: FakeCli) => (await new AgentBrowserDriver({ cli }).snapshot()).messages;
+    const alert = '- main\n  - alert\n    - StaticText "Error tracking"';
+    const quiet = new FakeCli(page('- main\n  - StaticText "an alert"\n  - alertdialog "Oops"'));
+    await read(quiet);
+    expect(quiet.calls.filter((c) => c[0] === 'get')).toEqual([]);
+    expect(await read(new FakeCli({ ...page(alert), 'get title': { title: ' Error  tracking' } }))).toEqual([]);
+    const none = new FakeCli(page(alert));
+    none.failing.add('get title');
+    expect(await read(none)).toEqual([{ role: 'alert', text: 'Error tracking' }]);
+  });
+
   it('dispatch maps the event through the vocabulary', async () => {
     const cli = new FakeCli({ click: null });
     await new AgentBrowserDriver({ cli }).dispatch({ kind: 'click', target: { ref: '@e1' } });

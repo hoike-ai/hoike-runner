@@ -392,6 +392,34 @@ describe('a session a person made that Hoʻike no longer uses', () => {
   });
 });
 
+describe('a session a person made, when Hoʻike says nothing of the product', () => {
+  it('is deleted all the same once the account no longer lists it, and the runner goes on serving what it has', async () => {
+    const shop = product('shop', 'prd_shop', 3000);
+    const sessions = savedSessionsIn(join(home, 'sessions'));
+    const at = (id: string, role: string) => ({ product: id, role, site: 'https://x.test' });
+    for (const key of [at('prd_shop', 'owner'), at('prd_shop', 'admin'), at('prd_blog', 'owner')]) {
+      sessions.write(key, { recipe: OWN_SESSION, names: [], own: { environment: 'local', marks: { page: 'https://x.test/', outOnly: [], inOnly: [] } } }, { cookies: [{ name: 'sid', value: 'v', domain: 'x.test' }], origins: [] });
+    }
+    const w = world([shop]);
+    const client = w.deps.client!;
+    const taken: unknown[] = [];
+    w.deps.accountEveryMs = 5;
+    w.deps.takeAccount = async (_p, now) => { taken.push(now); return []; };
+    // What it answers while the visitor's app has no address.
+    w.deps.client = (options) => ({ ...client(options), account: async () => ({ ownSessions: [{ role: 'admin', environment: 'local' }], testAccounts: [] }) });
+    w.deps.savedSessions = sessions;
+    const done = startRunner(w.deps);
+    try {
+      await until(() => !sessions.has(at('prd_shop', 'owner')));
+      expect([sessions.has(at('prd_shop', 'admin')), sessions.has(at('prd_blog', 'owner'))]).toEqual([true, true]);
+      expect(taken).toEqual([]);
+    } finally {
+      w.abort.abort();
+      await done;
+    }
+  });
+});
+
 describe('a test account that is no longer wanted', () => {
   it('loses its values within one ask of the account; the others keep theirs', async () => {
     const file = join(home, 'secrets.json');

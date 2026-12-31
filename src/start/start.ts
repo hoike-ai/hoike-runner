@@ -368,6 +368,8 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
 
   const inner = deps.client?.(options) ?? new RunnerClient({ baseUrl: config.url, key: config.key, behindProxy: config.egressProxy !== undefined, ...(config.egressProxy !== undefined ? { egressProxy: config.egressProxy } : {}) });
   // Asked apart from the claims: a runner whose app isn't answering makes none, and the address may be what changed.
+  // The product the account is of: as the config has it, else as the account last named it.
+  let accountId = productId;
   const askAccount = async (): Promise<void> => {
     if (inner.account === undefined || looping.aborted) return;
     try {
@@ -375,8 +377,11 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
       const inUse = shared.accounts.inUse(productId);
       const { product: now, ownSessions, testAccounts } = await inner.account({ waitingFor, inUse }, looping);
       if (testAccounts !== undefined) await settleAccounts(shared.accounts, shared.savedSessions, testAccounts, inUse, log);
-      if (now === undefined || looping.aborted) return;
-      if (ownSessions !== undefined) dropForgottenSessions(shared.savedSessions, now.id, ownSessions, asOf, log);
+      if (looping.aborted) return;
+      // Hoʻike names no product while the visitor's app has no address: what a person said to forget goes all the same.
+      accountId = now?.id ?? accountId;
+      if (ownSessions !== undefined && accountId !== undefined) dropForgottenSessions(shared.savedSessions, accountId, ownSessions, asOf, log);
+      if (now === undefined) return;
       await shared.takeAccount(product, now);
     } catch { /* asked again soon; a Hoʻike that doesn't answer, or refuses the key, is said by the claims */ }
   };
