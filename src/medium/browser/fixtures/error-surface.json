@@ -179,11 +179,11 @@
         "role": "option"
       },
       "e23": {
-        "name": "admin.finance.quickbooks.errors (10)",
+        "name": "admin.finance.ledgersync.errors (10)",
         "role": "option"
       }
     },
-    "snapshot": "- main\n  - heading \"Audit\" [level=1, ref=e20]\n  - LabelText\n    - StaticText \"Action\"\n  - combobox \"Action\" [expanded=false, ref=e21]: admin.finance.quickbooks.errors (10)\n    - MenuListPopup\n      - option \"All\" [ref=e22]\n      - option \"admin.finance.quickbooks.errors (10)\" [selected, ref=e23]"
+    "snapshot": "- main\n  - heading \"Audit\" [level=1, ref=e20]\n  - LabelText\n    - StaticText \"Action\"\n  - combobox \"Action\" [expanded=false, ref=e21]: admin.finance.ledgersync.errors (10)\n    - MenuListPopup\n      - option \"All\" [ref=e22]\n      - option \"admin.finance.ledgersync.errors (10)\" [selected, ref=e23]"
   },
   "\"Error log\" data table": {
     "origin": "https://app.test/",
@@ -249,7 +249,7 @@
         "role": "button"
       },
       "e36": {
-        "name": "quickbooks.errors (10)",
+        "name": "ledgersync.errors (10)",
         "role": "option"
       },
       "e37": {
@@ -261,7 +261,7 @@
         "role": "cell"
       }
     },
-    "snapshot": "- main\n  - heading \"Audit\" [level=1, ref=e33]\n  - status\n    - paragraph\n      - StaticText \"10 results\"\n    - combobox \"Action\" [expanded=false, ref=e34]: quickbooks.errors (10)\n      - MenuListPopup\n        - option \"quickbooks.errors (10)\" [selected, ref=e36]\n    - table\n      - row\n        - columnheader \"Name\" [ref=e37]\n      - row\n        - cell \"Error loading data\" [ref=e38]\n    - button \"Error report\" [ref=e35]"
+    "snapshot": "- main\n  - heading \"Audit\" [level=1, ref=e33]\n  - status\n    - paragraph\n      - StaticText \"10 results\"\n    - combobox \"Action\" [expanded=false, ref=e34]: ledgersync.errors (10)\n      - MenuListPopup\n        - option \"ledgersync.errors (10)\" [selected, ref=e36]\n    - table\n      - row\n        - columnheader \"Name\" [ref=e37]\n      - row\n        - cell \"Error loading data\" [ref=e38]\n    - button \"Error report\" [ref=e35]"
   },
   "toast in a status": {
     "origin": "https://app.test/",
@@ -295,12 +295,12 @@
   "chosen option in a status": {
     "origin": "https://app.test/",
     "refs": {},
-    "snapshot": "- main\n  - status\n    - StaticText \"quickbooks.errors (10) has been selected.\""
+    "snapshot": "- main\n  - status\n    - StaticText \"ledgersync.errors (10) has been selected.\""
   },
   "list in a status": {
     "origin": "https://app.test/",
     "refs": {},
-    "snapshot": "- main\n  - status\n    - list\n      - listitem [level=1]\n        - ListMarker \"• \"\n        - StaticText \"quickbooks.errors (10)\""
+    "snapshot": "- main\n  - status\n    - list\n      - listitem [level=1]\n        - ListMarker \"• \"\n        - StaticText \"ledgersync.errors (10)\""
   },
   "labels in a status": {
     "origin": "https://app.test/",
@@ -347,7 +347,7 @@
         "role": "link"
       }
     },
-    "snapshot": "- main\n  - heading \"Audit\" [level=1, ref=e45]\n  - log \"Audit log\"\n    - list\n      - listitem [level=1]\n        - ListMarker \"• \"\n        - StaticText \"admin.finance.quickbooks.errors viewed\"\n      - listitem [level=1]\n        - ListMarker \"• \"\n        - link \"Sync failed: Error loading data\" [ref=e46]"
+    "snapshot": "- main\n  - heading \"Audit\" [level=1, ref=e45]\n  - log \"Audit log\"\n    - list\n      - listitem [level=1]\n        - ListMarker \"• \"\n        - StaticText \"admin.finance.ledgersync.errors viewed\"\n      - listitem [level=1]\n        - ListMarker \"• \"\n        - link \"Sync failed: Error loading data\" [ref=e46]"
   },
   "log inside a status": {
     "origin": "https://app.test/",

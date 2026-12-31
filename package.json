@@ -51,8 +51,8 @@
     "hoike-runner": "./bin/hoike-runner.mjs"
   },
   "hoikeRunner": {
-    "source": "7551b8bdeab3a6a92ec22f0639992743d8c022fa",
+    "source": "3d42f7002a58a5c52374532bc6789c53289247b4",
     "agentBrowser": "0.45.1",
-    "release": 20261231234829
+    "release": 20261231235230
   }
 }
