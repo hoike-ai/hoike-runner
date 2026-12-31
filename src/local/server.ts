@@ -10,6 +10,7 @@ import { MAX_JOB_SECRETS } from '../contract/job.js';
 import { recipeStepSchema, secretsNamed, signInSchema, type SignIn } from '../contract/sign-in.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
 import type { DeviceSpec, JourneyStep, Story } from '../control/types.js';
+import { JOURNEY_MAX_STEPS } from '../control/limits.js';
 import { conditionSchema, deviceSchema, journeyStepSchema, secretNameIn, storySchema } from '../control/step-schema.js';
 import { measurementInitParts } from '../review/measure/init-parts.js';
 import { scrubUrl } from '../replay/scrub.js';
@@ -408,6 +409,7 @@ export class LocalTools {
   async saveJourney(a: { name: string; description?: string | undefined; story?: Story | undefined }): Promise<ToolResult> {
     const l = this.need();
     if (l.steps.length === 0) throw new Said('Nothing is recorded yet. Use act on the page first; each step that works is recorded.');
+    if (l.steps.length > JOURNEY_MAX_STEPS) throw new Said(`The draft has ${String(l.steps.length)} steps; a journey can have at most ${String(JOURNEY_MAX_STEPS)}. Undo the last ones and save it, then record the rest as a second journey.`);
     const story = a.story ?? l.story;
     const journey: LocalJourney = {
       id: slugOf(a.name), name: a.name, ...(a.description !== undefined ? { description: a.description } : {}), role: l.recipe?.role ?? 'anonymous', steps: l.steps, ...(l.writes === 'open' ? { writes: 'open' } : {}),

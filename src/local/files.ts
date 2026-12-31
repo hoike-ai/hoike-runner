@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path';
 import { z } from 'zod';
 import { signInSchema, type SignIn } from '../contract/sign-in.js';
+import { JOURNEY_MAX_STEPS } from '../control/limits.js';
 import { deviceSchema, guardSettingsSchema, journeyStepSchema, storySchema } from '../control/step-schema.js';
 
 // Local files without an account: `.hoike/journeys/<name>.json` in the format Hoʻike stores and exports ("hoike-journey/1", so an account
@@ -13,7 +14,7 @@ const journeyFileSchema = z.object({
   format: z.literal(JOURNEY_FORMAT),
   journey: z.object({
     id: z.string().min(1).max(200), name: z.string().min(1), description: z.string().optional(), role: z.string().min(1),
-    steps: z.array(journeyStepSchema).max(2000),
+    steps: z.array(journeyStepSchema).max(JOURNEY_MAX_STEPS, `a journey can have at most ${String(JOURNEY_MAX_STEPS)} steps`),
     device: deviceSchema.optional(), writes: z.string().optional(), story: storySchema.optional(), guards: guardSettingsSchema.optional(),
   }).strict(),
 }).strict();

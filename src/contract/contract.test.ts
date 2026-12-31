@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { JOURNEY_MAX_STEPS } from '../control/limits.js';
 import type { LookupAll } from '../net/public-address.js';
 import {
   CONTRACT_VERSION, MIN_CONTRACT_VERSION, DEFAULT_RUNNER_SETTINGS, NEVER_OVERRIDABLE, acceptEvent, acceptJob, addressVerdict, checkRunnerVersion, claimRequestSchema, claimResponseSchema, classifyRequest,
@@ -66,6 +67,13 @@ describe('versions', () => {
     expect(await answer(job((j) => { j.target.environment.kind = 'tested'; }))).toBe('invalid');
     expect(await answer(job((j) => { j.work.templates.fixture = {}; }))).toBe('invalid');
     expect(await answer(job((j) => { j.work.checks = [{ route: '/shop', role: 'anonymous', tests: [] }]; }))).toBe('invalid');
+  });
+
+  it('a job holds as many steps as a journey can have, and not one more', async () => {
+    const withSteps = (n: number) => job((j) => { j.work.steps = Array.from({ length: n }, () => ({ event: { kind: 'navigate', payload: '/books' } })); });
+    expect(JOURNEY_MAX_STEPS).toBe(500);
+    expect(await answer(withSteps(500))).toBe('ok');
+    expect(await answer(withSteps(501))).toBe('invalid');
   });
 
   it('compares releases as numbers; an unreadable version or a pre-release of the minimum is too old', () => {

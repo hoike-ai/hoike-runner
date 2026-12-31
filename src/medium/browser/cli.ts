@@ -1,3 +1,4 @@
+import { NoElementError } from '../../core/runner-said.js';
 import { execFile } from 'node:child_process';
 import type { ClosedReason, ReviewBatchOptions } from '../../core/driver.js';
 import { crowdedAt, type Load } from '../../core/load.js';
@@ -242,7 +243,7 @@ const FIXED_SETTINGS = { AGENT_BROWSER_NO_VERSION_CHECK: '1', AGENT_BROWSER_NO_W
 
 /** The environment passed to agent-browser: `base` with only the settings above of its own, and without `AI_GATEWAY_*`. */
 export function scrubbedEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = {};
+  const out = {} as NodeJS.ProcessEnv; // the dashboard's Next types ask for NODE_ENV
   for (const [k, v] of Object.entries(base)) {
     if ((k.startsWith('AGENT_BROWSER_') && !KEPT_SETTINGS.has(k)) || k.startsWith('AI_GATEWAY_')) continue;
     if (k === 'AGENT_BROWSER_ALLOWED_DOMAINS' && v?.trim() === '') continue; // an empty list is an error since 0.44.0, and meant no list before
@@ -529,6 +530,12 @@ export function browserWords(message: string): string {
   if (!head.endsWith('"')) return rest;
   try { return JSON.parse(`"${/^(?:[^"\\]|\\.)*/.exec(rest)![0]}"`) as string; } catch { return rest; }
 }
+
+/** agent-browser's answer when a target matches nothing. Only at the start of what it said: further on, the words can be the page's. */
+const NOT_FOUND = /^(?:Element not found|Unknown ref|no element)\b/i;
+
+/** Whether an error says that the target matches no element. */
+export const matchedNothing = (err: unknown): boolean => err instanceof NoElementError || (err instanceof Error && NOT_FOUND.test(browserWords(err.message)));
 
 export class AgentBrowserCli implements CliRunner {
   private readonly session: string;

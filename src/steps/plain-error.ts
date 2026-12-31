@@ -1,5 +1,5 @@
 import { RunnerSaid } from '../core/runner-said.js';
-import { AgentBrowserNotStartedError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, BrowserStuckError, browserWords } from '../medium/browser/cli.js';
+import { AgentBrowserNotStartedError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, BrowserStuckError, browserWords, matchedNothing } from '../medium/browser/cli.js';
 import { UnsupportedEventError } from '../medium/browser/event-vocabulary.js';
 import { PageUnsettledError } from '../medium/browser/settle.js';
 import { plainAddresses } from '../net/refused-address.js';
@@ -32,8 +32,6 @@ const GAVE_UP = /Operation timed out/i;
 export const ranOutOfTime = (err: unknown): boolean =>
   err instanceof AgentBrowserTimeoutError || err instanceof BrowserStuckError || (err instanceof Error && GAVE_UP.test(err.message));
 
-/** agent-browser's answer when a target matches nothing. Only at the start of what it said: further on, the words can be the page's. */
-const NOT_FOUND = /^(?:Element not found|Unknown ref|no element)\b/i;
 /** What agent-browser (0.45.1) says of an element it found and could not use, each from the start of its words: the rest can quote the page. */
 const UNUSABLE: ReadonlyArray<[RegExp, string]> = [
   [/^Element '[^']{0,200}' is covered by </, 'something on the page covers the element, so a click would land on that instead'],
@@ -55,7 +53,7 @@ export function plainError(err: unknown): string {
   if (err instanceof AgentBrowserNotStartedError) return `agent-browser, the program that drives Chrome, could not be run (${err.code})`;
   if (err instanceof PageUnsettledError) return 'the page kept changing';
   const words = err instanceof Error ? browserWords(err.message) : '';
-  if (NOT_FOUND.test(words)) return 'the browser did not find the element on the page';
+  if (matchedNothing(err)) return 'the browser did not find the element on the page';
   const unusable = UNUSABLE.find(([re]) => re.test(words))?.[1];
   if (unusable !== undefined) return unusable;
   const script = SCRIPT.exec(words)?.[1];

@@ -5,3 +5,6 @@
 export class RunnerSaid extends Error {
   constructor(message: string) { super(message); this.name = 'RunnerSaid'; }
 }
+
+/** A target the runner looked for itself and nothing on the page matches. */
+export class NoElementError extends RunnerSaid {}

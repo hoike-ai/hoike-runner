@@ -148,6 +148,7 @@ export function withOriginGuard(inner: BrowserDriver, allowedOrigins: readonly s
           if (href !== undefined) refused('the click, whose link leads to ' + `"${withoutQuery(href).slice(0, 120)}",`, href);
         }
         const link = await linkLeavesEnvironment(remembered(event.target.ref), event.target.ref, allowedOrigins);
+        if (link.noMatch !== undefined) throw link.noMatch;
         if (link.leaves) throw new GuardRefusedError(`the link leads outside this environment, so it was not clicked${link.why ? ` (${link.why})` : ''}`);
       }
       forget();
@@ -213,6 +214,7 @@ async function guardRawArgs(inner: BrowserDriver, argv: string[], allowedOrigins
   }
   if ((verb === 'click' || verb === 'dblclick') && argv[1] !== undefined && !argv[1].startsWith('-')) {
     const link = await linkLeavesEnvironment(inner, argv[1], allowedOrigins);
+    if (link.noMatch !== undefined) throw link.noMatch;
     if (link.leaves) throw new GuardRefusedError(`the link leads outside this environment, so it was not clicked${link.why ? ` (${link.why})` : ''}`);
   }
   return out;

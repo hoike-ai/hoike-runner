@@ -376,6 +376,8 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
   await startObserving(); // a `when` step starts here, once its condition holds
 
   const diffs: Diff[] = [];
+  const errorWords = (err: unknown): string => (ctx.browserWords === true ? (err instanceof Error ? err.message : String(err)) : plainError(err));
+  const notPerformed = (why: string): Diff => ({ kind: 'ui-mismatch', expected: action, actual: 'step could not be performed', message: `step could not be performed: ${why}` });
   const ledger = new GuardLedger();
   const guardOf = (name: Parameters<typeof resolveGuard>[0]) => resolveGuard(name, resolved, ctx.guards, opts.flags);
   const acting: Acting = { event: resolved.event };
@@ -538,7 +540,10 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
     } else if (kind === 'click' && r.event.target) {
       // Read where a click goes BEFORE clicking, so a link off the environment is never loaded.
       const link = await linkLeavesEnvironment(driver, r.event.target.ref, ctx.allowedOrigins);
-      if (link.leaves) {
+      if (link.noMatch !== undefined) {
+        ctx.heard?.(link.noMatch);
+        diffs.push(notPerformed(errorWords(link.noMatch)));
+      } else if (link.leaves) {
         diffs.push({
           kind: 'ui-mismatch', expected: 'a link on this environment', actual: link.href !== undefined ? withoutQuery(link.href) : 'unknown address',
           message: `the link leads outside this environment, so it was not clicked${link.why ? ` (${link.why})` : ''}`,
@@ -569,8 +574,6 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
   if (r.ok && diffs.length === 0 && !blocked && watch.lost && noteLostEvidence()) blocked = true;
 
   if (r.ok && diffs.length === 0 && !blocked) ctx.onStage?.('target_found');
-
-  const errorWords = (err: unknown): string => (ctx.browserWords === true ? (err instanceof Error ? err.message : String(err)) : plainError(err));
 
   // ---- the dialog answer ----
   // The page's native dialogs are answered by Hoʻike's shim, never by the page's own blocking call. Dismiss is the shim's default (and costs no command); a step's
@@ -605,10 +608,7 @@ async function executeWatched(step: JourneyStep, ctx: StepContext, opts: ExecOpt
     } catch (err) {
       ctx.heard?.(err);
       const ownScript = acting.event.kind === 'script' || (acting.event.kind === 'raw' && rawArgv?.[0] === 'eval');
-      diffs.push({
-        kind: 'ui-mismatch', expected: action, actual: 'step could not be performed',
-        message: `step could not be performed: ${(ownScript ? scriptError(err) : undefined) ?? errorWords(err)}`,
-      });
+      diffs.push(notPerformed((ownScript ? scriptError(err) : undefined) ?? errorWords(err)));
     }
   }
   const actMs = opts.now() - actStart;

@@ -1,4 +1,5 @@
 import type { BrowserDriver } from '../core/driver.js';
+import { matchedNothing } from '../medium/browser/cli.js';
 import { isAllowedUrl } from '../net/origin.js';
 import { withoutQuery } from '../net/refused-address.js';
 
@@ -7,6 +8,8 @@ export interface LinkCheck {
   leaves: boolean;
   href?: string;
   why?: string;
+  /** Set when the target matches no element, so there is no link to judge: the caller fails with this error, and never clicks. */
+  noMatch?: unknown;
 }
 
 /**
@@ -25,6 +28,7 @@ export async function linkLeavesEnvironment(
   try {
     href = await driver.hrefOf(ref);
   } catch (err) {
+    if (matchedNothing(err)) return { leaves: true, noMatch: err };
     return { leaves: true, why: `could not read where this link goes (${err instanceof Error ? err.name : 'error'})` };
   }
   if (href === undefined) return { leaves: false };

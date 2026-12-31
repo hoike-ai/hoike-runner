@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { JOURNEY_MAX_STEPS } from '../control/limits.js';
 import { deviceSchema, dialogAnswerSchema, guardSettingsSchema, journeyStepSchema, secretNamesOf, storySchema } from '../control/step-schema.js';
 import type { DeviceSpec, DialogAnswer, GuardSettings, JourneyStep, Story } from '../control/types.js';
 import { MAP_LIMITS, PatternError, parsePattern, patternText } from '../map/pattern.js';
@@ -135,7 +136,7 @@ const journeyWorkSchema = z.object({
   versionId: idSchema.optional(),
   name: z.string().min(1).max(500),
   role: roleSchema,
-  steps: z.array(journeyStepSchema as unknown as SchemaOf<JourneyStep>).max(2000),
+  steps: z.array(journeyStepSchema as unknown as SchemaOf<JourneyStep>).max(JOURNEY_MAX_STEPS),
   story: (storySchema as unknown as SchemaOf<Story>).optional(),
   guards: (guardSettingsSchema as unknown as SchemaOf<GuardSettings>).optional(),
   dialogPolicy: (dialogAnswerSchema as unknown as SchemaOf<DialogAnswer>).optional(),

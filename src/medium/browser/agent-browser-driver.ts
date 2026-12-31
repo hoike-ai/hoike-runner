@@ -13,7 +13,7 @@ import { CUSTOM_DEVICE_LIMITS, NAMED_DEVICES } from '../../control/devices.js';
 import type { EngineEvent } from '../../core/types.js';
 import type { InitScriptEvent } from './init-script-part.js';
 import type { BrowserAuthState } from '../../core/auth.js';
-import { RunnerSaid } from '../../core/runner-said.js';
+import { NoElementError, RunnerSaid } from '../../core/runner-said.js';
 import type { ClosedReason, FieldKind, SignInWrites, TypingGuard } from '../../core/driver.js';
 import { loadNow, type Load } from '../../core/load.js';
 import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, DEFAULT_COMMAND_TIMEOUT_MS, SessionControl, VIEWPORT_PROBE, browserWords, originProbe,WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
@@ -664,7 +664,7 @@ export class AgentBrowserDriver implements BrowserDriver {
     const snap = await this.snapshot();
     const want = (t.name ?? '').toLowerCase();
     const hit = snap.elements.find((e) => e.role === t.value && (want === '' || (t.exact === true ? (e.name ?? '').toLowerCase() === want : (e.name ?? '').toLowerCase().includes(want))));
-    if (!hit) throw new RunnerSaid(`no ${t.value}${t.name !== undefined ? ` named "${t.name}"` : ''} on the page`);
+    if (!hit) throw new NoElementError(`no ${t.value}${t.name !== undefined ? ` named "${t.name}"` : ''} on the page`);
     return hit.ref;
   }
 
