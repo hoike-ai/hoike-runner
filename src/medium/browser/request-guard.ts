@@ -51,13 +51,17 @@ export const BLOCKED_MARKER = '[hoike-blocked] ';
 
 // A read-only browser and its sign-in: signing in is itself a POST to the app. So a browser that signs in by a recipe is given a KEY, made new for that one browser
 // and held by the runner alone (`session/sign-in.ts`), and the runner counts what the sign-in may write on the app:
-//   - `signIn(key)` lets the document it runs in send ONE write to the app. Any more wait there (`hold`) until the runner lets them go with `release(key, n)`, or are refused;
+//   - `signIn(key)` lets the document it runs in send ONE write to the app. Any more wait there (`hold`) until the runner lets them go with `release(key, n, seen)`, or are refused;
+//     `seen` is what `waits()` answered before the runner looked at the page and found the sign-in unfinished: only that document, and only what waited in it by then, is let go. The
+//     browser may be on the next page by the time it is told, the one the sign-in came back to, and that page's own writes are no part of signing in;
 //   - `signIn('')` ends that: what waits is refused, and so is every later write;
 //   - a call that a person said is part of signing in (`signInCalls`) is not counted. It waits too, until the runner speaks to the document with the key (`release(key, 0)` is enough);
 //     from then on it passes there, until `signIn('')`;
 //   - a call that only reads goes at once, as it always does, and is never counted;
 //   - a document that opens while the marker cookie is there (a page the sign-in was sent on to), and a page of the recipe's sign-in site, hold their writes to the app the same way.
-// What a page sends to the recipe's sign-in site itself (`signInOrigins`) is not judged: that is how a provider signs in, before and after anything is typed.
+// What is sent to the recipe's sign-in site itself (`signInOrigins`) is not judged, before anything is typed or after, unless the site is one of the environment's listed addresses too. A listed
+// one is sent anything but what the deny list names by its own pages alone: that is how a provider signs in. From any other page, the app's own above all, a write to it is a write to the app.
+// `over()` ends that for a page of the address too: `network-guard.ts` calls it in every document that opens after the sign-in. No live connection to a listed address opens at any time.
 // The deny list stays. The key is inside the guard's own function, where no script of a page can read it, and it is not in the settings a page can see. A page can read the marker,
 // which only makes its writes wait. The runner leaves the last document before the work starts.
 
@@ -72,6 +76,8 @@ export const READ_ONLY = 'this browser is read-only';
 /** Why no WebSocket to the app opens in a read-only browser, and what stands where a call's method would. */
 export const NO_SOCKET = 'a read-only browser opens no live connection';
 export const SOCKET = 'WEBSOCKET';
+/** Why a page of the sign-in may not send to a site that is neither the app's nor one the recipe names. */
+export const UNLISTED_SITE = 'a page of the sign-in sends only the sign-in';
 /** What `signIn` and `where` answer on a page of the recipe's sign-in site. */
 export const PROVIDER = 'provider';
 /** A write nobody lets go is refused after this. */
@@ -103,7 +109,7 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
   var tellRunner = typeof w[${JSON.stringify(TELL)}] === 'function' ? w[${JSON.stringify(TELL)}] : null;
   if (tellRunner) try { delete w[${JSON.stringify(TELL)}]; } catch (e) { /* a page that calls it can only report what never happened */ }
   var SAFE = ${JSON.stringify(Object.fromEntries(SAFE_METHODS.map((m) => [m, 1])))};
-  var state = { allowed: false, acted: false, signingIn: false, left: 0, calls: false };
+  var state = { allowed: false, acted: false, signingIn: false, left: 0, calls: false, over: false };
   var signInKey = ${JSON.stringify(signInKey ?? null)};
   function provider() { return !!(cfg.signInOrigins && w.location && cfg.signInOrigins.indexOf(w.location.origin) >= 0); }
   function marked(value) {
@@ -116,9 +122,12 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
   // A form that was let through and whose event is still going round: it is a write only if the page does not cancel it.
   var formEvent = null;
   var waiting = [];
+  var held = 0;
   // The app's writes this document was refused, for the runner to name.
   var refused = [];
-  function mayHold() { return signInKey !== null && (state.signingIn || opened || provider()); }
+  // The sites this page of the sign-in may not send to, because the recipe doesn't name them.
+  var unlisted = [];
+  function mayHold() { return signInKey !== null && !state.over && (state.signingIn || opened || provider()); }
   /** Is this call on a list a person keeps (the calls that only read, or the ones that are part of signing in)? */
   function listed(calls, m, path) {
     var l = calls || [];
@@ -127,7 +136,7 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
   }
   function left() { return state.left - (formEvent && !formEvent.defaultPrevented ? 1 : 0); }
   function hold(method, url, v, go) {
-    var item = { go: go, call: !!v.call, no: function () { report(method, url, v); if (item.fail) item.fail(); } };
+    var item = { go: go, nth: ++held, call: !!v.call, no: function () { report(method, url, v); if (item.fail) item.fail(); } };
     waiting.push(item);
     setTimeout(function () { var i = waiting.indexOf(item); if (i >= 0) { waiting.splice(i, 1); item.no(); } }, ${String(HOLD_MS)});
     return item;
@@ -165,8 +174,8 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
     var m = String(method || 'GET').toUpperCase();
     if (strictHere()) return SAFE[m] ? null : { reason: 'read-only', why: NO_WRITE_ON_IDENTITY };
     var u = parse(url);
-    if (u && c.signInOrigins && c.signInOrigins.indexOf(u.origin) >= 0) return null;
-    if (!u || c.origins.indexOf(u.origin) < 0) return !SAFE[m] && provider() && !state.signingIn ? { reason: 'read-only', why: 'a page of the sign-in sends only the sign-in' } : null;
+    var ofSignIn = !!(u && c.signInOrigins && c.signInOrigins.indexOf(u.origin) >= 0);
+    if (!u || c.origins.indexOf(u.origin) < 0) return !ofSignIn && !SAFE[m] && provider() && !state.signingIn ? { reason: 'read-only', why: ${JSON.stringify(UNLISTED_SITE)} } : null;
     var path = u.pathname;
     if (!state.allowed) {
       var procs = path.indexOf('/api/trpc/') === 0 ? decode(path.slice(10)).split(',') : [];
@@ -178,6 +187,8 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
         if (re && re.test(path)) return { reason: 'denied', why: c.deniedPaths[j].why };
       }
     }
+    // The page's own address, as the browser gives it: no script can set it without leaving the page.
+    if (ofSignIn && !state.over && w.location.origin === u.origin) return null;
     if (c.blockUnsafe && !SAFE[m] && (c.blockEveryPath || path === '/api' || path.indexOf('/api/') === 0)) {
       var allow = rx(c.allowUnsafePaths);
       for (var k = 0; k < allow.length; k++) if (allow[k].test(path)) return null;
@@ -198,6 +209,10 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
     var u = parse(url);
     var line = { m: String(method || 'GET').toUpperCase(), p: u ? u.pathname : String(url), r: v.reason, w: v.why };
     if (v.why === ${JSON.stringify(READ_ONLY)} && u && refused.length < 50 && refused.indexOf(line.m + ' ' + line.p) < 0) refused.push(line.m + ' ' + line.p);
+    if (v.why === ${JSON.stringify(UNLISTED_SITE)} && u) {
+      line.h = u.origin;
+      if (unlisted.length < 50 && unlisted.indexOf(u.origin) < 0) unlisted.push(u.origin);
+    }
     if (!state.acted) line.o = 1; // the page had not been acted on since it opened (or since its last route change): a write on open
     try { console.error(${JSON.stringify(BLOCKED_MARKER)} + JSON.stringify(line)); } catch (e) { /* nothing to report to */ }
     if (tellRunner) tellRunner(JSON.stringify(line));
@@ -484,15 +499,24 @@ export function requestGuardScript(spec: RequestGuardSpec, signInKey?: string): 
     letCallsGo();
     return provider() ? ${JSON.stringify(PROVIDER)} : true;
   }
-  /** Lets the calls a person said are part of signing in go, now and from here on, and up to n of the other writes that wait, the oldest first. Answers how many of those went. */
-  function release(key, n) {
+  /** This document, and how many writes it has held so far. Nothing while it is still being read in: a look at it could not show yet that the sign-in is done. */
+  function waits() { return w.document.readyState === 'loading' ? '' : sentTag + ' ' + held; }
+  /**
+   * Lets the calls a person said are part of signing in go, now and from here on, and up to n of the other writes that wait, the oldest first. Answers how many of those went.
+   * With seen, in the document that answered it alone, and of those writes only the ones that waited then.
+   */
+  function release(key, n, seen) {
     if (signInKey === null || key !== signInKey) return 0;
+    var at = seen === undefined ? [sentTag, held] : seen.split(' ');
+    if (at[0] !== sentTag) return 0;
     letCallsGo();
     var went = 0;
-    while (went < n && waiting.length > 0) { went++; waiting.shift().go(); }
+    while (went < n && waiting.length > 0 && waiting[0].nth <= Number(at[1])) { went++; waiting.shift().go(); }
     return went;
   }
-  Object.defineProperty(w, '__hoikeGuard', { value: Object.freeze({ cfg: cfg, allow: function (on) { state.allowed = !!on; return state.allowed; }, signIn: signIn, release: release, where: function () { return provider() ? ${JSON.stringify(PROVIDER)} : 'app'; }, sent: function () { return JSON.stringify(made); }, refused: function () { return JSON.stringify(refused); } }), enumerable: false, configurable: false, writable: false });
+  /** The sign-in is over, for as long as this document lives. A page that calls it only holds itself to more. */
+  function over() { signIn(''); state.over = true; refuseWaiting(); }
+  Object.defineProperty(w, '__hoikeGuard', { value: Object.freeze({ cfg: cfg, allow: function (on) { state.allowed = !!on; return state.allowed; }, signIn: signIn, waits: waits, release: release, over: over, where: function () { return provider() ? ${JSON.stringify(PROVIDER)} : 'app'; }, sent: function () { return JSON.stringify(made); }, refused: function () { return JSON.stringify(refused); }, unlisted: function () { return JSON.stringify(unlisted); } }), enumerable: false, configurable: false, writable: false });
   return 'installed';
 })()`;
 }
@@ -503,11 +527,20 @@ export const allowDeniedScript = (allowed: boolean): string => `(function () { v
 /** Lets the document it runs in send one write to the app, for a sign-in recipe. Answers `true`, or `PROVIDER` on the sign-in site's own page, which has none to count. With any other key it ends that, and answers `false`. */
 export const signInScript = (key: string): string => `(function () { var g = window.__hoikeGuard; return g && g.signIn ? g.signIn(${JSON.stringify(key)}) : 'no guard'; })()`;
 
-/** Lets the document's sign-in calls go, now and from here on, and up to `n` of its other waiting writes. Answers how many of those went. */
-export const releaseScript = (key: string, n: number): string => `(function () { var g = window.__hoikeGuard; return g && g.release ? g.release(${JSON.stringify(key)}, ${String(n)}) : 0; })()`;
+/** Tells the document that the sign-in is over: from here on nothing in it is let go as a part of one, on the sign-in site's own pages too. */
+export const signInOverScript = (): string => `(function () { var g = window.__hoikeGuard; if (g) g.over(); })()`;
+
+/** Which document this is and what waits in it, for `releaseScript`. Asked before the page is looked at. Empty while the page is still loading. */
+export const waitsScript = (): string => `(function () { var g = window.__hoikeGuard; return g && g.waits ? g.waits() : ''; })()`;
+
+/** Lets the document's sign-in calls go, now and from here on, and up to `n` of its other waiting writes: with `seen` (`waitsScript`), only there and only what waited then. Answers how many of those went. */
+export const releaseScript = (key: string, n: number, seen?: string): string => `(function () { var g = window.__hoikeGuard; return g && g.release ? g.release(${[key, n, ...(seen !== undefined ? [seen] : [])].map((v) => JSON.stringify(v)).join(', ')}) : 0; })()`;
 
 /** The app's writes the document was refused because the browser is read-only, as a JSON list of `POST /path`. */
 export const refusedScript = (): string => `(function () { var g = window.__hoikeGuard; return g && g.refused ? g.refused() : '[]'; })()`;
+
+/** The sites the document, a page of the sign-in, was not let send to because the recipe doesn't name them, as a JSON list of origins. */
+export const unlistedSitesScript = (): string => `(function () { var g = window.__hoikeGuard; return g && g.unlisted ? g.unlisted() : '[]'; })()`;
 
 /** Answers `PROVIDER` on a page of the recipe's sign-in site. */
 export const signInWhereScript = (): string => `(function () { var g = window.__hoikeGuard; return g && g.where ? g.where() : 'no guard'; })()`;
@@ -540,10 +573,11 @@ export function splitBlockedMessages(messages: unknown): { rest: unknown; blocke
 /** One `[hoike-blocked]` line (the text after the marker) as a BlockedWrite, or undefined for a line the guard did not write. */
 export function parseBlockedLine(text: string): BlockedWrite | undefined {
   try {
-    const j = JSON.parse(text) as { m?: unknown; p?: unknown; r?: unknown; w?: unknown; o?: unknown };
+    const j = JSON.parse(text) as { m?: unknown; p?: unknown; r?: unknown; w?: unknown; o?: unknown; h?: unknown };
     if (typeof j.m !== 'string' || typeof j.p !== 'string' || (j.r !== 'read-only' && j.r !== 'denied')) return undefined;
     return {
       method: j.m.toUpperCase().slice(0, 10), path: j.p.slice(0, 300), reason: j.r, why: typeof j.w === 'string' ? j.w.slice(0, 200) : 'blocked',
+      ...(typeof j.h === 'string' ? { site: j.h.slice(0, 300) } : {}),
       ...(j.o === 1 ? { onOpen: true as const } : {}),
     };
   } catch {
@@ -601,13 +635,13 @@ export function parseNewTabFormCanceled(text: string): string | undefined {
 }
 
 /** What makes two blocked calls the same report: the call, the reason and whether it was on open. */
-export const blockedKey = (b: BlockedWrite): string => `${b.method} ${b.path} ${b.reason} ${b.onOpen === true ? 'open' : ''}`;
+export const blockedKey = (b: BlockedWrite): string => `${b.method} ${b.site ?? ''}${b.path} ${b.reason} ${b.onOpen === true ? 'open' : ''}`;
 
 /** The request guard as an init-script part: first in the script, before any page script (F-17), and its lines are taken out of the console. */
 export function requestGuardPart(spec: RequestGuardSpec, signInKey?: string): InitScriptPart {
   return {
     name: 'request-guard',
-    version: '9',
+    version: '13',
     order: 0,
     required: true,
     appliesTo: () => true,

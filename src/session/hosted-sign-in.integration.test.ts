@@ -45,12 +45,13 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
     priv.cleanup();
   }, 60_000);
 
-  it.each([['Hoʻike’s own runner', true], ['a customer’s runner', false]] as const)('only the sign-in\'s own request leaves, even when it is sent after the click: %s', async (_name, secretsFromHoike) => {
+  type Driver = ReturnType<typeof createAgentBrowserDriver>;
+  const signIn = async (secretsFromHoike: boolean, wrap: (d: Driver) => Driver = (d) => d): Promise<void> => {
     posts.length = 0;
     const createDriver: SessionDriverFactory = (session, o) => {
       const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript });
       made.push({ session, driver });
-      return driver;
+      return wrap(driver);
     };
     const job = {
       contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 100, secrets: ['password'],
@@ -67,6 +68,28 @@ describe.skipIf(!AB_BIN)('the hosted runner\'s sign-in, in a real browser', () =
     }, () => undefined);
     await browser.driver.open(`${origin}/`); // signed in, and reading only
     await new Promise((r) => setTimeout(r, 1_000));
+  };
+  const runners = [['Hoʻike’s own runner', true], ['a customer’s runner', false]] as const;
+
+  it.each(runners)('only the sign-in\'s own request leaves, even when it is sent after the click: %s', async (_name, secretsFromHoike) => {
+    await signIn(secretsFromHoike);
+    expect(posts).toEqual(['/session']);
+  }, 120_000);
+
+  // What a busy computer does by chance: the page is read on the sign-in page, and by the time it is told that what waits may go, the browser is on the page the sign-in came back to.
+  it.each(runners)('a page the sign-in comes back to between a look at the page and what is let go sends nothing: %s', async (_name, secretsFromHoike) => {
+    let moved = 0;
+    await signIn(secretsFromHoike, (d) => Object.assign(Object.create(d) as Driver, {
+      reviewBatch: async (...args: Parameters<NonNullable<Driver['reviewBatch']>>) => {
+        if (moved === 0 && args[0].some((c) => c.kind === 'eval' && c.script.includes('g.release('))) {
+          const landed = async (): Promise<boolean> => { const [a] = await d.reviewBatch!([{ kind: 'eval', script: 'location.pathname === "/" && document.readyState === "complete"' }]); return a?.ok === true && a.value === true; };
+          while (!await landed());
+          moved++;
+        }
+        return d.reviewBatch!(...args);
+      },
+    }));
+    expect(moved).toBe(1);
     expect(posts).toEqual(['/session']);
   }, 120_000);
 });

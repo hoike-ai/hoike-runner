@@ -65,6 +65,17 @@ describe('secrets set --from-file', () => {
     expect({ text: readFileSync(t.file, 'utf8'), at: statSync(t.file).mtimeMs }).toEqual(before);
   });
 
+  it('names the environment by its id in the undo line where two products have one called the same, and that line works', async () => {
+    const needs = [need('leader', LOCAL), { ...need('leader', { ...LOCAL, id: 'env_9' }), product: 'shop' }];
+    const over: Partial<SecretsCommandDeps> = { needs: async (key?: string) => needs.filter((n) => key === undefined || n.product === key) };
+    const t = run({ over });
+    expect(await t.code, t.out()).toBe(0);
+    expect(t.out()).toContain('  hoike-runner secrets unset leader_password --environment env_1');
+    const said: string[] = [];
+    expect(await runSecretsCommand(['unset', 'leader_password', '--environment', 'env_1'], { env: { HOME: t.home }, say: (l) => { said.push(l); }, interactive: false, products: () => [], ask: async () => undefined, confirm: async () => undefined, ...over })).toBe(0);
+    expect(Object.keys(t.kept())).toEqual(['leader_email@env_1']);
+  });
+
   it('says which values it replaced, and that Undo doesn’t bring those back', async () => {
     const first = run({ text: `LEADER_PASSWORD=${PASSWORD}\n` });
     expect(await first.code).toBe(0);

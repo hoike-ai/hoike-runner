@@ -1,4 +1,5 @@
-import type { BrowserDriver } from '../core/driver.js';
+import type { BrowserDriver, FieldKind } from '../core/driver.js';
+import { PASSWORD_AUTOCOMPLETE } from '../medium/browser/focused-field.js';
 import { selectorTarget } from '../medium/browser/target-ref.js';
 import type { SelectorKind } from '../control/types.js';
 
@@ -13,13 +14,10 @@ export const SECRET_AUTOCOMPLETE = /\b(?:current-password|new-password|one-time-
 /** The selector that names the field with keyboard focus. */
 export const FOCUSED = ':focus';
 
-/**
- * Why the field at `target` holds a secret (an `@ref`, a selector in the form a step carries, or none for the focused field),
- * or undefined when it does not or cannot be told. Reads only: `get attr`.
- */
-export async function secretFieldReason(driver: BrowserDriver, target: string | undefined): Promise<string | undefined> {
+/** The `type` and `autocomplete` of the field at `target` (an `@ref`, a selector in the form a step carries, or none for the focused field), each undefined when it has none or can't be read. */
+async function readField(driver: BrowserDriver, target: string | undefined): Promise<{ type?: string | undefined; autocomplete?: string | undefined }> {
   const inspect = driver.inspect?.bind(driver);
-  if (!inspect) return undefined;
+  if (!inspect) return {};
   const at = target ?? FOCUSED;
   const read = async (name: string): Promise<string | undefined> => {
     try {
@@ -31,6 +29,20 @@ export async function secretFieldReason(driver: BrowserDriver, target: string | 
   };
   // Both reads at once: each is a browser process of about 220 ms, and they do not depend on each other.
   const [type, autocomplete] = await Promise.all([read('type'), read('autocomplete')]);
+  return { type, autocomplete };
+}
+
+/** What the field at `target` says it is, asked of the browser: it answers for a field in a closed shadow root too. Undefined: it can't be told. */
+export async function fieldKind(driver: BrowserDriver, target: string | undefined): Promise<FieldKind | undefined> {
+  const { type, autocomplete } = await readField(driver, target);
+  if (type?.trim().toLowerCase() === 'password' || PASSWORD_AUTOCOMPLETE.test(autocomplete ?? '')) return 'password';
+  if (SECRET_AUTOCOMPLETE.test(autocomplete ?? '')) return 'secret';
+  return type === undefined && autocomplete === undefined ? undefined : 'plain';
+}
+
+/** Why the field at `target` holds a secret, or undefined when it does not or cannot be told. Reads only: `get attr`. */
+export async function secretFieldReason(driver: BrowserDriver, target: string | undefined): Promise<string | undefined> {
+  const { type, autocomplete } = await readField(driver, target);
   if (type !== undefined && type.trim().toLowerCase() === 'password') return 'a password field';
   if (autocomplete !== undefined && SECRET_AUTOCOMPLETE.test(autocomplete)) return `a field whose autocomplete is ${autocomplete.trim().slice(0, 30)}`;
   return undefined;

@@ -6,7 +6,7 @@ import type { BrowserDriver } from '../core/driver.js';
 import { RunnerSaid } from '../core/runner-said.js';
 import { forwardOptional } from '../medium/browser/forward.js';
 import { rawNature } from '../session/script-fence.js';
-import { secretFieldReason } from '../steps/secret-field.js';
+import { fieldKind } from '../steps/secret-field.js';
 import { keptPictures, whyNotKept } from './pictures.js';
 import type { SecretStore } from './store.js';
 
@@ -58,8 +58,8 @@ export const noSuchSecret = (name: string): string =>
  */
 const SAYS_SECRET = /pass(?!key)|pwd|secret|token|(?:^|[^a-z])(?:otp|pin|codes?|one[- _]?time)(?:[^a-z]|$)/i;
 
-/** A secret's name that says it is a password. */
-const NAMES_PASSWORD = /password|passwd|passphrase|pwd|(?:^|_)(?:pass|pw)(?:_|$)/;
+/** A secret's name that says it is a password: `pass` or `pw` at the end of a word, numbered or not (`adminpass`, `leader_pw1`), and the longer words. A compass or a bypass is none. */
+const NAMES_PASSWORD = /passw|passphrase|passcode|pwd|(?:(?<!com|by)pass|pw)(?:\d|_|$)/;
 
 /** An email address, and nothing else. */
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
@@ -107,17 +107,20 @@ export function withNamedSecrets(inner: BrowserDriver, { secrets, allowedOrigins
     const field = ref !== undefined ? snap.elements.find((e) => sameRef(e.ref, ref)) : undefined;
     const inFrame = field?.region?.some((r) => r.role === 'iframe') === true;
     if (inFrame && inner.typePrivately === undefined) throw new RunnerSaid(`the secret ${name} was not typed: the field is inside a frame, and this browser cannot check which site the frame is on`);
-    const kind = await inner.hideTyping?.(event).catch(() => undefined);
-    if (NAMES_PASSWORD.test(name) && kind !== 'secret' && (kind === 'plain' || await secretFieldReason(inner, ref) === undefined)) {
+    const seen = await inner.hideTyping?.(event).catch(() => undefined);
+    // What no script can see (a closed shadow root), the browser is asked.
+    const kind = seen ?? await fieldKind(inner, ref);
+    const isPassword = NAMES_PASSWORD.test(name);
+    if (isPassword && kind !== 'password') {
       throw new RunnerSaid(`the secret ${name} was not typed: it is named as a password, and the field isn’t a password field (type="password")`);
     }
     typed = true;
     // A field it could not mask is noticed before a picture is kept, and one that did not say what it is counts as secret. An email address does only where the field itself says it is.
-    typedValues.set(name, { value: secret.value, secret: typedValues.get(name)?.secret === true || kind === 'secret' || (!EMAIL.test(secret.value) && (kind === undefined || SAYS_SECRET.test(field?.name ?? ''))) });
+    typedValues.set(name, { value: secret.value, secret: typedValues.get(name)?.secret === true || kind === 'password' || kind === 'secret' || (!EMAIL.test(secret.value) && (kind === undefined || SAYS_SECRET.test(field?.name ?? ''))) });
     if (signingIn?.() !== true) last = name;
     const real = { ...event, payload: secret.value };
     const origins = its.filter((o) => allowedOrigins().includes(o));
-    await (inner.typePrivately !== undefined ? inner.typePrivately(real, { origins, inFrame }) : inner.dispatch(real));
+    await (inner.typePrivately !== undefined ? inner.typePrivately(real, { origins, inFrame, ...(isPassword ? { password: seen !== undefined ? 'seen' as const : 'asked' as const } : {}) }) : inner.dispatch(real));
   };
   /** Whether text holds a saved value in any form the page could show back (the same forms redaction takes out). */
   const holdsValue = (text: string): boolean => clean(text) !== text;

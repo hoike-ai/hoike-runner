@@ -31,7 +31,7 @@ import { withScriptFence } from './script-fence.js';
 import { sessionValuesIn, withoutSecretEntries } from './redact.js';
 import { PreviewProtected, cannotOpenPreview, openProtectedPreview, sentence, withoutPicturesOf } from './preview-access.js';
 import { callsOf } from '../contract/calls.js';
-import { SignInFailed, SignInStepStopped, leavePages, newSignInKey, signInSites, signInWithRecipe, signedInAlready, splitSignInSites } from './sign-in.js';
+import { SignInFailed, SignInStepStopped, appOriginsOf, leavePages, newSignInKey, signInSites, signInWithRecipe, signedInAlready, splitSignInSites } from './sign-in.js';
 import { NotKept, OwnSessionExpired, SignInDidNotTake } from './own-session.js';
 import { useOwnSession, type MadeByPerson, type OwnSession } from './own-session-browser.js';
 import { Unreachable } from './page-status.js';
@@ -210,6 +210,10 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
   const allowedOrigins = [...new Set([...target.allowedOrigins, ...rules.identityOrigins])];
   /** The sites a sign-in goes to besides the target's. */
   const signInOrigins = signIn.how === 'visitor' ? [] : signIn.origins;
+  // While a recipe signs in, its own sites may be sent anything, also one that the environment lists among its addresses: only a host of one of its apps, at any port, is held to the
+  // app's rules. A listed one stays in `rules.origins`, so it is held to them too once the sign-in is over. A person's own session types nothing here, so it frees no listed address.
+  const free = signInOrigins.filter((o) => !(signIn.how === 'recipe' ? rules.identityOrigins : allowedOrigins).includes(o));
+  const { provider, app } = splitSignInSites(free, appOriginsOf(target));
   if (signIn.how === 'recipe' && deps.secrets === undefined) throw new SignInFailed('This runner has no named secrets, so it cannot sign in with a recipe.');
   const access = target.previewAccess;
   const locked = cannotOpenPreview(access, deps.secrets);
@@ -258,8 +262,6 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
   let address = target.baseUrl;
   const now = (p: Phase): void => { phase = p; since = Date.now(); };
   try {
-    // The sign-in's own sites may be sent anything. One on the app's own host, at another port, is the app and is held to its rules.
-    const { provider, app } = splitSignInSites(signInOrigins.filter((o) => !allowedOrigins.includes(o)), target.allowedOrigins);
     const spec = guardSpecOf(rules, mode);
     const signInCalls = signIn.how === 'recipe' ? callsOf('sign_in', signIn.calls ?? []) : [];
     const requestGuard: RequestGuardSpec = {

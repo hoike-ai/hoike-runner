@@ -140,7 +140,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
   }
 
   /** The window a person signs in with, then a headless browser of the job's own that tries what they made. Its folder never outlives the job: a session was in it. */
-  async function signInByPerson(job: JobOf<'own_sign_in'>, run: Pick<JobRun, 'emit' | 'mayKeep' | 'signal' | 'lost'>, held: JobSecrets | undefined): Promise<void> {
+  async function signInByPerson(job: JobOf<'own_sign_in'>, run: Pick<JobRun, 'emit' | 'mayKeep' | 'otherWindow' | 'signal' | 'lost'>, held: JobSecrets | undefined): Promise<void> {
     const dir = mkdtempSync(join(tmpdir(), 'hoike-job-'));
     let release: (() => void) | undefined;
     let since = Date.now();
@@ -207,7 +207,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
         return;
       }
     }
-    if (job.kind === 'own_sign_in') return signInByPerson(job, { emit, ...(run.mayKeep !== undefined ? { mayKeep: run.mayKeep } : {}), signal: run.signal, get lost() { return run.lost; } }, held);
+    if (job.kind === 'own_sign_in') return signInByPerson(job, { emit, ...(run.mayKeep !== undefined ? { mayKeep: run.mayKeep } : {}), ...(run.otherWindow !== undefined ? { otherWindow: run.otherWindow } : {}), signal: run.signal, get lost() { return run.lost; } }, held);
     // A protected preview is opened with a secret of this computer's own. Without it nothing here could pass, and nothing would be the app's fault.
     const locked = cannotOpenPreview(job.target.previewAccess, secrets);
     if (locked !== undefined) {

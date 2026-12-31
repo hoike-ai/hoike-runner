@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CONTRACT_VERSION, type Job } from '../contract/index.js';
 import { blockedCallsIn } from '../contract/sign-in-calls.js';
@@ -7,6 +10,7 @@ import { DEFAULT_RUNNER_SETTINGS, readOnlyRules } from '../contract/safety.js';
 import { createAgentBrowserDriver } from '../medium/browser/agent-browser-driver.js';
 import { AB_BIN, closeBrowser, privateAgentBrowserEnv } from '../medium/browser/real-chrome.testkit.js';
 import { SIGN_IN_COOKIE } from '../medium/browser/request-guard.js';
+import { savedSessionsIn } from '../secrets/saved-sessions.js';
 import { storeFor } from '../secrets/test-kit.js';
 import { openSessionBrowser, type SessionDriverFactory } from './browser.js';
 
@@ -21,21 +25,30 @@ const post = (url: string, then = ''): string => `await fetch('${url}',{method:'
 describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () => {
   const priv = privateAgentBrowserEnv();
   const made: Array<{ session: string; driver: ReturnType<typeof createAgentBrowserDriver> }> = [];
-  /** Every POST, as `app /path` or `provider /path`; and every cookie header the app was sent last. */
+  /** Every POST, as `app /path`, `provider /path` or `other /path`; and every cookie header the app was sent last. */
   let posts: string[] = [];
   let cookies = '';
   let server: http.Server;
   let app = '';
   let provider = '';
+  /** A third site, which no recipe here names. */
+  let other = '';
   beforeEach(() => { posts = []; cookies = ''; });
   beforeAll(async () => {
     server = http.createServer((req, res) => {
       const { pathname: path, searchParams } = new URL(req.url ?? '/', 'http://x');
-      const at = (req.headers.host ?? '').startsWith('localhost') ? 'app' : 'provider';
+      const host = req.headers.host ?? '';
+      const at = host.startsWith('localhost') ? 'app' : host.startsWith('api.') ? 'other' : 'provider';
       if (at === 'app') cookies = req.headers.cookie ?? '';
       if (req.method === 'POST') {
         posts.push(`${at} ${path}`);
         req.resume();
+        // The provider, or the third site, sends what it is sent on to the app, method and body too.
+        if (at !== 'app' && path.startsWith('/to-app/')) return void res.writeHead(307, { location: `${app}/${path.slice('/to-app/'.length)}`, 'access-control-allow-origin': '*' }).end();
+        // The third site sends the rest on to the provider.
+        if (at === 'other') return void res.writeHead(307, { location: `${provider}${path}`, 'access-control-allow-origin': '*' }).end();
+        if (path === '/moved') return void res.writeHead(307, { location: `/moved-here${new URL(req.url!, 'http://x').search}` }).end();
+        if (path === '/moved-here') return void res.writeHead(303, { location: searchParams.get('next')! }).end();
         // Auth.js: a POST to the app says where the provider is. Proxied an identity provider: every call of its form is a POST to the app's own host.
         if (path.startsWith('/api/auth/signin/')) return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ url: `${provider}/login?next=${encodeURIComponent(`${app}/callback`)}` }));
         if (path.endsWith('/attempt_first_factor')) return void res.writeHead(200, { 'set-cookie': 'sid=1; Path=/' }).end('{}');
@@ -57,9 +70,32 @@ describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () 
       if (path === '/proxied-auth') return page(`<div id="f">Loading</div><script>(async()=>{${post('/__clerk/v1/client')}document.getElementById('f').innerHTML='<label>Password <input id="p" type="password"></label><button id="b">Sign in</button>';document.getElementById('b').onclick=async()=>{${post('/__clerk/v1/client/sign_ins')}${post('/__clerk/v1/client/sign_ins/sia_1/attempt_first_factor')}${post('/__clerk/v1/client/touch', "location.href='/'")}}})()</script>`);
       if (path === '/three/start') return page('<h1>Who</h1><form method="post" action="/three/user"><label>User name <input name="u"></label><button>Next</button></form>');
       if (path === '/three/password') return page('<h1>Welcome back</h1><form method="post" action="/three/password"><label>Password <input name="p" type="password"></label><button>Sign in</button></form>');
+      if (path === '/elsewhere') return page(`<h1>Provider</h1><script>fetch('${other}/client',{method:'POST',mode:'no-cors'}).catch(()=>{})</script>`);
       if (path === '/post-back') return page(`<h1>One moment</h1><form method="post" action="${app}/form"><input type="hidden" name="code" value="1"></form><script>document.forms[0].submit()</script>`);
       if (path === '/callback') return page(`<h1>Signing you in</h1><script>(async()=>{${post('/session', "location.href='/'")}})()</script>`);
       if (path === '/greedy') return page(`<h1>Signing you in</h1><script>(async()=>{${post('/one')}${post('/two')}${post('/three')}${post('/session', "location.href='/'")}})()</script>`);
+      if (path === '/orders') return page(`<h1>Orders</h1><script>fetch('${provider}/orders',{method:'POST',mode:'no-cors'}).catch(()=>{})</script>`);
+      if (path === '/orders-form') return page(`<h1>Orders</h1><form method="post" action="${provider}/orders"></form><script>document.forms[0].submit()</script>`);
+      // Its form goes to an address that sends it on, method and body too, to another of its own.
+      if (path === '/moved-login') return page(`<h1>Provider</h1><form method="post" action="/moved?next=${encodeURIComponent(next)}"><label>Password <input name="p" type="password"></label><button>Sign in</button></form>`);
+      // Its form comes back to the app by a 307. `quiet`: its pages say nothing of where a request comes from, as some providers' do.
+      if (path === '/returning-login') {
+        if (searchParams.has('quiet')) res.setHeader('referrer-policy', 'no-referrer');
+        return page('<h1>Provider</h1><form method="post" action="/to-app/form"><label>Password <input name="p" type="password"></label><button>Sign in</button></form>');
+      }
+      if (path === '/calling-login') return page(`<h1>Provider</h1><label>Password <input type="password"></label><button onclick="fetch('/to-app/session',{method:'POST',mode:'no-cors'}).catch(()=>{})">Sign in</button>`);
+      if (path === '/leaving') {
+        if (searchParams.has('quiet')) res.setHeader('referrer-policy', 'no-referrer');
+        const form = (to: string, name: string, target = ''): string => `<form method="post" action="${to}/to-app/form-${name}" ${target}><button>Form ${name}</button></form>`;
+        return page(`<h1>Shop</h1><button onclick="fetch('${other}/to-app/order',{method:'POST',mode:'no-cors'}).catch(()=>{})">Order elsewhere</button>${form(other, 'elsewhere')}${form(provider, 'provider')}${form(provider, 'frame', 'target="f"')}`
+          + `<iframe name="f" src="${provider}/quiet"></iframe><a href="${provider}/login?next=${encodeURIComponent(`${app}/callback`)}">Continue</a>`);
+      }
+      if (path === '/orders-sent-on') return page(`<h1>Orders</h1><script>fetch('${other}/sent-on',{method:'POST',mode:'no-cors'}).catch(()=>{})</script>`);
+      if (path === '/shop') {
+        const send = (to: string): string => `fetch('${to}',{method:'POST',mode:'no-cors'}).catch(()=>{})`;
+        return page(`<h1>Shop</h1><button onclick="${send(`${provider}/orders`)}">Order</button><button onclick="${send(`${other}/sent-on`)}">Order elsewhere</button>`
+          + `<form method="post" action="${other}/sent-on-form" target="f"><button>Order by form</button></form><iframe name="f" src="${searchParams.get('frame') ?? 'about:blank'}"></iframe><a href="${provider}/login?next=${encodeURIComponent(`${app}/callback`)}">Continue</a>`);
+      }
       if (path === '/own-login') return page(`<h1>Sign in</h1><button onclick="fetch('/delete',{method:'POST'}).catch(()=>{})">Delete everything</button><a href="${provider}/login?next=${encodeURIComponent(`${app}/callback`)}">Continue</a>`);
       page((req.headers.cookie ?? '').includes('sid=1') ? `<h1>Hello</h1><script>fetch('/late',{method:'POST'}).catch(()=>{})</script>` : '<h1>Who are you?</h1>');
     });
@@ -67,6 +103,7 @@ describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () 
     const port = String((server.address() as AddressInfo).port);
     app = `http://localhost:${port}`;
     provider = `http://127.0.0.1:${port}`;
+    other = `http://api.localhost:${port}`;
   });
   afterAll(async () => {
     for (const m of made) await closeBrowser(m.driver, { session: m.session, dir: priv.dir });
@@ -75,14 +112,15 @@ describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () 
     priv.cleanup();
   }, 60_000);
 
-  const signIn = async (first: unknown[], calls?: string[]): Promise<string> => {
-    const createDriver: SessionDriverFactory = (session, o) => { const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript }); made.push({ session, driver }); return driver; };
+  /** `listed`: the environment's addresses besides the app's. `origins`: the sites the recipe names. */
+  const signIn = async (first: unknown[], calls?: string[], { listed = [], origins = [provider] }: { listed?: string[]; origins?: string[] } = {}): Promise<string> => {
+    const createDriver: SessionDriverFactory = (session, o) => { const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript, requestGuard: o.requestGuard }); made.push({ session, driver }); return driver; };
     const job = {
       contract: CONTRACT_VERSION, jobId: 'job_1', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 100, secrets: ['password', 'username'],
-      target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging' }, baseUrl: `${app}/`, baseUrls: { web: `${app}/` }, allowedOrigins: [app], refusedHosts: [] },
-      signIn: { how: 'recipe', role: 'member', origins: [provider], ...(calls !== undefined ? { calls } : {}), doneWhen: [{ kind: 'text', contains: 'Hello' }],
+      target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging' }, baseUrl: `${app}/`, baseUrls: { web: `${app}/` }, allowedOrigins: [app, ...listed], refusedHosts: [] },
+      signIn: { how: 'recipe', role: 'member', origins, ...(calls !== undefined ? { calls } : {}), doneWhen: [{ kind: 'text', contains: 'Hello' }],
         steps: [...first, { event: { kind: 'fill', payload: '{{secret.password}}' }, targetName: 'Password' }, { event: { kind: 'click' }, targetName: 'Sign in', locator: { role: 'button' } }] },
-      safety: { writes: 'none', rules: readOnlyRules([app]) }, browser: { device: 'Desktop' },
+      safety: { writes: 'none', rules: readOnlyRules([app, ...listed]) }, browser: { device: 'Desktop' },
       work: { journeyId: 'j', name: 'Look', role: 'member', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [] },
     } as unknown as Job;
     try {
@@ -92,7 +130,26 @@ describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () 
       return 'signed in';
     } catch (err) { return (err as Error).message; }
   };
+  /** Opens a page, once signed in, that writes to the listed address, and answers what the guard stopped. */
+  const ordersIn = async (over: object, deps: object, open = `${app}/orders`): Promise<string[]> => {
+    const createDriver: SessionDriverFactory = (session, o) => { const driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: o.env, initScript: o.initScript, requestGuard: o.requestGuard }); made.push({ session, driver }); return driver; };
+    const job = {
+      contract: CONTRACT_VERSION, jobId: 'job_2', leaseId: 'lease_1', kind: 'journey', capture: 'light', maxSeconds: 100, secrets: [],
+      target: { product: { id: 'books' }, environment: { id: 'e', name: 'staging' }, baseUrl: `${app}/`, baseUrls: { web: `${app}/` }, allowedOrigins: [app, provider], refusedHosts: [] },
+      safety: { writes: 'none', rules: readOnlyRules([app, provider]) }, browser: { device: 'Desktop' },
+      work: { journeyId: 'j', name: 'Look', role: 'member', window: {}, templates: { tag: 'hk000001' }, checks: [], pictures: [], steps: [] }, ...over,
+    } as unknown as Job;
+    const b = await openSessionBrowser(job, { settings: DEFAULT_RUNNER_SETTINGS, env: priv.env, createDriver, ...deps }, () => undefined);
+    await b.driver.beginObservation!();
+    await b.driver.open(open);
+    await new Promise((r) => setTimeout(r, 700));
+    const seen = await b.driver.endObservation!();
+    expect(b.writePolicy.classify('POST', `${provider}/orders`)).toBe('write');
+    return (seen.blockedWrites ?? []).map((w) => `${w.method} ${w.path}: ${w.why}`);
+  };
   const login = (next: string) => ({ event: { kind: 'navigate', payload: `${provider}/login?next=${encodeURIComponent(next)}` } });
+  const goTo = (payload: string) => ({ event: { kind: 'navigate', payload } });
+  const click = (targetName: string) => ({ event: { kind: 'click' }, targetName, locator: { role: 'button' } });
   const heard = (by: string): string[] => posts.filter((p) => p.startsWith(by)).map((p) => p.split(' ')[1]!);
 
   it('a provider that sends to itself before anyone types signs in, and a callback page finishes with its own POST to the app', async () => {
@@ -101,6 +158,101 @@ describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () 
     expect(heard('app')).toEqual(['/session']); // never `/late`, which the front page sends once signed in
     expect(cookies).toContain('sid=1');
     expect(cookies).not.toContain(SIGN_IN_COOKIE);
+  }, 100_000);
+
+  it('a provider that the environment lists among its addresses is still the provider: it sends to itself as its page opens, and the app is held as before', async () => {
+    expect(await signIn([login(`${app}/callback`)], undefined, { listed: [provider] })).toBe('signed in');
+    expect(heard('provider')).toEqual(['/introspect', '/authenticate']);
+    expect(heard('app')).toEqual(['/session']);
+  }, 100_000);
+
+  it('a listed provider may send its own form on to another of its addresses', async () => {
+    expect(await signIn([goTo(`${provider}/moved-login?next=${encodeURIComponent(`${app}/callback`)}`)], undefined, { listed: [provider] })).toBe('signed in');
+    expect(heard('provider')).toEqual(['/moved', '/moved-here']);
+  }, 100_000);
+
+  it('once a recipe has signed in, a write to a listed address it went through is stopped and said', async () => {
+    const signedInBy = { how: 'recipe', role: 'member', origins: [provider], doneWhen: [{ kind: 'text', contains: 'Hello' }],
+      steps: [login(`${app}/callback`), { event: { kind: 'fill', payload: '{{secret.password}}' }, targetName: 'Password' }, { event: { kind: 'click' }, targetName: 'Sign in', locator: { role: 'button' } }] };
+    expect(await ordersIn({ signIn: signedInBy, secrets: ['password'] }, { secrets: storeFor([app, provider], { password: PASSWORD }), secretsFromHoike: true })).toEqual(['POST /orders: this browser is read-only']);
+    expect(heard('provider')).toEqual(['/introspect', '/authenticate']);
+  }, 100_000);
+
+  /** Signed in through the listed provider, then `open` is opened. */
+  const afterRecipe = (open: string): Promise<string[]> => ordersIn({
+    secrets: ['password'],
+    signIn: { how: 'recipe', role: 'member', origins: [provider], doneWhen: [{ kind: 'text', contains: 'Hello' }],
+      steps: [login(`${app}/callback`), { event: { kind: 'fill', payload: '{{secret.password}}' }, targetName: 'Password' }, { event: { kind: 'click' }, targetName: 'Sign in', locator: { role: 'button' } }] },
+  }, { secrets: storeFor([app, provider], { password: PASSWORD }), secretsFromHoike: true }, open);
+
+  it('once a recipe has signed in, a page that submits a form to a listed address as it opens is stopped at once, and so is a page of that address', async () => {
+    for (const [open, path] of [[`${app}/orders-form`, '/orders'], [`${provider}/orders-form`, '/orders'], [`${app}/orders-sent-on`, '/sent-on']] as const) {
+      posts = [];
+      expect(await afterRecipe(open)).toEqual([`POST ${path}: this browser is read-only`]);
+      expect(heard('provider')).toEqual(['/introspect', '/authenticate']);
+    }
+  }, 60_000);
+
+  it('while a recipe signs in, a write from the app’s page to a listed address is stopped and named, also one that another site sends on to it', async () => {
+    const orders = [click('Order'), click('Order elsewhere'), click('Order by form')];
+    const go = { event: { kind: 'click' }, targetName: 'Continue' };
+    for (const shop of ['/shop', `/shop?frame=${encodeURIComponent(`${provider}/quiet`)}`]) {
+      posts = [];
+      expect(await signIn([goTo(shop), ...orders, go], undefined, { listed: [provider] })).toBe('signed in');
+      expect(heard('provider')).toEqual(['/introspect', '/authenticate']);
+      expect(heard('app')).toEqual(['/session']);
+    }
+    const why = await signIn([goTo('/shop'), ...orders], undefined, { listed: [provider] });
+    expect(blockedCallsIn(why)).toEqual(['POST /orders', 'POST /sent-on', 'POST /sent-on-form']);
+  }, 100_000);
+
+  it.each(['/leaving', '/leaving?quiet'])('while a recipe signs in, a write of the app’s page that another site, or the provider, sends back to the app is stopped and named: %s', async (leaving) => {
+    const orders = [click('Order elsewhere'), click('Form elsewhere'), click('Form provider'), click('Form frame')];
+    expect(await signIn([goTo(leaving), ...orders, { event: { kind: 'click' }, targetName: 'Continue' }])).toBe('signed in');
+    expect(heard('app')).toEqual(['/session']);
+    expect(heard('provider')).toEqual(['/to-app/form-provider', '/to-app/form-frame', '/introspect', '/authenticate']);
+    posts = [];
+    // A reason names three calls at most.
+    for (const [some, named] of [[orders.slice(0, 2), ['POST /order', 'POST /form-elsewhere']], [orders.slice(2), ['POST /form-provider', 'POST /form-frame']]] as const) {
+      expect(blockedCallsIn(await signIn([goTo(leaving), ...some]))).toEqual(named);
+    }
+    expect(heard('app')).toEqual([]);
+  }, 160_000);
+
+  it.each(['', '?quiet'])('a provider that comes back to the app by sending its own form on (a 307) signs in: %s', async (quiet) => {
+    expect(await signIn([goTo(`${provider}/returning-login${quiet}`)])).toBe('signed in');
+    expect(heard('provider')).toEqual(['/to-app/form']);
+    expect(heard('app')).toEqual(['/form']);
+  }, 100_000);
+
+  it('a call that the provider’s page has sent on to the app is no return: it passes only when a person listed it', async () => {
+    expect(blockedCallsIn(await signIn([goTo(`${provider}/calling-login`)]))).toEqual(['POST /session']);
+    expect(heard('app')).toEqual([]);
+    await signIn([goTo(`${provider}/calling-login`)], ['POST /session']);
+    expect(heard('app')).toEqual(['/session']);
+  }, 160_000);
+
+  it('a person’s own sign-in frees none of the environment’s addresses: a write to one it went through is stopped and said', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hoike-own-listed-'));
+    try {
+      const state = { cookies: [{ name: 'sid', value: '1', domain: 'localhost', path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' }], origins: [] };
+      const stopped = await ordersIn({ kind: 'own_sign_in', signIn: { how: 'own_session', role: 'member', origins: [provider] }, work: { role: 'member', roleName: 'Member', startPath: '/' } }, { secrets: storeFor([], {}), savedSessions: savedSessionsIn(join(dir, 'sessions')), madeByPerson: { state, mayKeep: async () => undefined } });
+      expect(stopped).toEqual(['POST /orders: this browser is read-only']);
+      expect(posts).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 100_000);
+
+  it('an app host named as a site of the sign-in is still the app: its page sends nothing as it opens', async () => {
+    const why = await signIn([{ event: { kind: 'navigate', payload: '/login' } }], undefined, { origins: [app, provider] });
+    expect(blockedCallsIn(why)).toEqual(['POST /introspect']);
+    expect(posts).toEqual([]);
+  }, 100_000);
+
+  it('a site that the sign-in page sends to and the recipe doesn’t name is stopped and named, with what to do', async () => {
+    const why = await signIn([{ event: { kind: 'navigate', payload: `${provider}/elsewhere` } }]);
+    expect(why).toContain(`tried to send to ${other}, which the recipe doesn’t name`);
+    expect(why).toContain("add it to the recipe's origins");
+    expect(posts).toEqual([]);
   }, 100_000);
 
   it('a provider whose last page posts a form to the app signs in', async () => {
@@ -112,9 +264,6 @@ describe.skipIf(!AB_BIN)('signing in through a provider, in a real browser', () 
     expect(await signIn([{ event: { kind: 'navigate', payload: '/own-login' } }, { event: { kind: 'click' }, targetName: 'Delete everything' }, { event: { kind: 'click' }, targetName: 'Continue' }])).toBe('signed in');
     expect(heard('app')).toEqual(['/session']);
   }, 100_000);
-
-  const goTo = (payload: string) => ({ event: { kind: 'navigate', payload } });
-  const click = (targetName: string) => ({ event: { kind: 'click' }, targetName, locator: { role: 'button' } });
 
   it('Auth.js starts with a POST to the app: it is stopped and named, and passes once a person listed it', async () => {
     const steps = [goTo('/authjs'), click('Continue with your company')];

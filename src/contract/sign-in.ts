@@ -60,8 +60,8 @@ export const signInSchema = z.discriminatedUnion('how', [
     /** Origins the sign-in may visit besides the target's: the identity provider's. The browser is back on the target's origins before the work starts. */
     origins: z.array(originSchema).max(20),
     /**
-     * What the app sends to itself to sign in, by method and path. In a job: the ones a person confirmed, which pass during the sign-in and aren't counted. In a recipe an agent
-     * saves: the ones it asks for, which let nothing through until an Admin adds them to the role's.
+     * What the app sends to itself to sign in, by method and path. In a job: the ones listed for its environment, which pass during the sign-in and aren't counted. In a recipe
+     * an agent saves: the ones it asks for, which let nothing through until they are added to the role's for an environment.
      */
     calls: z.array(signInCallSchema).max(MAX_CALLS.sign_in).optional(),
   }).strict(),

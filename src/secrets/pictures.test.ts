@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FixtureDriver, type ScreenshotImage } from '../core/driver.js';
+import { FixtureDriver, type FieldKind, type ScreenshotImage } from '../core/driver.js';
 import { shownTexts, type LayoutSnapshot } from '../medium/browser/shown-text.js';
 import { withNamedSecrets } from './named-secrets.js';
 import { textsShow } from './pictures.js';
@@ -69,8 +69,8 @@ describe('a value the sign-in typed', () => {
     says = '';
     async screenshot(): Promise<ScreenshotImage> { return { bytes: new Uint8Array(1), contentType: 'image/png' } as ScreenshotImage; }
     override async shownText(): Promise<string[]> { return [this.says]; }
-    field: 'secret' | 'plain' | undefined;
-    async hideTyping(): Promise<'secret' | 'plain' | undefined> { return this.field; }
+    field: FieldKind | undefined;
+    async hideTyping(): Promise<FieldKind | undefined> { return this.field; }
   }
   const open = async (value: string, field?: 'secret' | 'plain', label = 'Password', byStep = false): Promise<{ page: Page; wall: ReturnType<typeof withNamedSecrets> }> => {
     const page = new Page({ start: 'in', states: [{ sig: 'in', url: `${SITE}/`, elements: [{ ref: '@e1', role: 'textbox', name: label }] }], transitions: [{ fromSig: 'in', eventKind: 'fill', toSig: 'in' }, { fromSig: 'in', eventKind: 'click', toSig: 'in' }] });

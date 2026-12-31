@@ -8,7 +8,7 @@ import { secretNameIn } from '../control/step-schema.js';
 import type { DeviceSpec, JourneyStep } from '../control/types.js';
 import type { BrowserDriver } from '../core/driver.js';
 import { forwardOptional } from '../medium/browser/forward.js';
-import { PROVIDER, READ_ONLY, SIGN_IN_COOKIE, SOCKET, refusedScript, releaseScript, signInCallsMarker, signInMarker, signInScript, signInWhereScript } from '../medium/browser/request-guard.js';
+import { PROVIDER, READ_ONLY, SIGN_IN_COOKIE, SOCKET, UNLISTED_SITE, refusedScript, releaseScript, signInCallsMarker, signInMarker, signInScript, signInWhereScript, unlistedSitesScript, waitsScript } from '../medium/browser/request-guard.js';
 import { withSemanticSig } from '../medium/browser/semantic-sig.js';
 import { withSettleOnNavigate } from '../medium/browser/settle.js';
 import { plainAddresses } from '../net/refused-address.js';
@@ -83,14 +83,19 @@ const POLL_MS = 400;
 const MAX_REASON = 160;
 
 const LOOPBACK = /^(localhost|.*\.localhost|127(\.\d+){3}|\[::1\])$/;
+/** Where the environment's own apps are: not every address it lists, which may be a sign-in provider's. */
+export const appOriginsOf = (target: Pick<Job['target'], 'baseUrl' | 'baseUrls'>): string[] =>
+  [...new Set([target.baseUrl, ...Object.values(target.baseUrls)].map(originOf).filter((o): o is string => o !== undefined))];
+
 /**
- * A recipe's other sites: `provider`, which a sign-in may send anything, and `app`, which are on one of the app's own hosts at another port or scheme and so are held to the app's
+ * A recipe's other sites: `provider`, which a sign-in may send anything, and `app`, which are on one of the app's own hosts at any port or scheme and so are held to the app's
  * rules. On this computer each port is a site of its own.
  */
 export function splitSignInSites(sites: readonly string[], appOrigins: readonly string[]): { provider: string[]; app: string[] } {
   const hostOf = (o: string): string => new URL(o).hostname.replace(/\.+$/, '').replace(/^www\./, '');
   const own = new Set(appOrigins.map(hostOf).filter((h) => !LOOPBACK.test(h)));
-  return { provider: sites.filter((o) => !own.has(hostOf(o))), app: sites.filter((o) => own.has(hostOf(o))) };
+  const isApp = (o: string): boolean => appOrigins.includes(o) || own.has(hostOf(o));
+  return { provider: sites.filter((o) => !isApp(o)), app: sites.filter(isApp) };
 }
 
 export interface SignInDeps {
@@ -159,6 +164,14 @@ export async function signedInAlready(job: Pick<Job, 'target' | 'signIn' | 'safe
   await raw.open('about:blank');
   raw.takeCommandLog?.();
   return ok;
+}
+
+/** What a failed sign-in says of the sites that its pages tried to send to and the recipe doesn't name, or nothing. */
+function unlistedSitesWords(sites: readonly string[]): string {
+  const named = sites.filter((s) => originOf(s) === s).slice(0, 3);
+  if (named.length === 0) return '';
+  const one = named.length === 1;
+  return ` The sign-in page tried to send to ${named.join(', ')}, which the recipe doesn’t name, and Hoʻike stopped it. If ${one ? 'that site is' : 'those sites are'} part of signing in, add ${one ? 'it' : 'them'} to the recipe's origins.`;
 }
 
 /** How the page was shown: a phone's size in Chrome is not that phone's own browser, and the reason must not read as if it were. */
@@ -238,11 +251,20 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   const typedNames = new Set<string>();
   const earned = new Set<string>();
   const limit = (): number => earned.size + 1;
-  /** Lets go what the page is waiting to send to the app: the sign-in's calls, and the rest as far as the count allows. */
-  const release = async (): Promise<void> => {
+  /**
+   * What waits in the page, asked before a look at it. Only this may go once that look shows the sign-in unfinished: by then the browser may be on the page the sign-in came back to, whose
+   * own writes nobody has looked at. Undefined: nothing may go.
+   */
+  const waits = async (): Promise<string | undefined> => {
+    if (!under && !hasCalls) return undefined;
+    const seen = await ask(waitsScript());
+    return typeof seen === 'string' && seen !== '' ? seen : undefined;
+  };
+  /** Lets go what the page was waiting to send to the app at `seen`: the sign-in's calls, and the rest as far as the count allows. */
+  const release = async (seen: string | undefined): Promise<void> => {
     const left = under ? Math.max(0, limit() - spent) : 0;
-    if (left === 0 && !hasCalls) return;
-    const went = await ask(releaseScript(deps.key, left));
+    if (seen === undefined || (left === 0 && !hasCalls)) return;
+    const went = await ask(releaseScript(deps.key, left, seen));
     if (typeof went === 'number') spent += went;
   };
   const beforeAction = async (event: Parameters<BrowserDriver['dispatch']>[0]): Promise<void> => {
@@ -264,15 +286,19 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   let stalled: { err: unknown } | undefined;
   /** The last error of an action at this step, of any type. */
   let actionError: unknown;
-  /** How often this step has read the page. Undefined once it has acted. */
-  let reads: number | undefined = 0;
+  /** Until this step acts: what waited before it last read the page. */
+  let looking = false;
+  let waited: string | undefined;
   // Just before each action: the document that is there then is the one that will send it.
   const acting: BrowserDriver = {
     open: async (url) => { await mark(false); await raw.open(url); }, applyAuth: (s) => raw.applyAuth(s), close: () => raw.close(), ...forwardOptional(raw),
     // A step that waits for the page may be waiting for what the page may not send yet.
-    snapshot: async (o) => { if (reads !== undefined && reads++ > 0) await release(); return raw.snapshot(o); },
+    snapshot: async (o) => {
+      if (looking) { await release(waited); waited = await waits(); }
+      return raw.snapshot(o);
+    },
     dispatch: async (event) => {
-      reads = undefined;
+      looking = false;
       await beforeAction(event);
       try { await raw.dispatch(event); } catch (err) { actionError = err; stalled ??= ranOutOfTime(err) ? { err } : undefined; throw err; }
     },
@@ -287,6 +313,8 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   /** The app's own writes a read-only browser stopped: a person may say one is part of signing in. The rest is what the job's rules never allow. */
   const stoppedCalls = new Set<string>();
   const refusedWrites = new Set<string>();
+  /** Sites a page of the sign-in tried to send to, and the recipe doesn't name. */
+  const unlistedSites = new Set<string>();
   const context = (budgetMs: number): StepContext => ({
     driver, baseUrl: target.baseUrl, allowedOrigins: origins, templates: { gen: { tag: 'signin', now: () => new Date() } }, writes: 'scoped', capture: 'light',
     ranSteps: ran, deadline: Date.now() + budgetMs, ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
@@ -297,7 +325,8 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   const told = async (): Promise<string> => {
     await ask(signInScript(''));
     try { for (const c of JSON.parse(String(await ask(refusedScript()) ?? '[]')) as unknown[]) if (typeof c === 'string') stoppedCalls.add(c); } catch { /* the page named none */ }
-    return blockedCallsWords([...stoppedCalls]) + other();
+    try { for (const s of JSON.parse(String(await ask(unlistedSitesScript()) ?? '[]')) as unknown[]) if (typeof s === 'string') unlistedSites.add(s); } catch { /* the page named none */ }
+    return unlistedSitesWords([...unlistedSites]) + blockedCallsWords([...stoppedCalls]) + other();
   };
   const other = (): string => (refusedWrites.size > 0 ? ` The page also tried something this job does not allow: ${[...refusedWrites].slice(0, 3).join(', ')}.` : '');
 
@@ -308,7 +337,8 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
   for (const [i, s] of recipe.steps.entries()) {
     if (deps.signal?.aborted === true) throw new SignInFailed('The sign-in was stopped.');
     const step = s as JourneyStep;
-    reads = 0;
+    looking = true;
+    waited = undefined;
     let o: StepOutcome;
     stalled = undefined as typeof stalled;
     actionError = undefined;
@@ -319,7 +349,11 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
       throw new SignInStepStopped(i + 1, err);
     }
     if (o.status === 'fail' && stalled !== undefined) throw new SignInStepStopped(i + 1, stalled.err);
-    for (const b of o.observation?.blockedWrites ?? []) if (b.method !== SOCKET) (b.why === READ_ONLY ? stoppedCalls : refusedWrites).add(`${b.method} ${b.path}`);
+    for (const b of o.observation?.blockedWrites ?? []) {
+      if (b.method === SOCKET) continue;
+      if (b.why === UNLISTED_SITE && b.site !== undefined) unlistedSites.add(b.site);
+      else (b.why === READ_ONLY ? stoppedCalls : refusedWrites).add(`${b.method} ${b.path}`);
+    }
     if (o.event?.kind === 'click' && o.status !== 'skipped') clicked = o;
     if (o.status === 'fail') {
       const unanswered = await unansweredClick(clicked === o && actionError === undefined ? o : undefined, o.after, raw, deps.device);
@@ -329,11 +363,12 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
     last = o;
   }
 
-  reads = undefined;
+  looking = false;
   const end = Date.now() + (deps.doneMs ?? DONE_MS);
   let missing = '';
   for (;;) {
     // The document that sends the sign-in keeps its permission until it is done (it may send a little after the click). A later page's write goes only while this isn't done.
+    const seen = await waits();
     const { state } = await engine.observe(context(DONE_MS));
     const { done, unmet } = evaluateStory({ narrative: 'Signed in', doneWhen: recipe.doneWhen }, state, { ranSteps: ran, ...(last?.observation !== undefined ? { observation: last.observation } : {}) });
     const home = target.allowedOrigins.includes(originOf(state.url) ?? '');
@@ -347,7 +382,7 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
       const unanswered = await unansweredClick(clicked, state, raw, deps.device);
       throw new SignInFailed(`The sign-in steps ran, but nothing shows that they worked: ${missing.slice(0, MAX_REASON)}.${await told()}${unanswered}`);
     }
-    await release();
+    await release(seen);
     await abortableSleep(POLL_MS, deps.signal);
   }
 

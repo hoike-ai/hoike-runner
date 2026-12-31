@@ -173,7 +173,8 @@ export interface RequestGuardSpec {
    */
   identityOrigins?: string[];
   /**
-   * The sites a sign-in recipe goes to besides the app's own: the identity provider's. What is sent to them is not judged. A page of theirs writes to the app only as the sign-in,
+   * The sites a sign-in recipe goes to besides the app's own: the identity provider's. What is sent to them is not judged. One that is in
+   * `origins` too is freed only for its own pages, never of the deny list, and only until the sign-in is over. A page of theirs writes to the app only as the sign-in,
    * counted by the runner (`release(key, n)`), and nowhere else. Absent = none.
    */
   signInOrigins?: string[];
@@ -189,6 +190,8 @@ export interface BlockedWrite {
   /** `read-only`: the browser may not write at all. `denied`: this call is on the deny list (email, paid model or speech). */
   reason: 'read-only' | 'denied';
   why: string;
+  /** The site it was for, when a page of the sign-in sent it to one that the recipe doesn't name. */
+  site?: string;
   /** The page made this call when it opened, before any action on it (nothing had been clicked, typed or submitted since it opened or changed route). */
   onOpen?: true;
 }
@@ -272,6 +275,12 @@ export interface ScreenshotImage {
   height?: number;
 }
 
+/** What a field says it is: a password field, one of another secret (a one-time code), or any other. */
+export type FieldKind = 'password' | 'secret' | 'plain';
+
+/** What the browser checks again in the same command as the typing of a secret. `password`: the value is a password; `seen`: a script saw that the field takes one, `asked`: the browser was asked, as no script sees the field. */
+export interface TypingGuard { origins: readonly string[]; inFrame: boolean; password?: 'seen' | 'asked' }
+
 export interface BrowserDriver {
   open(url: string): Promise<void>;
   /** Install an authenticated identity (cookies/storage/headers) before navigation. */
@@ -295,15 +304,15 @@ export interface BrowserDriver {
   /**
    * Optional capability: `dispatch` for a fill or type whose payload is a secret's value. It is kept out of the command log and out of the process list. Only the named-secrets wall calls
    * it, on the browser itself, so a wrapper does NOT forward it. With `guard`, the browser checks again, in the same command as the typing, that the page (and with `inFrame`
-   * every frame on it) is on one of `origins`, and types nothing otherwise.
+   * every frame on it) is on one of `origins`, and with `password` that the field is still a password field. It types nothing otherwise.
    */
-  typePrivately?(event: EngineEvent, guard?: { origins: readonly string[]; inFrame: boolean }): Promise<void>;
+  typePrivately?(event: EngineEvent, guard?: TypingGuard): Promise<void>;
   /**
    * Optional capability: makes the field an event is about to type in show dots, whatever type of field it is, from before the first key and for as long as the page keeps it. Only the
    * named-secrets wall calls it, on the browser itself, so a wrapper does NOT forward it. A field it could not reach is left as it was: the wall looks again before a picture is kept.
-   * Answers whether the field says it is a secret one (a password, a one-time code). Undefined: it could not be told.
+   * Answers what the field says it is. Undefined: it could not be told.
    */
-  hideTyping?(event: EngineEvent): Promise<'secret' | 'plain' | undefined>;
+  hideTyping?(event: EngineEvent): Promise<FieldKind | undefined>;
   /**
    * Optional capability: `open`, with headers that every later request to the address's own origin carries, and no request to another. Their values are kept out of the command log
    * and out of the process list. Only the opening of a protected preview calls it, on the browser itself, so a wrapper does NOT forward it: no step can reach it.
@@ -649,9 +658,9 @@ export class FixtureDriver implements BrowserDriver {
   }
 
   /** A field named for a password is a password field here. Of any other it can't tell. */
-  async hideTyping(event: EngineEvent): Promise<'secret' | 'plain' | undefined> {
+  async hideTyping(event: EngineEvent): Promise<FieldKind | undefined> {
     const field = (await this.snapshot()).elements.find((e) => e.ref === event.target?.ref);
-    return /password/i.test(field?.name ?? '') ? 'secret' : undefined;
+    return /password/i.test(field?.name ?? '') ? 'password' : undefined;
   }
 
   async shownText(): Promise<string[]> {

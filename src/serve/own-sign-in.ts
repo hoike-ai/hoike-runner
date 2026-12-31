@@ -34,7 +34,7 @@ export interface OwnSignInDeps {
 /** What the job leaves for the check, and for closing. The rest of its time is the person's. */
 const CHECK_SECONDS = 120;
 
-export async function runOwnSignInJob(job: OwnSignInJob, run: Pick<JobRun, 'emit' | 'mayKeep' | 'signal' | 'lost'>, deps: OwnSignInDeps): Promise<void> {
+export async function runOwnSignInJob(job: OwnSignInJob, run: Pick<JobRun, 'emit' | 'mayKeep' | 'otherWindow' | 'signal' | 'lost'>, deps: OwnSignInDeps): Promise<void> {
   const keyed = { contract: CONTRACT_VERSION, jobId: job.jobId } as const;
   const beganAt = Date.now();
   let got: OwnWindowResult | undefined;
@@ -53,6 +53,7 @@ export async function runOwnSignInJob(job: OwnSignInJob, run: Pick<JobRun, 'emit
 
   await run.emit({ ...keyed, type: 'started', at: beganAt, runner: { version: deps.version, where: deps.where }, browser: {} });
   if (deps.noScreen !== undefined) return failed(deps.noScreen);
+  if (run.otherWindow !== undefined) return failed(`A sign-in window for ${run.otherWindow} is open on this computer already. Finish that sign-in or close its window, then try again.`);
   const chrome = deps.chrome();
   if (!chrome.ok) return failed(chrome.problem);
   try {

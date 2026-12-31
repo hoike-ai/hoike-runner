@@ -87,6 +87,12 @@ const jobOf = (n: number): Extract<ClaimResponse, { status: 'job' }> => ({
   } as unknown as Job,
 });
 
+/** A job that opens a window for a person to sign in as `role`. */
+const windowJob = (n: number, role: string): Extract<ClaimResponse, { status: 'job' }> => {
+  const answer = jobOf(n);
+  return { ...answer, job: { ...answer.job, kind: 'own_sign_in', work: { role: role.toLowerCase(), roleName: role, startPath: '/' } } as unknown as Job };
+};
+const noJob = async (): Promise<ClaimResponse> => { await fastSleep(); return { status: 'none' }; };
 const fastSleep = (): Promise<void> => new Promise((r) => setTimeout(r, 1));
 /** A sleep that moves a made-up clock by what the claim loop waits, and not by the heartbeat loop's waits (15 s), which go on beside it. */
 const clockSleep = (advance: (ms: number) => void) => (ms: number): Promise<void> => {
@@ -125,11 +131,11 @@ describe('serve', () => {
     const asking = async (answers: Array<OwnSignInResponse | Error>): Promise<{ said: unknown; asked: unknown[]; sent: string[] }> => {
       const [asked, sent]: [unknown[], string[]] = [[], []];
       let said: unknown;
-      const own = jobOf(1);
+      const jobs = [windowJob(1, 'Leader')];
       await serve({
         ...opts, kinds: ['own_sign_in'], signal: new AbortController().signal, stopAfterJobs: 1,
         client: {
-          claim: async () => ({ ...own, job: { ...own.job, kind: 'own_sign_in' } as unknown as Job }),
+          claim: async () => jobs.shift() ?? noJob(),
           heartbeat: async (jobs) => ({ jobs: jobs.map((j) => ({ ...j, state: 'active' as const })) }),
           events: async (_lease, events) => { sent.push(...events.map((e) => e.type)); return { accepted: 1, repeated: 0, state: 'active' as const }; },
           ownSignIn: async (lease, body) => { asked.push([lease, body]); const next = answers.shift()!; if (next instanceof Error) throw next; return next; },
@@ -146,6 +152,67 @@ describe('serve', () => {
     expect(await asking([{ state: 'refused', reason: 'Production.' }])).toMatchObject({ said: { ok: false, reason: 'Production.' }, sent: ['finished'] });
     expect(await asking([{ state: 'lost' }])).toMatchObject({ said: 'the lease is lost', sent: [] });
     expect(await asking(Array.from({ length: 3 }, () => new Unavailable('down')))).toMatchObject({ said: 'the lease is lost', sent: [] });
+  });
+
+  describe('a window that a person signs in at', () => {
+    /** A runner with one place. A window job ends when `close` is called; any other at once. */
+    const runner = (answers: ClaimResponse[], over: Partial<Parameters<typeof serve>[0]> = {}) => {
+      const [asked, ended, log]: [string[][], Array<[string, string | undefined]>, string[]] = [[], [], []];
+      const pool = new Pool(1);
+      let close!: () => void;
+      const closed = new Promise<void>((r) => { close = r; });
+      const { kinds: _seam, ...rest } = opts;
+      const over_ = serve({
+        ...rest, signal: new AbortController().signal, pool, log: (l) => { log.push(l); },
+        client: {
+          claim: async (req) => { asked.push(req.kinds); return answers.shift() ?? noJob(); },
+          heartbeat: async (jobs) => ({ jobs: jobs.map((j) => ({ ...j, state: 'active' as const })) }),
+          events: async () => ({ accepted: 1, repeated: 0, state: 'active' as const }),
+        },
+        execute: async (job, run) => {
+          if (job.kind === 'own_sign_in' && run.otherWindow === undefined) await closed;
+          ended.push([job.jobId, run.otherWindow]);
+          await run.emit(finishedEvent(job.jobId));
+        },
+        ...over,
+      });
+      return { asked, ended, log, pool, close, over: over_ };
+    };
+    const until = async (so: () => boolean): Promise<void> => { while (!so()) await fastSleep(); };
+
+    it('gives its place back: with one place, a journey runs beside it, and Hoʻike isn’t asked for another window until it closes', async () => {
+      const r = runner([windowJob(1, 'Director'), jobOf(2)], { stopAfterJobs: 2 });
+      await until(() => r.ended.length === 1);
+      expect(r.ended).toEqual([['job2', undefined]]);
+      expect(r.pool.window).toBe('Director');
+      expect([r.asked[0]!.includes('own_sign_in'), r.asked[1]!.includes('own_sign_in')]).toEqual([true, false]);
+      r.close();
+      await r.over;
+      expect(r.ended.map(([id]) => id)).toEqual(['job2', 'job1']);
+      expect([r.pool.window, r.pool.free, r.pool.idle]).toEqual([undefined, 1, true]);
+    });
+
+    it('a second one that a claim brought anyway opens no window, and is told whose is open', async () => {
+      const r = runner([windowJob(1, 'Director'), windowJob(2, 'Leader')], { stopAfterJobs: 2 });
+      await until(() => r.ended.length === 1);
+      expect(r.ended).toEqual([['job2', 'Director']]);
+      expect(r.pool.window).toBe('Director');
+      r.close();
+      await r.over;
+    });
+
+    it('an update waits until it closes, and the log names it', async () => {
+      const offered = { source: 'v2', url: 'https://x.test/v2.tgz' } as never;
+      let installed = false;
+      const r = runner([{ ...windowJob(1, 'Director'), update: offered }], { source: 'v1', updates: { auto: () => true, manual: 'update', jitterMs: () => 0, install: async () => { installed = true; return { kind: 'installed', source: 'v2' } as never; } } });
+      await until(() => r.log.some((l) => l.includes('waits')));
+      await fastSleep();
+      expect(installed).toBe(false);
+      expect(r.log).toContain('The update to v2 waits: a sign-in window for Director is open on this computer.');
+      r.close();
+      expect(await r.over).toMatchObject({ updated: 'v2' });
+      expect(r.ended).toEqual([['job1', undefined]]);
+    });
   });
 
   it('asks for every kind of job, a check that an environment answers and a crawl among them', async () => {

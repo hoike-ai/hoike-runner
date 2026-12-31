@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { RequestGuardSpec } from '../../core/driver.js';
 import { AgentBrowserDriver } from './agent-browser-driver.js';
 import { AgentBrowserCli, AgentBrowserRefusedError, assertAllowedArgs, rawRefusal, type CliRunner } from './cli.js';
-import { BLOCKED_MARKER, allowDeniedScript, parseNewTabForm, parseNewTabFormCanceled, parseSentWrites, releaseScript, requestGuardScript, sentWritesScript, SIGN_IN_COOKIE, signInMarker, signInScript, splitBlockedMessages, refusedScript, signInCallsMarker } from './request-guard.js';
+import { BLOCKED_MARKER, allowDeniedScript, parseNewTabForm, parseNewTabFormCanceled, parseSentWrites, releaseScript, requestGuardScript, sentWritesScript, SIGN_IN_COOKIE, signInMarker, signInOverScript, signInScript, splitBlockedMessages, refusedScript, signInCallsMarker, unlistedSitesScript, waitsScript } from './request-guard.js';
 
 // The in-page request guard. The script is run here against a small fake page (a `vm` context with a fake window, fetch, XMLHttpRequest,
 // sendBeacon and document), and in a real Chrome by the opt-in integration test. What matters: a call the guard refuses never reaches the real
@@ -242,6 +242,43 @@ describe('the in-page request guard script', () => {
       }
     });
 
+    it('a sign-in site among the app’s own addresses is sent anything but what is denied by its own pages alone, until the sign-in is over', async () => {
+      const over = { origins: [...SPEC.origins, IDP], deniedPaths: [{ pattern: '^/invite$', why: 'it emails people' }] };
+      const own = opened(IDP, over);
+      await own.post('/oauth/token');
+      await expect(own.post('/invite')).rejects.toThrow(/it emails people/);
+      const app = opened(ORIGIN, over);
+      await expect(app.post(`${IDP}/orders`)).rejects.toThrow(/read-only/);
+      expect(app.page.submit({ method: 'post', action: `${IDP}/orders` }).prevented).toBe(true);
+      expect(JSON.parse(String(app.page.run(refusedScript())))).toEqual(['POST /orders']);
+      // Once a secret was typed it is the sign-in's one write, as any to the app is.
+      app.page.run(signInScript('k'));
+      await app.post(`${IDP}/oauth/token`);
+      own.page.run(signInOverScript());
+      await expect(own.post('/oauth/token')).rejects.toThrow(/read-only/);
+      await expect(own.post(`${ORIGIN}/callback`)).rejects.toThrow(/read-only/);
+      expect([own.page.calls(), app.page.calls()]).toEqual([['POST /oauth/token'], [`POST ${IDP}/oauth/token`]]);
+      // A browser that may write is held to the deny list only, and a site that is not listed is not judged at all.
+      const writes = opened(ORIGIN, { ...over, blockUnsafe: false });
+      await writes.post(`${IDP}/orders`);
+      await expect(writes.post(`${IDP}/invite`)).rejects.toThrow(/it emails people/);
+      const apart = opened(ORIGIN, { deniedPaths: over.deniedPaths });
+      await apart.post(`${IDP}/invite`);
+      expect([writes.page.calls(), apart.page.calls()]).toEqual([[`POST ${IDP}/orders`], [`POST ${IDP}/invite`]]);
+    });
+
+    it('names a site that a page of the sign-in was not let send to, once, and no path of it', async () => {
+      const { page, post } = opened(IDP);
+      for (const u of ['https://api.idp.test/v1/client?token=abc', 'https://api.idp.test/v1/other']) await expect(post(u)).rejects.toThrow(/sends only the sign-in/);
+      expect(JSON.parse(String(page.run(unlistedSitesScript())))).toEqual(['https://api.idp.test']);
+      expect(JSON.parse(String(page.run(refusedScript())))).toEqual([]);
+      expect(splitBlockedMessages(page.errors.map((text) => ({ type: 'error', text }))).blocked[0]).toMatchObject({ method: 'POST', path: '/v1/client', site: 'https://api.idp.test' });
+      // A write the app's own page is refused names no site.
+      const app = opened(ORIGIN);
+      await expect(app.post('/early')).rejects.toThrow(/read-only/);
+      expect(app.page.run(unlistedSitesScript())).toBe('[]');
+    });
+
     it('a page of the app sends nothing before it is let, then one write, and any more only when released', async () => {
       const { page, post } = opened(ORIGIN);
       await expect(post('/early')).rejects.toThrow(/read-only/);
@@ -290,6 +327,22 @@ describe('the in-page request guard script', () => {
         expect(page.formSubmits).toHaveLength(1);
         expect(xhr.onerrorCalled).toBe(false);
       }
+    });
+
+    it('what the runner saw waiting is all that it lets go: nothing sent after its look, nothing in another document, and nothing while the page loads', async () => {
+      const { page, post } = opened(ORIGIN, {}, during);
+      const first = post('/first');
+      const seen = String(page.run(waitsScript()));
+      void post('/second').catch(() => undefined);
+      const next = opened(ORIGIN, {}, during);
+      void next.post('/late').catch(() => undefined);
+      expect(next.page.run(releaseScript('k', 5, seen))).toBe(0);
+      expect(page.run(releaseScript('k', 5, seen))).toBe(1);
+      await first;
+      await soon();
+      expect([page.calls(), next.page.calls()]).toEqual([['POST /first'], []]);
+      (page.window['document'] as { readyState?: string }).readyState = 'loading';
+      expect(page.run(waitsScript())).toBe('');
     });
 
     it('a call a person listed waits for the runner, then passes uncounted until the sign-in ends; the page can’t let it go itself', async () => {

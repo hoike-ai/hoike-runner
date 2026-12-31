@@ -77,14 +77,14 @@ describe('a person signs in themselves', () => {
   });
   afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
-  const run = async (job: Job, over: Partial<ExecutorDeps> = {}, heard: (e: JobEvent) => void = () => undefined): Promise<{ events: JobEvent[]; end: FinishedEvent }> => {
+  const run = async (job: Job, over: Partial<ExecutorDeps> = {}, heard: (e: JobEvent) => void = () => undefined, otherWindow?: string): Promise<{ events: JobEvent[]; end: FinishedEvent }> => {
     const events: JobEvent[] = [];
     await makeExecutor({
       keyType: 'customer', version: '1', env: {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }], savedSessions: sessions, reuseCheckMs: 20, pageReadMs: 1, log: (l) => log.push(l),
       chrome: () => ({ ok: true, path: '/chrome' }), createDriver: () => new Browser(known, '/plans'),
       ownWindow: async (o) => { windows.push(o); return { state: made(), followed: [IDP, 'https://accounts.google.com'], sites: [IDP] }; }, ...over,
     })(job, {
-      signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); heard(e); },
+      signal: new AbortController().signal, lost: false, ...(otherWindow !== undefined ? { otherWindow } : {}), emit: async (e: JobEvent) => { events.push(e); heard(e); },
       mayKeep: async (told: unknown) => { asked.push({ told, had: sessions.own(KEY) !== undefined }); return hoike; },
     } as never);
     return { events, end: events.at(-1) as FinishedEvent };
@@ -145,6 +145,12 @@ describe('a person signs in themselves', () => {
     const files = readdirSync(sessions.dir);
     expect(files).toHaveLength(1);
     expect(readFileSync(join(sessions.dir, files[0]!), 'utf8')).toContain(TOKEN);
+  });
+
+  it('with a window open here already, no second one opens, and the person hears whose is', async () => {
+    const { end } = await run(signInJob(), {}, undefined, 'Director');
+    expect(windows).toEqual([]);
+    expect(end).toMatchObject({ status: 'failed', ownSignIn: { ok: false, reason: expect.stringContaining('A sign-in window for Director is open on this computer already.') } });
   });
 
   it('one that didn’t take names the sites nothing was kept from', async () => {

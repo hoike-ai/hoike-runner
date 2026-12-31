@@ -5,6 +5,7 @@ import { FixtureDriver, type A11ySnapshot, type BrowserDriver, type FixtureSpec 
 import type { EngineEvent } from '../core/types.js';
 import { AgentBrowserDriver } from '../medium/browser/agent-browser-driver.js';
 import { assertAllowedArgs, originProbe, type BatchItem, type CliRunner } from '../medium/browser/cli.js';
+import { PASSWORD_PROBES } from '../medium/browser/focused-field.js';
 import { engine, stepCtx } from '../steps/test-kit.js';
 import { secretsForJob, withNamedSecrets } from './named-secrets.js';
 import { secretStoreOf } from './store.js';
@@ -149,7 +150,7 @@ describe('naming a secret the job does not list', () => {
 
 describe('where a secret is typed', () => {
   /** A browser whose page moved to another site after it was last read: a read that may be up to two seconds old still says the app. */
-  function moved(o: { region?: Array<{ role: string }> } = {}) {
+  function moved(o: { region?: Array<{ role: string }>; unseen?: true } = {}) {
     const el = { ref: '@e1', role: 'textbox', name: 'Password', value: '', ...(o.region ? { region: o.region } : {}) };
     const old: A11ySnapshot = { url: `${APP}/sign-in`, elements: [el], text: [] } as unknown as A11ySnapshot;
     let now: A11ySnapshot = old;
@@ -158,7 +159,8 @@ describe('where a secret is typed', () => {
       open: async () => {}, applyAuth: async () => {}, close: async () => {},
       dispatch: async () => { throw new Error('a secret goes through typePrivately'); },
       snapshot: async (opts) => (opts?.maxAgeMs !== undefined ? old : now),
-      hideTyping: async () => 'secret',
+      hideTyping: async () => (o.unseen ? undefined : 'password'),
+      inspect: (async () => ({ value: 'password' })) as never,
       typePrivately: async (event, guard) => { typed.push({ event, guard }); },
     };
     const driver = withNamedSecrets(inner, { secrets: secretStoreOf({ app_password: { value: 'Summer2026!', origins: [APP] } }), allowedOrigins: () => [APP] });
@@ -176,10 +178,13 @@ describe('where a secret is typed', () => {
   it('hands the browser the allowed origins, so it checks them again in the same command as the typing', async () => {
     const m = moved();
     await m.driver.dispatch(fill);
-    expect(m.typed).toEqual([{ event: { ...fill, payload: 'Summer2026!' }, guard: { origins: [APP], inFrame: false } }]);
+    expect(m.typed).toEqual([{ event: { ...fill, payload: 'Summer2026!' }, guard: { origins: [APP], inFrame: false, password: 'seen' } }]);
     const f = moved({ region: [{ role: 'iframe' }, { role: 'form' }] });
     await f.driver.dispatch(fill);
-    expect(f.typed[0]!.guard).toEqual({ origins: [APP], inFrame: true });
+    expect(f.typed[0]!.guard).toEqual({ origins: [APP], inFrame: true, password: 'seen' });
+    const c = moved({ unseen: true });
+    await c.driver.dispatch(fill);
+    expect(c.typed[0]!.guard).toEqual({ origins: [APP], inFrame: false, password: 'asked' });
   });
 
   it('a field inside a frame is refused by a browser that cannot check the frame', async () => {
@@ -227,8 +232,24 @@ describe('the check in the same command as the typing', () => {
     await driver.typePrivately(event, { origins: [APP], inFrame: false });
   });
 
+  it('for a password, the field gets the focus and is checked in that batch too, and a refusal says so', async () => {
+    const batches: string[][][] = [];
+    let answer: BatchItem[] = [{ ok: true, data: {} }, { ok: true, data: {} }, { ok: false, error: 'Evaluation error' }];
+    const cli = { run: async () => ({}), batch: async (commands: string[][]) => { batches.push(commands); return answer; } } as unknown as CliRunner;
+    const driver = new AgentBrowserDriver({ cli });
+    const type = () => driver.typePrivately({ kind: 'fill', target: { ref: '@e1' }, payload: 'Summer2026!' }, { origins: [APP], inFrame: false, password: 'seen' });
+    await expect(type()).rejects.toThrow(/isn’t a password field any more/);
+    expect(batches[0]).toEqual([['eval', originProbe([APP], false)], ['focus', '@e1'], ['eval', PASSWORD_PROBES.seen], ['fill', '@e1', 'Summer2026!']]);
+    answer = [...answer.slice(0, 2), { ok: true, data: {} }, { ok: true, data: {} }];
+    await type();
+  });
+
   it('is the one script a browser without page script lets through, and only with plain origins in it', () => {
     expect(() => assertAllowedArgs(['eval', originProbe([APP, 'http://localhost:3000'], true)], { allowEval: false })).not.toThrow();
+    for (const p of Object.values(PASSWORD_PROBES)) {
+      expect(() => assertAllowedArgs(['eval', p], { allowEval: false })).not.toThrow();
+      expect(() => assertAllowedArgs(['eval', `${p}; alert(1)`], { allowEval: false })).toThrow();
+    }
     expect(() => assertAllowedArgs(['eval', originProbe(['x"]); alert(1); (["'], false)], { allowEval: false })).toThrow();
     expect(() => assertAllowedArgs(['eval', `${originProbe([APP], false)}; alert(1)`], { allowEval: false })).toThrow();
   });

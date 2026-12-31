@@ -1,6 +1,7 @@
 import type { BrowserDriver, ScreenshotImage } from '../core/driver.js';
 import { RunnerSaid } from '../core/runner-said.js';
 import { MIN_SECRET_LENGTH, secretForms } from '../contract/safety.js';
+import { FOCUSED_FIELD } from '../medium/browser/focused-field.js';
 import { SECRET_AUTOCOMPLETE } from '../steps/secret-field.js';
 import { WHOLE_TOKEN_BELOW } from './match.js';
 
@@ -13,18 +14,17 @@ import { WHOLE_TOKEN_BELOW } from './match.js';
 
 const HIDDEN = '-webkit-text-security';
 
-/** Run in the page: the field with the focus, in whatever same-origin frame or open shadow root it is, shows dots from now on. Answers what the field says it is; false: it could not be reached. */
+/**
+ * Run in the page: the field with the focus, in whatever same-origin frame or open shadow root it is, shows dots from now on. Answers what the field says it is; false: it could not be
+ * reached, or what has the focus is no field itself (the host of a closed shadow root, whose field no script sees), so it can't tell.
+ */
 export const HIDE_FOCUSED_SCRIPT = `(function () {
-  var el = document.activeElement;
-  for (var i = 0; el && i < 20; i++) {
-    var inner = null;
-    try { inner = el.shadowRoot ? el.shadowRoot.activeElement : el.contentDocument ? el.contentDocument.activeElement : null; } catch (e) { /* another site's frame */ }
-    if (!inner) break;
-    el = inner;
-  }
+${FOCUSED_FIELD}
+  var el = focused();
   if (!el || !el.style || el === document.body || /^i?frame$/i.test(el.tagName)) return false;
   el.style.setProperty('${HIDDEN}', 'disc', 'important');
-  return el.type === 'password' || ${String(SECRET_AUTOCOMPLETE)}.test(el.getAttribute('autocomplete') || '') ? 'secret' : 'plain';
+  if (!isField(el)) { release(el); return false; }
+  return isPassword(el) ? 'password' : ${String(SECRET_AUTOCOMPLETE)}.test(el.getAttribute('autocomplete') || '') ? 'secret' : 'plain';
 })()`;
 
 /** Case and width of a letter say nothing: a style can change both. */

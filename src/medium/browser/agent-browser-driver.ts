@@ -14,7 +14,7 @@ import type { EngineEvent } from '../../core/types.js';
 import type { InitScriptEvent } from './init-script-part.js';
 import type { BrowserAuthState } from '../../core/auth.js';
 import { RunnerSaid } from '../../core/runner-said.js';
-import type { ClosedReason } from '../../core/driver.js';
+import type { ClosedReason, FieldKind, TypingGuard } from '../../core/driver.js';
 import { loadNow, type Load } from '../../core/load.js';
 import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, DEFAULT_COMMAND_TIMEOUT_MS, SessionControl, VIEWPORT_PROBE, browserWords, originProbe,WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
 import { closeAndKill, type CloseAndKillResult } from './session-kill.js';
@@ -34,6 +34,7 @@ import { clearState, readState, writeState } from './storage-state.js';
 import { WHICH_PAGE, readShownText } from './shown-text.js';
 import { allowDeniedScript, blockedKey, parseSentWrites, requestGuardScript, sentWritesScript, type KnownReadLine, type SentWrite } from './request-guard.js';
 import type { ReplayRequest } from '../../replay/types.js';
+import { PASSWORD_PROBES } from './focused-field.js';
 import { HIDE_FOCUSED_SCRIPT } from '../../secrets/pictures.js';
 import { eventToArgv, focusArgv } from './event-vocabulary.js';
 import { runReviewBatch } from './review-batch.js';
@@ -485,14 +486,20 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   /** A command's arguments are in the machine's process list for anyone to read. A batch takes its commands on standard input, so a secret goes that way, and not into the log. */
-  /** With `guard`, the origin check (`originProbe`) runs first in the same batch, which stops at a failure: the page cannot move between the check and the typing by more than that. */
-  async typePrivately(event: EngineEvent, guard?: { origins: readonly string[]; inFrame: boolean }): Promise<void> {
+  /**
+   * With `guard`, the origin check (`originProbe`) runs first in the same batch, which stops at a failure: the page cannot move between the check and the typing by more than that. For a
+   * password, so does the check that the field takes one (`PASSWORD_PROBES`), on the field that is typed in: it gets the focus again first.
+   */
+  async typePrivately(event: EngineEvent, guard?: TypingGuard): Promise<void> {
     this.pageMayHaveChanged();
     try {
       const argv = eventToArgv(event);
       if (this.unlogged.batch === undefined) throw new RunnerSaid('this browser cannot type a secret');
       if (guard !== undefined) {
-        const [check, answer] = await this.unlogged.batch([['eval', originProbe(guard.origins, guard.inFrame)], argv], { bail: true });
+        const field = guard.password === undefined ? [] : [...(event.target !== undefined ? [focusArgv(event)] : []), ['eval', PASSWORD_PROBES[guard.password]]];
+        const answers = await this.unlogged.batch([['eval', originProbe(guard.origins, guard.inFrame)], ...field, argv], { bail: true });
+        const [check, answer] = [answers[0], answers[field.length + 1]];
+        if (check?.ok === true && field.length > 0 && answers[field.length]?.ok !== true) throw new RunnerSaid('the secret was not typed: it is named as a password, and the field isn’t a password field any more');
         if (check?.ok !== true) throw new RunnerSaid(`the secret was not typed: the page moved to a site it is not for${guard.inFrame ? ', or the field is in a frame on another site' : ''}`);
         if (answer?.ok !== true) throw new AgentBrowserError(answer?.ok === false ? answer.error : 'no answer');
         return;
@@ -504,12 +511,12 @@ export class AgentBrowserDriver implements BrowserDriver {
     }
   }
 
-  async hideTyping(event: EngineEvent): Promise<'secret' | 'plain' | undefined> {
+  async hideTyping(event: EngineEvent): Promise<FieldKind | undefined> {
     if (this.guardCli === undefined) return undefined;
     this.pageMayHaveChanged();
     if (event.target !== undefined) await this.cli.run(focusArgv(event)); // typing puts the focus there anyway
     const said = (await this.guardCli.run<{ result?: unknown } | null>(['eval', HIDE_FOCUSED_SCRIPT]))?.result;
-    return said === 'secret' || said === 'plain' ? said : undefined;
+    return said === 'password' || said === 'secret' || said === 'plain' ? said : undefined;
   }
 
   async close(): Promise<void> {
@@ -1168,7 +1175,8 @@ export class AgentBrowserDriver implements BrowserDriver {
     }
     // What the wall stopped, whichever tab, frame or link sent it, and since the last step too: a write nobody was told of would pass for none.
     await this.wallNow?.answers(); // what the console said is heard here too by then, and not told again of the next step
-    const wall = this.wallNow?.armed === true ? this.wallNow.take() : undefined;
+    const wall = this.wallNow?.take();
+    const armed = this.wallNow?.armed === true;
     for (const b of wall?.blocked ?? []) if (!blocked.some((x) => x.method === b.method && x.path === b.path && x.reason === b.reason)) blocked.push(b);
     this.dialogAt = dialogs.length > 0 ? this.changes : undefined;
     // "No dialog was raised" is only known when the browser has the shim: without it the list is absent, not empty.
@@ -1181,8 +1189,8 @@ export class AgentBrowserDriver implements BrowserDriver {
       ...(client !== undefined ? { client } : {}),
       ...(obs ? { startedMs: startMs } : {}),
       ...(blocked.length > 0 ? { blockedWrites: blocked } : {}),
-      // The wall read those calls itself, so with it no line of a page's is needed.
-      ...((wall?.reads ?? knownReads).length > 0 ? { knownReads: wall?.reads ?? knownReads } : {}),
+      // Once armed the wall read those calls itself, so with it no line of a page's is needed.
+      ...((armed ? wall!.reads : knownReads).length > 0 ? { knownReads: armed ? wall!.reads : knownReads } : {}),
       ...(hasShim || dialogs.length > 0 ? { dialogs } : {}),
       ...(other.length > 0 ? { initEvents: other } : {}),
       ...((wall?.gaps.length ?? 0) > 0 ? { guardGaps: wall!.gaps } : {}),
@@ -1314,8 +1322,8 @@ export function routePattern(glob: string, origin: string | undefined): string |
 export interface AgentBrowserDriverOptions {
   binary?: string;
   /**
-   * The in-page request guard. Folded into the init script as its first part. Ignored when `initScript` is given, which already holds whatever
-   * parts the caller chose.
+   * The in-page request guard. Folded into the init script as its first part, unless `initScript` is given, which already holds whatever
+   * parts the caller chose. The wall holds a browser that signs in by a recipe to it (`NetworkGuardOptions.signingIn`).
    */
   requestGuard?: RequestGuardSpec;
   /** The init script this browser is started with, assembled by the caller from its parts. Default: the dialog shim, and the request guard when one was given. */
@@ -1377,7 +1385,7 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
     guardCli,
     ...(guarded ? {
       networkGuard: async () => startNetworkGuard({
-        cdpUrl: await cdpUrl(), initScript: assembled.source,
+        cdpUrl: await cdpUrl(), initScript: assembled.source, signingIn: opts.requestGuard,
         onLost: (died) => { if (control.closed === undefined) driver?.wallLost(died); },
       }),
     } : {}),

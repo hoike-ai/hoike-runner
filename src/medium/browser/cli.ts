@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import type { ClosedReason, ReviewBatchOptions } from '../../core/driver.js';
 import { crowdedAt, type Load } from '../../core/load.js';
+import { isPasswordProbe } from './focused-field.js';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, normalize } from 'node:path';
 
@@ -335,7 +336,7 @@ export function assertAllowedArgs(args: readonly string[], opts: { allowEval: bo
     // A cookie's value may start with a dash: only what reads as a whole flag is one.
     if (a.startsWith('-') && (DENIED_FLAGS.includes(flag) || (/^--[a-z][a-z-]*$/i.test(flag) && flag !== '--json' && !flagsOf(verb).includes(flag)))) throw new AgentBrowserRefusedError(`the '${flag}' flag is not allowed`);
   }
-  if (SCRIPT_VERBS.has(verb) && !opts.allowEval && !(verb === 'eval' && args.length === 2 && (args[1] === VIEWPORT_PROBE || isOriginProbe(args[1]!)))) {
+  if (SCRIPT_VERBS.has(verb) && !opts.allowEval && !(verb === 'eval' && args.length === 2 && (args[1] === VIEWPORT_PROBE || isOriginProbe(args[1]!) || isPasswordProbe(args[1]!)))) {
     throw new AgentBrowserRefusedError(`'${verb}' runs page script and is only allowed from adapter code`);
   }
 }

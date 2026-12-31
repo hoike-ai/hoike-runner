@@ -60,6 +60,9 @@ type Product = ReturnType<NonNullable<SecretsCommandDeps['products']>>[number];
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 /** An environment as a command line takes it: its name, or its id when the name isn't one plain word. */
 const inCommand = (e: Named): string => (PLAIN.test(e.name) ? e.name : e.id);
+/** The line that deletes a value of one environment. `unset` takes no `--product`, so the environment is named only when no other of `needs`, every product's, answers to that name. */
+const unsetLine = (name: string, e: Named, needs: readonly SignInNeed[]): string =>
+  `hoike-runner secrets unset ${name} --environment ${environmentsCalled(e.name, needs).length === 1 ? inCommand(e) : e.id}`;
 const inEnvironment = (e: Named | undefined): string => (e !== undefined ? ` --environment ${inCommand(e)}` : '');
 /** The line that saves what a role signs in with. */
 const setLine = (r: SignInNeed, environment?: Named): string => confirmLine(r.role, r.product).replace('secrets confirm', 'secrets set') + inEnvironment(environment);
@@ -100,15 +103,18 @@ function askedIn(args: readonly string[]): Asked | string {
   return out;
 }
 
+type NamedOf = Named & { product: string };
+const environmentsOf = (needs: readonly SignInNeed[]): NamedOf[] =>
+  [...new Map(needs.flatMap((r) => (r.environment !== undefined ? [[r.environment.id, { ...r.environment, product: r.product }] as const] : []))).values()];
+const environmentsCalled = (asked: string, needs: readonly SignInNeed[]): NamedOf[] => environmentsOf(needs).filter((e) => e.id === asked || e.name === asked);
+
 /**
  * The environment called `asked` (its name or id) and its product, as Hoʻike names them with what the roles need. Undefined, with what was said, when it names none like that or
  * more than one: a value is never kept for an environment that was guessed.
  */
-function environmentIn(asked: string, needs: readonly SignInNeed[], deps: SecretsCommandDeps): (Named & { product: string }) | undefined {
-  const known = new Map<string, Named & { product: string }>();
-  for (const r of needs) if (r.environment !== undefined) known.set(r.environment.id, { ...r.environment, product: r.product });
-  const all = [...known.values()];
-  const found = all.filter((e) => e.id === asked || e.name === asked);
+function environmentIn(asked: string, needs: readonly SignInNeed[], deps: SecretsCommandDeps): NamedOf | undefined {
+  const all = environmentsOf(needs);
+  const found = environmentsCalled(asked, needs);
   if (found.length === 1) return found[0];
   deps.say(found.length > 1 ? `${found.map((e) => e.product).join(' and ')} each have an environment ${asked}. Say which with --product. ${NOTHING_CHANGED}`
     : `${asked.slice(0, 100)} is not an environment Hoʻike names for the roles that sign in here${all.length > 0 ? ` (${all.map((e) => e.name).join(', ')})` : ''}. ${NOTHING_CHANGED}`);
@@ -308,7 +314,8 @@ async function set(args: readonly string[], deps: SecretsCommandDeps): Promise<n
   say(`Saved ${saved.join(', ')} in ${[...places].join(' and ')}. ${several ? 'They may' : 'It may'} be typed on ${origins.join(', ')}, and nowhere else.${forWhom} ${PICKED_UP}`);
   // An environment's own value comes before the one just saved for all of them.
   const own = new Map(environment !== undefined ? [] : plan.needs.flatMap((r) => (r.environment === undefined ? [] : names.filter((n) => all[entryOf(n, r.environment!.id)] !== undefined).map((n) => [entryOf(n, r.environment!.id), { name: n, environment: r.environment! }] as const))));
-  for (const o of own.values()) say(`${plain(o.environment.name)} keeps a value of its own for ${o.name}, and goes on using it. To use the new one there too: hoike-runner secrets unset ${o.name}${inEnvironment(o.environment)}`);
+  const everyones = own.size > 0 ? await neededBy(deps) : [];
+  for (const o of own.values()) say(`${plain(o.environment.name)} keeps a value of its own for ${o.name}, and goes on using it. To use the new one there too: ${unsetLine(o.name, o.environment, everyones)}`);
   return 0;
 }
 
@@ -391,7 +398,8 @@ async function setFromFile(args: readonly string[], deps: SecretsCommandDeps): P
   if (missing.length > 0) say(missingLine);
   if (production.size > 0) say(`${[...production.values()].join(' and ')} ${production.size === 1 ? 'is' : 'are'} Production, so nothing was saved for it: a person types those values themselves.`);
   say(`To undo, run the line of each value to delete.${replaced !== '' ? ' What a replaced value was before doesn’t come back.' : ''}`);
-  for (const s of saved.values()) for (const n of s.names) say(`  hoike-runner secrets unset ${n}${inEnvironment(s.environment)}`);
+  const everyones = await neededBy(deps);
+  for (const s of saved.values()) for (const n of s.names) say(`  ${unsetLine(n, s.environment, everyones)}`);
   try { for (const line of unconfirmedSites(open, loadSecrets(deps.env))) say(line); } catch { /* the values are saved, and the runner says the same when it starts */ }
   return 0;
 }

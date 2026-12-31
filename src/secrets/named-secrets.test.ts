@@ -133,7 +133,7 @@ describe('the wall around the browser', () => {
   });
 
   it('types a password only into a password field: not where a site would show it, nor where the field can’t be told', async () => {
-    const filled = async (name: string, kind: 'secret' | 'plain' | undefined, type?: string): Promise<boolean> => {
+    const filled = async (name: string, kind: 'password' | 'secret' | 'plain' | undefined, type?: string): Promise<boolean> => {
       const inner = new FixtureDriver({ ...page(), results: type === undefined ? {} : { 'attr @e2': type } });
       inner.hideTyping = async () => kind;
       const sent: EngineEvent[] = [];
@@ -143,9 +143,10 @@ describe('the wall around the browser', () => {
       if (err !== undefined) expect(err.message).toContain(`the secret ${name} was not typed: it is named as a password`);
       return sent.length === 1;
     };
-    for (const name of ['owner_password', 'admin_pwd', 'pw', 'user_pass', 'db_passphrase']) {
-      expect([await filled(name, 'secret'), await filled(name, 'plain'), await filled(name, undefined), await filled(name, undefined, 'password')], name).toEqual([true, false, false, true]);
+    for (const name of ['owner_password', 'admin_pwd', 'pw', 'user_pass', 'db_passphrase', 'pass1', 'leader_pass2', 'leader_pw1', 'adminpass', 'admin_passcode', 'pass_admin']) {
+      // `secret` is a field for a one-time code: no password goes there.
+      expect([await filled(name, 'password'), await filled(name, 'secret'), await filled(name, 'plain'), await filled(name, undefined), await filled(name, undefined, 'password')], name).toEqual([true, false, false, false, true]);
     }
-    for (const name of ['owner_email', 'owner_name', 'compass_id', 'owner_passkey_name']) expect(await filled(name, 'plain'), name).toBe(true);
+    for (const name of ['owner_email', 'owner_name', 'compass_id', 'bypass_code', 'passport_number', 'owner_passkey_name']) expect(await filled(name, 'plain'), name).toBe(true);
   });
 });

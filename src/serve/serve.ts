@@ -22,6 +22,8 @@ export interface JobRun {
   exchange(body: { have: string[]; answers: SessionAnswer[]; waitMs: number }, signal?: AbortSignal): Promise<SessionResponse>;
   /** Only of an `own_sign_in` job: asks Hoʻike whether the session a person made may be kept. Throws when the job can't go on, as `emit` does. */
   mayKeep?(told: { followed: string[]; sites: string[] }): Promise<{ ok: true } | { ok: false; reason: string }>;
+  /** Only of an `own_sign_in` job, when a window is open on this computer already: the role it is for. This job opens none. */
+  otherWindow?: string;
   /** Puts a step's picture into Hoʻike's storage and gives its id. A throw says why it is not there, in words for whoever reads the run. Absent: pictures can't be sent. */
   keepPicture?: PictureSink['keep'];
   /** What came with the lease for this job's sign-in. Only Hoʻike's own runner is ever sent any, and only it uses them. */
@@ -247,7 +249,10 @@ export async function serve(opts: ServeOptions): Promise<Served> {
       }
     };
     const leased = answer.secrets !== undefined ? secretStoreOf(answer.secrets) : undefined;
-    const run: JobRun = { emit, exchange, ...(mayKeep !== undefined ? { mayKeep } : {}), ...(keepPicture !== undefined ? { keepPicture } : {}), ...(leased !== undefined ? { secrets: leased } : {}), signal: abort.signal, get lost() { return h.lost; } };
+    // The window has no place of its own among the jobs, and there is one at a time. Hoʻike isn't asked for another meanwhile, but a claim that was out already may bring one.
+    const hasWindow = job.kind === 'own_sign_in' && pool.openWindow(job.work.roleName);
+    const otherWindow = job.kind === 'own_sign_in' && !hasWindow ? pool.window : undefined;
+    const run: JobRun = { emit, exchange, ...(otherWindow !== undefined ? { otherWindow } : {}), ...(mayKeep !== undefined ? { mayKeep } : {}), ...(keepPicture !== undefined ? { keepPicture } : {}), ...(leased !== undefined ? { secrets: leased } : {}), signal: abort.signal, get lost() { return h.lost; } };
     held.set(job.jobId, h);
     h.done = (async (): Promise<void> => {
       log(`job ${job.jobId}: ${job.kind} started`);
@@ -271,7 +276,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
       }
       held.delete(job.jobId);
       finishedJobs++;
-      pool.release();
+      if (hasWindow) pool.closeWindow(); else pool.release();
       log(`job ${job.jobId}: over`);
     })();
   };
@@ -342,6 +347,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
         telling = setInterval(tell, 5 * 60_000);
         telling.unref?.();
       }
+      if (pool.window !== undefined) sayOnce(`The update to ${wanted.source} waits: a sign-in window for ${pool.window} is open on this computer.`);
       // Between jobs only, for every product this runner serves: nothing more is claimed, and the update starts once every job is over.
       const out = await pool.alone(async () => {
         clearInterval(telling);
@@ -386,7 +392,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
     try {
       const auto = updates?.auto();
       const waitMs = opts.claimWaitMs ?? (pool.loops > pool.size ? SHARED_CLAIM_WAIT_MS : RUNNER_LIMITS.claimWaitMs);
-      const answer = await opts.client.claim({ runner: runnerInfo(auto), kinds: [...(opts.kinds ?? JOB_KINDS)], free: Math.min(pool.free + 1, 100), waitMs }, looping);
+      const answer = await opts.client.claim({ runner: runnerInfo(auto), kinds: (opts.kinds ?? JOB_KINDS).filter((k) => k !== 'own_sign_in' || pool.window === undefined), free: Math.min(pool.free + 1, 100), waitMs }, looping);
       backoff = 1_000;
       problem = undefined;
       if (answer.update?.source !== offer?.source) {
