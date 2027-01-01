@@ -61,6 +61,17 @@ export async function processState(pid: number): Promise<string | undefined> {
   });
 }
 
+/**
+ * The process id of the session's daemon, or undefined when none runs. Asked before every command, so it starts no process: a zombie is looked for only where /proc can tell (on the pod nobody
+ * collects a daemon that died; elsewhere the system does).
+ */
+export async function runningDaemon(session: string, env: NodeJS.ProcessEnv): Promise<number | undefined> {
+  const pid = await readFile(join(socketDirOf(scrubbedEnv(env)), `${session}.pid`), 'utf8').then((t) => Number.parseInt(t.trim(), 10), () => Number.NaN);
+  if (!Number.isFinite(pid) || pid <= 1) return undefined;
+  if (existsSync('/proc/self/stat')) return (await processRunning(pid)) ? pid : undefined;
+  try { process.kill(pid, 0); return pid; } catch { return undefined; }
+}
+
 export interface CloseAndKillOptions {
   session: string;
   binary: string;

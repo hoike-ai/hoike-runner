@@ -16,8 +16,8 @@ import type { BrowserAuthState } from '../../core/auth.js';
 import { NoElementError, RunnerSaid } from '../../core/runner-said.js';
 import type { ClosedReason, FieldKind, SignInWrites, TypingGuard } from '../../core/driver.js';
 import { loadNow, type Load } from '../../core/load.js';
-import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, DEFAULT_COMMAND_TIMEOUT_MS, SessionControl, VIEWPORT_PROBE, browserWords, originProbe,WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
-import { closeAndKill, type CloseAndKillResult } from './session-kill.js';
+import { AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, BrowserClosedError, DEFAULT_COMMAND_TIMEOUT_MS, SessionControl, StreamNotClosedError,VIEWPORT_PROBE, browserWords, originProbe,WATCHED_VERBS, assertRawAllowed, registerSessionControl, releaseSessionControl, type BatchItem, type CliRunner, type ReviewBatchOptions, type Watchdog } from './cli.js';
+import { closeAndKill, runningDaemon, type CloseAndKillResult } from './session-kill.js';
 import { BOT_CHECK_SCRIPT, parseBotCheck, type BotCheckResult } from '../../screens/bot-check.js';
 import { viewportScript } from './box-probe.js';
 import { isSafeMethod } from '../../contract/safety.js';
@@ -177,7 +177,36 @@ export class AgentBrowserDriver implements BrowserDriver {
 
   /** The wall, connected the first time it is asked for. Undefined: it could not be, and `guardRequests` then refuses the browser. */
   private theWall(): Promise<NetworkGuard | undefined> {
-    return this.wall ??= this.connectWall!().then((w) => (this.wallNow = w), () => undefined);
+    return this.wall ??= this.raiseWall().catch(() => undefined);
+  }
+
+  private async raiseWall(): Promise<NetworkGuard> {
+    // Read before the wall is connected: a daemon that dies meanwhile is then found to be another one.
+    const daemon = await this.daemonNow?.();
+    if (this.daemonNow !== undefined && daemon === undefined) throw new Error('the process of agent-browser could not be found');
+    const wall = await this.connectWall!();
+    this.daemon = daemon;
+    return this.wallNow = wall;
+  }
+
+  /** The process id of agent-browser's daemon, asked before each command. Absent: a unit test's driver. */
+  private readonly daemonNow: (() => Promise<number | undefined>) | undefined;
+  /** The daemon whose Chrome the wall is at. */
+  private daemon: number | undefined;
+  /** The end of a Chrome that outlived its daemon. */
+  private orphan: Promise<boolean> | undefined;
+
+  /**
+   * A daemon that died alone leaves its Chrome, which still answers the wall, and the next command gets a new daemon with a new Chrome: no wall there, and the stream port open. So the old
+   * Chrome is ended and the browser is lost, as when Chrome itself dies.
+   */
+  private async checkDaemon(): Promise<void> {
+    const wall = this.wallNow;
+    if (this.daemonNow === undefined || wall === undefined) return;
+    const now = await this.daemonNow();
+    if (now === this.daemon || this.wallNow !== wall) return; // another command may have found it meanwhile
+    this.orphan = wall.end();
+    this.wallLost(true);
   }
 
   /** How many commands are on their way to the browser, or in it. */
@@ -191,6 +220,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   /** The browser died, and with it the wall. Kept until the wall is up again. */
   private lost = false;
   private raising: Promise<void> | undefined;
+  private streamClosed = false;
   /** What the browser was last held to, and the addresses that were blocked in it. */
   private heldTo: RequestGuardSpec | undefined;
   private readonly routed = new Set<string>();
@@ -218,7 +248,9 @@ export class AgentBrowserDriver implements BrowserDriver {
   private async held<T>(send: () => Promise<T>): Promise<T> {
     if (this.control?.closed === undefined) {
       await this.wallNow?.answers();
-      if (this.lost) await (this.raising ??= this.wallAgain().finally(() => { this.raising = undefined; }));
+      await this.checkDaemon();
+      // A command that comes while the wall goes up waits for it too.
+      if (this.lost || this.raising !== undefined) await (this.raising ??= this.wallAgain().finally(() => { this.raising = undefined; }));
     }
     return send();
   }
@@ -241,8 +273,14 @@ export class AgentBrowserDriver implements BrowserDriver {
   private async wallAgain(): Promise<void> {
     const { cli, guardCli } = this.bare;
     this.lost = false; // it can be lost again meanwhile
+    let port: StreamNotClosedError | undefined;
+    const { orphan } = this;
+    this.orphan = undefined;
     const held = async (): Promise<boolean> => {
+      if (orphan !== undefined && !await orphan) return false;
       await cli.run(['open', 'about:blank']);
+      // The new Chrome may have a new daemon, which has its stream port open again.
+      await cli.closeStream?.();
       const wall = await this.theWall();
       if (wall === undefined) return false;
       if (this.heldTo !== undefined) {
@@ -252,9 +290,10 @@ export class AgentBrowserDriver implements BrowserDriver {
       for (const pattern of this.routed) await cli.run(['network', 'route', pattern, '--abort']);
       return true;
     };
-    if (!await held().catch(() => false) || this.lost) {
+    const up = await held().catch((err: unknown) => { if (err instanceof StreamNotClosedError) port = err; return false; });
+    if (!up || this.lost) {
       await this.forceClose?.('guard_lost');
-      throw new BrowserClosedError('guard_lost');
+      throw port ?? new BrowserClosedError('guard_lost');
     }
   }
 
@@ -268,6 +307,8 @@ export class AgentBrowserDriver implements BrowserDriver {
     headerOpener?: (url: string, headers: Readonly<Record<string, string>>) => Promise<void>;
     /** Connects the wall at the browser's network layer (`network-guard.ts`), once the browser runs. Absent: there is only the in-page guard (a unit test's driver). */
     networkGuard?: () => Promise<NetworkGuard>;
+    /** The process id of the running daemon (`runningDaemon`), or undefined when there is none. */
+    daemon?: () => Promise<number | undefined>;
     /** Every text a picture of the page shows (`shown-text.ts`), read past the command line and so past its log. */
     textReader?: () => Promise<string[]>;
     /** Brings a tab to the front (`cdp.ts`). */
@@ -277,6 +318,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   }) {
     this.toFront = opts.toFront;
     this.connectWall = opts.networkGuard;
+    this.daemonNow = opts.daemon;
     if (opts.networkGuard !== undefined) {
       this.limitSignIn = (most) => this.through(async () => {
         const wall = await this.theWall();
@@ -405,6 +447,11 @@ export class AgentBrowserDriver implements BrowserDriver {
     this.pageMayHaveChanged();
     try {
       await this.cli.run(['open', url]);
+      // The first open starts Chrome, and agent-browser opens its stream port with it (`StreamNotClosedError`). Here, so no caller of `open` can forget.
+      if (!this.streamClosed) {
+        await this.bare.cli.closeStream?.();
+        this.streamClosed = true;
+      }
       // The first page is the blank one: every tab, frame and worker after it is met before it runs.
       if (this.connectWall !== undefined) await this.theWall();
     } finally {
@@ -1397,6 +1444,7 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
     rawCli: new AgentBrowserCli({ session, policy: 'raw', ...binary, ...init, ...env, control }),
     guardCli,
     ...(guarded ? {
+      daemon: () => runningDaemon(session, opts.env ?? process.env),
       networkGuard: async () => startNetworkGuard({
         cdpUrl: await cdpUrl(), initScript: assembled.source, signingIn: opts.requestGuard, signInKey: opts.signInKey,
         onLost: (died) => { if (control.closed === undefined) driver?.wallLost(died); },

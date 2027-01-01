@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertAllowedArgs, assertRawAllowed, AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, ALLOWED_VERBS, DENIED_FLAGS, VIEWPORT_PROBE, scrubbedEnv, type ExecFn } from './cli.js';
+import { assertAllowedArgs, assertRawAllowed, AgentBrowserCli, AgentBrowserError, AgentBrowserRefusedError, AgentBrowserTimeoutError, ALLOWED_VERBS, DENIED_FLAGS, StreamNotClosedError, VIEWPORT_PROBE,scrubbedEnv, type ExecFn } from './cli.js';
 
 const okExec = (payload: unknown): ExecFn =>
   async () => ({ stdout: JSON.stringify({ success: true, data: payload, error: null }), exitCode: 0 });
@@ -45,6 +45,51 @@ describe('AgentBrowserCli', () => {
     const exec: ExecFn = async () => ({ stdout: 'not json', exitCode: 0 });
     const cli = new AgentBrowserCli({ session: 's', exec });
     await expect(cli.run(['get', 'url'])).rejects.toThrow(/unparseable output \(8 characters\)$/); // never the output: it can be the page's own text. And a real verb: 'x' is now refused by the allowlist
+  });
+});
+
+describe('the stream port', () => {
+  const answering = (answer: object | string, exitCode = 0) => {
+    const calls: string[][] = [];
+    const exec: ExecFn = async (_c, args) => {
+      calls.push(args);
+      return { stdout: typeof answer === 'string' ? answer : JSON.stringify(answer), exitCode };
+    };
+    return { calls, exec, cli: new AgentBrowserCli({ session: 's', exec }) };
+  };
+  const off = { success: true, data: { disabled: true }, error: null };
+
+  it('is out of reach of the strict, raw and guard command lines', async () => {
+    const { calls, exec } = answering(off);
+    const strict = new AgentBrowserCli({ session: 's', exec, allowEval: false });
+    const raw = new AgentBrowserCli({ session: 's', exec, policy: 'raw' });
+    const guard = new AgentBrowserCli({ session: 's', exec, allowEval: true });
+    for (const cli of [strict, raw, guard]) {
+      for (const sub of ['enable', 'disable']) {
+        await expect(cli.run(['stream', sub])).rejects.toBeInstanceOf(AgentBrowserRefusedError);
+        await expect(cli.batch([['stream', sub]])).rejects.toBeInstanceOf(AgentBrowserRefusedError);
+      }
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('is closed with exactly `stream disable`', async () => {
+    const { calls, cli } = answering(off);
+    await cli.closeStream();
+    expect(calls).toEqual([['--json', '--session', 's', 'stream', 'disable']]);
+  });
+
+  it('counts as closed when there was no stream', async () => {
+    await expect(answering({ success: false, data: null, error: 'Streaming is not enabled for this session' }, 1).cli.closeStream()).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['another failure', { success: false, data: null, error: 'no such command' }, 1],
+    ['a success that does not say so', { success: true, data: {}, error: null }, 0],
+    ['no answer that can be read', 'page text', 0],
+    ['nothing at all', '', 1],
+  ])('is not taken for closed on %s', async (_what, answer, exitCode) => {
+    await expect(answering(answer, exitCode).cli.closeStream()).rejects.toBeInstanceOf(StreamNotClosedError);
   });
 });
 

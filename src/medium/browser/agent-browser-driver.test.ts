@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { AgentBrowserDriver, routePattern } from './agent-browser-driver.js';
 import type { DateField } from '../../core/driver.js';
 import type { CliRunner } from './cli.js';
+import type { NetworkGuard } from './network-guard.js';
 
 class FakeCli implements CliRunner {
   calls: string[][] = [];
@@ -462,5 +463,71 @@ describe('AgentBrowserDriver.dispatch of a click', () => {
     await d.dispatch({ kind: 'click', target: { ref: '@e1' } });
     await d.dispatch({ kind: 'click', target: { ref: 'sel:testid:go' } });
     expect(cli.calls).toEqual([['click', '@e1'], ['find', 'testid', 'go', 'click']]);
+  });
+});
+
+// `stream-off.integration.test.ts` shows the same on a real browser.
+describe('AgentBrowserDriver when its daemon changes', () => {
+  const spec = { origins: ['https://x.test'], blockUnsafe: true, blockEveryPath: true, allowUnsafePaths: [], deniedProcedures: [], deniedPaths: [] };
+  /** A guarded driver whose daemon is process 100, and everything done to its browser, in order. */
+  const guarded = async (ends = true) => {
+    const log: string[] = [];
+    const now: { daemon: number | undefined } = { daemon: 100 };
+    let walls = 0;
+    const cli: CliRunner = {
+      run: async <T>(args: string[]) => {
+        log.push(args[0] === 'eval' ? 'eval' : args.join(' '));
+        if (args[0] === 'open') now.daemon ??= 200; // a command that finds no daemon starts one
+        return (args[0] === 'eval' ? { result: 'updated' } : {}) as T;
+      },
+      closeStream: async () => { log.push('close stream'); },
+    };
+    const networkGuard = async (): Promise<NetworkGuard> => {
+      const n = ++walls;
+      log.push(`wall ${String(n)}`);
+      return {
+        limitSignIn: () => ({ sent: 0, stopped: [] }), arm: async () => { log.push(`arm ${String(n)}`); return true; }, armed: true,
+        take: () => ({ blocked: [], reads: [], sent: [], gaps: [] }), answers: async () => undefined, ending: async () => undefined,
+        end: async () => { log.push(`end ${String(n)}`); return ends; }, release: () => undefined,
+      };
+    };
+    const killer = async () => { log.push('kill'); return { how: 'killed' as const, killed: [] }; };
+    const driver = new AgentBrowserDriver({ cli, guardCli: cli, networkGuard, daemon: async () => now.daemon, killer });
+    await driver.open('about:blank');
+    expect((await driver.guardRequests(spec)).applied).toBe(true);
+    log.length = 0;
+    return { driver, log, now };
+  };
+  const again = ['end 1', 'open about:blank', 'close stream', 'wall 2', 'eval', 'arm 2'];
+
+  it('does nothing while it is the same', async () => {
+    const { driver, log } = await guarded();
+    await driver.open('https://x.test/');
+    expect(log).toEqual(['open https://x.test/']);
+  });
+
+  it.each([['gone', undefined], ['another', 300]])('ends the old Chrome and holds the new one before the next command, when it is %s', async (_what, daemon) => {
+    const { driver, log, now } = await guarded();
+    now.daemon = daemon;
+    await driver.open('https://x.test/');
+    expect(log).toEqual([...again, 'open https://x.test/']);
+    log.length = 0;
+    await driver.open('https://x.test/2'); // the new one is known from here on
+    expect(log).toEqual(['open https://x.test/2']);
+  });
+
+  it('does it once for commands that come together', async () => {
+    const { driver, log, now } = await guarded();
+    now.daemon = undefined;
+    await Promise.all([driver.open('https://x.test/1'), driver.open('https://x.test/2')]);
+    expect(log.slice(0, again.length)).toEqual(again);
+    expect(log.slice(again.length).sort()).toEqual(['open https://x.test/1', 'open https://x.test/2']);
+  });
+
+  it('sends nothing more when the old Chrome would not end', async () => {
+    const { driver, log, now } = await guarded(false);
+    now.daemon = undefined;
+    await expect(driver.open('https://x.test/')).rejects.toMatchObject({ reason: 'guard_lost' });
+    expect(log).toEqual(['end 1', 'kill']);
   });
 });

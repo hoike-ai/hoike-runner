@@ -1,5 +1,5 @@
 import type { RunnerKeyType } from '../contract/index.js';
-import { AgentBrowserNotStartedError, AgentBrowserTimeoutError, BrowserStuckError, NativeDialogUnhandledError } from '../medium/browser/cli.js';
+import { AgentBrowserNotStartedError, AgentBrowserTimeoutError, BrowserStuckError, NativeDialogUnhandledError, StreamNotClosedError } from '../medium/browser/cli.js';
 import { PageUnsettledError } from '../medium/browser/settle.js';
 import type { BrowserDriver } from '../core/driver.js';
 import { crowdedAt, loadNow, type Load } from '../core/load.js';
@@ -134,6 +134,9 @@ export function browserStopped(err: unknown, doing: Doing): BrowserStopped {
   const now = (err instanceof BrowserStuckError ? err.load : undefined) ?? (doing.load ?? loadNow)();
   const crowded = hosted ? undefined : crowdedAt(now);
   const busy = waited === true && !hosted && now.load > now.processors * 1.5;
+
+  // The runner's own sentences: Chrome did start, so nothing of the words below fits.
+  if (err instanceof StreamNotClosedError) return tell(err.message, crowded, again ?? 'Run it again. If it says this twice, run hoike-runner update there.');
 
   if (err instanceof PageUnsettledError) {
     return tell(`${at} opened, but it kept changing for ${seconds(took)}, so no step could start.`, crowded, 'Look for something on that page that never stops moving, such as a clock or a carousel, or give the environment another start address.');

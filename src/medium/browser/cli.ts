@@ -1,4 +1,4 @@
-import { NoElementError } from '../../core/runner-said.js';
+import { NoElementError, RunnerSaid } from '../../core/runner-said.js';
 import { execFile } from 'node:child_process';
 import type { ClosedReason, ReviewBatchOptions } from '../../core/driver.js';
 import { crowdedAt, type Load } from '../../core/load.js';
@@ -83,6 +83,21 @@ export class PageNotAnsweringError extends BrowserStuckError {
   }
 }
 
+/**
+ * agent-browser opens a stream port for every session: any program on the computer can read the page's unscrubbed frames from it, and send input. Thrown when it could not
+ * be shown closed, and then the browser is not used.
+ */
+export class StreamNotClosedError extends RunnerSaid {
+  constructor(cause?: unknown) {
+    super('The browser was not used, because Hoʻike could not close the port that agent-browser opens to stream the page. Other programs on that computer could watch the page through it.');
+    this.name = 'StreamNotClosedError';
+    this.cause = cause;
+  }
+}
+
+/** What `stream disable` answers when there is no stream: the port is closed already. */
+const NO_STREAM = 'Streaming is not enabled for this session';
+
 export type { ReviewBatchOptions };
 
 export interface ExecResult {
@@ -125,6 +140,8 @@ export interface CliRunner {
    * agent must not write files on the pod. Only code that holds the CLI can call it; an agent's `raw` and `script` steps cannot.
    */
   reviewBatch?(commands: string[][], opts?: ReviewBatchOptions): Promise<BatchItem[]>;
+  /** Optional (a fake has no stream): closes the session's stream port, or throws `StreamNotClosedError`. The driver calls it once its Chrome has started. */
+  closeStream?(): Promise<void>;
 }
 
 /**
@@ -693,6 +710,22 @@ export class AgentBrowserCli implements CliRunner {
     const stallMs = opts.stallMs ?? (this.watchdog !== undefined ? this.watchdog.stallMs + allowance : 0);
     const timeoutMs = opts.timeoutMs ?? Math.max(this.timeoutMs, stallMs + this.longestGrace + 5_000);
     return this.runBatch(commands, {}, { stallMs, timeoutMs });
+  }
+
+  /**
+   * `stream disable`, for Hoʻike alone: `stream` is on neither list, so no step, raw command or agent reaches it. Returns only when agent-browser says the stream is off,
+   * or that there was none.
+   */
+  async closeStream(): Promise<void> {
+    let answer: Partial<Envelope<{ disabled?: unknown }>> | null;
+    try {
+      const { stdout } = await this.execWatched('stream', ['--json', '--session', this.session, 'stream', 'disable']);
+      answer = JSON.parse(stdout) as typeof answer;
+    } catch (err) {
+      if (err instanceof BrowserClosedError || err instanceof AgentBrowserNotStartedError) throw err;
+      throw new StreamNotClosedError(err instanceof SyntaxError ? undefined : err); // a parse error quotes the output
+    }
+    if (!(answer?.success === true && answer.data?.disabled === true) && answer?.error !== NO_STREAM) throw new StreamNotClosedError();
   }
 
   private async runBatch(commands: string[][], opts: { bail?: boolean }, watch: { stallMs?: number; timeoutMs?: number }): Promise<BatchItem[]> {

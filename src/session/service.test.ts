@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FixtureDriver, type FixtureSpec, type ReviewCommand, type ReviewCommandResult } from '../core/driver.js';
+import { AgentBrowserDriver } from '../medium/browser/agent-browser-driver.js';
+import { AgentBrowserCli, type ExecFn } from '../medium/browser/cli.js';
 import { createStepEngine } from '../steps/engine.js';
 import type { SessionDriverFactory } from './browser.js';
 import { rawNature, SECRET_FIELD_PROBE } from './script-fence.js';
@@ -132,6 +134,21 @@ describe('opening the browser', () => {
     await t.service.hold(sessionJob(SITE));
     expect(await refusal(t.service, 'open')).toMatchObject({ code: 'open_failed', message: expect.stringContaining('stops writes') });
     expect(made!.killed).toBe(1);
+  });
+
+  it('hands out no browser whose stream port could not be closed, and closes it', async () => {
+    const calls: string[] = [];
+    const exec: ExecFn = async (_cmd, args) => {
+      const command = args.slice(3).join(' ');
+      calls.push(command);
+      const failed = command === 'stream disable';
+      return { stdout: JSON.stringify({ success: !failed, data: failed ? null : {}, error: failed ? 'it would not' : null }), exitCode: failed ? 1 : 0 };
+    };
+    const t = setup({ createDriver: () => new AgentBrowserDriver({ cli: new AgentBrowserCli({ session: 's', exec }) }) });
+    await t.service.hold(sessionJob(SITE));
+    expect(await refusal(t.service, 'open')).toMatchObject({ code: 'open_failed', message: expect.stringContaining('could not close the port') });
+    // Nothing was done in it after the failure but to close it.
+    expect(calls).toEqual(['open about:blank', 'stream disable', 'close']);
   });
 
   it('goes to a path or a save point, and refuses a refused host and an outside address', async () => {

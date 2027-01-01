@@ -121,6 +121,8 @@ export interface NetworkGuard {
    * time lets go of its watchers before its pages, and a page writes in between.
    */
   ending(): Promise<void>;
+  /** Ends the browser whatever it is held to, and its end is no loss. False: it was still there when the wait was over. */
+  end(): Promise<boolean>;
   /** The browser has ended. */
   release(): void;
 }
@@ -393,7 +395,16 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
     throw err;
   }
 
+  const end = async (): Promise<boolean> => {
+    expected = true;
+    if (cdp.over || pid === undefined) return true;
+    try { process.kill(pid, 'SIGKILL'); } catch { /* it is gone */ }
+    for (const until = Date.now() + ENDING_MS; !cdp.over && Date.now() < until;) await sleep(5);
+    return cdp.over;
+  };
+
   return {
+    end,
     limitSignIn(next) {
       most = next;
       return { sent: signIn.sent, stopped: [...signIn.stopped] };
@@ -416,9 +427,7 @@ export async function startNetworkGuard(o: NetworkGuardOptions): Promise<Network
     take: () => { const out = judged; judged = nothing(); return out; },
     ending: async () => {
       expected = true;
-      if (spec?.blockUnsafe !== true || cdp.over || pid === undefined) return;
-      try { process.kill(pid, 'SIGKILL'); } catch { /* it is gone */ }
-      for (const until = Date.now() + ENDING_MS; !cdp.over && Date.now() < until;) await sleep(5);
+      if (spec?.blockUnsafe === true) await end();
     },
     release: () => cdp.end(),
     answers: async () => {
