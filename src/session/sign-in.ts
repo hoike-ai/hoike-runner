@@ -14,7 +14,9 @@ import { withSettleOnNavigate } from '../medium/browser/settle.js';
 import { plainAddresses } from '../net/refused-address.js';
 import { scrubUrl } from '../replay/scrub.js';
 import { isGuardRefusal, withOriginGuard } from '../screens/origin-guard.js';
+import type { FailedPage } from './failed-page.js';
 import { ranOutOfTime } from './stopped.js';
+import { withoutUnseenFields } from './unseen-field.js';
 import { createStepEngine, evaluateStory } from '../steps/engine.js';
 import { stepBudgetMs } from '../steps/execute-step.js';
 import type { SecretStore } from '../secrets/store.js';
@@ -33,6 +35,8 @@ import { abortableSleep } from '../steps/wait.js';
 
 /** The sign-in did not work. The message is for a person, and holds no secret. `cause`: the browser's own error, for this computer's log alone. */
 export class SignInFailed extends Error {
+  /** What the page showed then. Set before its browser is closed (`openSessionBrowser`); absent when it could not be looked at. */
+  page?: FailedPage;
   constructor(message: string, cause?: unknown) { super(message, { cause }); this.name = 'SignInFailed'; }
 }
 
@@ -327,7 +331,8 @@ export async function signInWithRecipe(job: Pick<Job, 'target' | 'signIn' | 'saf
     const v = addressVerdict(url, { allowedOrigins: origins, refusedHosts: deps.refusedHosts }, rules);
     return v.ok || v.rule === 'stay_on_allowed_origins' ? undefined : v.why;
   };
-  const driver = withOriginGuard(withSemanticSig(withSettleOnNavigate(acting)), origins, target.baseUrl, refuse, {});
+  const secretFields = recipe.steps.flatMap((s) => (secretNameIn(s.event) !== undefined && s.targetName !== undefined ? [s.targetName] : []));
+  const driver = withOriginGuard(withSemanticSig(withSettleOnNavigate(withoutUnseenFields(acting, secretFields))), origins, target.baseUrl, refuse, {});
 
   const ran = new Set<string>();
   /** The app's own writes a read-only browser stopped: a person may say one is part of signing in. The rest is what the job's rules never allow. */

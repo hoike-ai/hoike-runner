@@ -121,6 +121,25 @@ export function layoutProbeScript(targets: readonly LayoutProbeTarget[]): string
     }
     return undefined;
   };
+  // Transparent alone is not enough: a field that fades in, or one drawn by what lies under it, still takes a click.
+  const unseenOf = (el) => {
+    if (getComputedStyle(el).pointerEvents !== 'none') return false;
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) if (parseFloat(getComputedStyle(n).opacity) === 0) return true;
+    return false;
+  };
+  // While a modal dialog is open, no page read lists what is outside it, so a field there is none of those a read lists.
+  const openModals = () => {
+    const out = [];
+    const look = (root) => {
+      for (const n of Array.from(root.querySelectorAll('*'))) {
+        if (n.tagName === 'DIALOG' && n.matches(':modal')) out.push(n);
+        if (n.shadowRoot) look(n.shadowRoot);
+      }
+    };
+    look(document);
+    return out;
+  };
+  const isUnseen = (el) => unseenOf(el) && openModals().every((m) => m.contains(el));
   const roleCache = new Map();
   const roleShown = (role) => {
     if (!roleCache.has(role)) {
@@ -140,11 +159,12 @@ export function layoutProbeScript(targets: readonly LayoutProbeTarget[]): string
     return poolCache.get(key);
   };
   return WANT.map((t) => {
-    const el = pool(t.role, t.name)[t.ordinal];
+    const all = pool(t.role, t.name);
+    const el = all[t.ordinal];
     if (!el) return { found: false };
     const r = el.getBoundingClientRect();
     const unstable = unstableOf(el);
-    return { found: true, box: { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height }, lines: linesOf(el, r), ...(unstable ? { unstable } : {}) };
+    return { found: true, box: { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height }, lines: linesOf(el, r), ...(unstable ? { unstable } : {}), ...(isUnseen(el) ? { unseen: true, among: all.length } : {}) };
   });
 })()`;
 }
@@ -161,6 +181,7 @@ export function readLayoutFacts(value: unknown, count: number): LayoutFact[] {
     return {
       found: true, box: { x: b['x'], y: b['y'], width: b['width'], height: b['height'] },
       ...(num(o['lines']) ? { lines: o['lines'] } : {}), ...(typeof o['unstable'] === 'string' ? { unstable: o['unstable'].slice(0, 200) } : {}),
+      ...(o['unseen'] === true ? { unseen: true as const, ...(num(o['among']) ? { among: o['among'] } : {}) } : {}),
     };
   });
 }

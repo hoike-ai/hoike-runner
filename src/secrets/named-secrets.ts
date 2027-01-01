@@ -1,5 +1,6 @@
 import { originOf } from '../contract/parts.js';
 import { MIN_SECRET_LENGTH, TEXT_REFUSED } from '../contract/safety.js';
+import { secretsNamed, type SignIn } from '../contract/sign-in.js';
 import { redactSecrets } from '../session/redact.js';
 import { inboxWantIn, secretNameIn, type InboxWant } from '../control/step-schema.js';
 import { isAllowedUrl } from '../net/origin.js';
@@ -35,7 +36,9 @@ export interface NamedSecretsOptions {
   /** False once typing is over (a live session, and Hoʻike's own runner, after the sign-in): the values stay for redaction only. Absent: always open. */
   typing?: () => boolean;
   /**
-   * True while the sign-in recipe runs. No picture is taken then, so what it types into a field that is not a secret one is never looked for. Absent: never.
+   * True while the sign-in recipe runs. What it types into a field that is not a secret one (an email address, a user name) is never looked for in a picture, not in the one of the page a
+   * sign-in failed on either: a password page says whose it is, as an app's pages do. What went into a secret field always is, and in that one picture every other secret of the recipe
+   * too (`pictureSecretsOf`). Absent: never.
    */
   signingIn?: () => boolean;
   /** Gives what the mail to the job's own test account holds, once it is taken out of everything (`values()`). Absent: this job reads no mail. */
@@ -70,6 +73,26 @@ export const NAMES_PASSWORD = /passw|passphrase|passcode|pwd|(?:(?<!com|by)pass|
 
 /** An email address, and nothing else. */
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
+
+/** A secret's name, or a field's, that says it is who signs in. */
+const NAMES_PERSON = /user|e-?mail|phone/i;
+/** One that says it is a key (`user_api_key`), whoever's it is. "User name or passkey" says none. */
+const NAMES_KEY = /(?:^|[^a-z])key(?:[^a-z]|$)/i;
+
+/**
+ * The values of a sign-in recipe that no picture of a page it failed on may show, whether the sign-in came to type them or not: a page may print them by itself, as a demo's does. All but
+ * who signs in (an email address, a user name), which a password page says.
+ */
+export function pictureSecretsOf(signIn: SignIn, secrets: SecretStore): string[] {
+  if (signIn.how !== 'recipe') return [];
+  return secretsNamed(signIn).flatMap((name) => {
+    const value = secrets.get(name)?.value;
+    if (value === undefined) return [];
+    const said = [name, ...signIn.steps.flatMap((s) => (secretNameIn(s.event) === name && s.targetName !== undefined ? [s.targetName] : []))];
+    const isSecret = NAMES_PASSWORD.test(name) || said.some((t) => SAYS_SECRET.test(t) || NAMES_KEY.test(t)) || !(EMAIL.test(value) || said.some((t) => NAMES_PERSON.test(t)));
+    return isSecret ? [value] : [];
+  });
+}
 
 /** A ref as a step writes it (`@e1`) and as a page read gives it (`e1` or `@e1`). */
 const sameRef = (a: string, b: string): boolean => a.replace(/^@/, '') === b.replace(/^@/, '');

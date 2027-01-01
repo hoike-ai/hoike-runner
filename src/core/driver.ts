@@ -282,6 +282,10 @@ export interface LayoutFact {
   lines?: number;
   /** Why its place cannot be compared run to run (fixed, sticky or in a pane that scrolls on its own), in words. Its size is still good. */
   unstable?: string;
+  /** Nobody can see it or click it: it, or what it is in, is fully transparent, and it lets every click through. */
+  unseen?: true;
+  /** Only with `unseen`: how many elements of its role and name the probe sees. It sees those of the page's own document, and none in a frame or a shadow root. */
+  among?: number;
 }
 
 /** One viewport screenshot. */

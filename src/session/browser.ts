@@ -18,7 +18,8 @@ import type { HostAccess } from '../net/host-forwarder.js';
 import type { LookupAll } from '../net/public-address.js';
 import { deviceClassOf } from '../review/contracts/device.js';
 import { withOriginGuard } from '../screens/origin-guard.js';
-import { secretsForJob, secretsOfLink, withNamedSecrets } from '../secrets/named-secrets.js';
+import { pictureSecretsOf, secretsForJob, secretsOfLink, withNamedSecrets } from '../secrets/named-secrets.js';
+import { keptPictures, whyNotKept } from '../secrets/pictures.js';
 import { recipeHashOf, sessionKeyOf, stateForSites, type SavedSessions } from '../secrets/saved-sessions.js';
 import { secretNamesOf } from '../secrets/step-secrets.js';
 import { savedValuesOf, withoutSecrets, type SecretStore } from '../secrets/store.js';
@@ -33,6 +34,7 @@ import { sessionValuesIn, withoutSecretEntries } from './redact.js';
 import { PreviewProtected, cannotOpenPreview, openProtectedPreview, sentence, withoutPicturesOf } from './preview-access.js';
 import { callsOf } from '../contract/calls.js';
 import { StoppedByBotCheck, botCheckOn } from './bot-check-stop.js';
+import { failedPage, type FailedPage } from './failed-page.js';
 import { SignInFailed, SignInStepStopped, appOriginsOf, leavePages, newSignInKey, signInSites, signInWithRecipe, signedInAlready, splitSignInSites } from './sign-in.js';
 import { NotKept, OwnSessionExpired, SignInDidNotTake } from './own-session.js';
 import { useOwnSession, type MadeByPerson, type OwnSession } from './own-session-browser.js';
@@ -264,6 +266,8 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
   let phase: Phase = 'start';
   let since = Date.now();
   let address = target.baseUrl;
+  /** What the page shows, through the secrets wall. Only of the kinds whose result has a place for it. */
+  let look: (() => Promise<FailedPage | undefined>) | undefined;
   const now = (p: Phase): void => { phase = p; since = Date.now(); };
   try {
     const spec = guardSpecOf(rules, mode);
@@ -290,6 +294,11 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     // With `access` the runner has a secret, so `wall` is the named-secrets one: a plain object, which can be spread.
     const d: BrowserDriver = access !== undefined ? { ...wall, ...withoutPicturesOf(raw, wall, deps.secrets!.get(access.secret)!.value) } : wall;
     started({ kill });
+    if (job.kind === 'journey' || job.kind === 'sign_in_check') {
+      const held = deps.secrets !== undefined ? pictureSecretsOf(signIn, secretsForJob(deps.secrets, jobSecrets(job))) : [];
+      const shown: BrowserDriver = held.length > 0 ? { ...d, ...keptPictures(d, () => whyNotKept(raw!, held, 'a password or secret of this sign-in')) } : d;
+      look = () => failedPage(shown, here);
+    }
 
     // agent-browser reads the init script and the proxy when the browser STARTS, which is this first command.
     await d.open('about:blank');
@@ -362,6 +371,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
     const botCheck = err instanceof SignInFailed ? await botCheckOn(raw, job, 'sign_in') : undefined;
     const [why, step] = err instanceof SignInStepStopped ? [err.cause, err.step] : [err, undefined];
     const calls = err instanceof SignInStepStopped ? err.calls : undefined;
+    if (err instanceof SignInFailed && look !== undefined && deps.signal?.aborted !== true) { const page = await look(); if (page !== undefined) err.page = page; }
     const stopped = browserStopped(why, { phase, since, address, role: signIn.role, step, calls, keyType: deps.keyType, waiting, load: deps.load });
     await kill().catch(() => undefined);
     if (botCheck !== undefined) throw new StoppedByBotCheck(botCheck, err);

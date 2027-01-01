@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { BOT_CHECK_STOPPED, OWN_SESSION_EXPIRED, TEST_ACCOUNT_STORE, TEST_ACCOUNT_VALUES, acceptJob, jobSecrets, type AcceptContext, type FinishedEvent, type Job, type JobEvent, type JobOf, type RunnerKeyType } from '../contract/index.js';
 import { DEFAULT_RUNNER_SETTINGS, sitesWritten, type RunnerSettings } from '../contract/safety.js';
 import { CONTRACT_VERSION } from '../contract/version.js';
+import { keepPicture, type PictureSink } from '../job/picture.js';
 import { runJob } from '../job/run.js';
 import { PageUnsettledError } from '../medium/browser/settle.js';
 import type { HostAccess } from '../net/host-forwarder.js';
@@ -25,6 +26,7 @@ import { PreviewProtected, cannotOpenPreview, sentence } from '../session/previe
 import { redactSecrets } from '../session/redact.js';
 import { SessionService, type SessionEnd } from '../session/service.js';
 import { BrowserStopped, NotSent, browserStopped, loadNow, type Load, type Phase } from '../session/stopped.js';
+import type { FailedPage } from '../session/failed-page.js';
 import { SignInFailed, cannotSignIn } from '../session/sign-in.js';
 import { secretsForJob } from '../secrets/named-secrets.js';
 import { LoginServicesError, cannotUseLoginService, loadLoginServices, loginServiceFor, type LoginService, type LoginServices } from '../session/login-service.js';
@@ -97,6 +99,15 @@ export const jobFailed = (job: Job, error: string, reason: string): FinishedEven
 function failed(job: Job, error: string, reason: string): FinishedEvent {
   const steps = stepsOf(job);
   return { contract: CONTRACT_VERSION, jobId: job.jobId, type: 'finished', at: Date.now(), status: 'error', summary: { steps, error, reason }, usage: NO_USAGE };
+}
+
+/** The result of a job whose sign-in failed, with the page it failed on. Its picture is sent first, as a step's is. */
+async function withSignInPage(e: FinishedEvent, { taken, ...page }: FailedPage, pictures: PictureSink): Promise<FinishedEvent> {
+  const usage = { ...e.usage };
+  if ('error' in taken) return { ...e, signInPage: { ...page, picture: { kept: 'none', reason: taken.error } } };
+  usage.picturesTaken++;
+  usage.bytesCaptured += taken.image.bytes.byteLength;
+  return { ...e, signInPage: { ...page, picture: await keepPicture(pictures, 0, taken, usage) }, usage };
 }
 
 const usesMail = ({ signIn, work }: Job): boolean => [...(signIn.how === 'recipe' ? signIn.steps : []), ...('steps' in work ? work.steps : [])].some((s) => inboxWantIn(s.event) !== undefined);
@@ -297,6 +308,8 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     run.signal.addEventListener('abort', stopOnRun, { once: true });
     if (run.signal.aborted) stopOnRun();
     const over = setTimeout(stopOnRun, job.maxSeconds * 1000);
+    /** With nowhere to send them, each step says so: a picture that is not there is never left unsaid. */
+    const keepPictures: PictureSink = { keep: run.keepPicture ?? (async () => { throw new Error('this runner can’t send pictures'); }) };
     let browser: SessionBrowser | undefined;
     let phase: Phase = 'open';
     let since = Date.now();
@@ -329,8 +342,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
         // A crawl that runs out of time keeps what it found: it stops by itself, and only a cancel cuts it short.
         ...(job.kind === 'crawl' ? { signal: run.signal, beganAt } : { signal: job.kind === 'reach' ? run.signal : limit.signal }), refused: (url) => fence.hasRefused(url), takeRefused: () => fence.takeRefused(),
         screenChecks: true,
-        // With nowhere to send them, each step says so: a picture that is not there is never left unsaid.
-        pictures: { keep: run.keepPicture ?? (async () => { throw new Error('this runner can’t send pictures'); }) },
+        pictures: keepPictures,
       });
     } catch (err) {
       if (run.lost) return;
@@ -340,7 +352,8 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
         : err instanceof OwnSessionExpired ? [OWN_SESSION_EXPIRED, err.message]
         : ['runner_error', (err instanceof BrowserStopped || err instanceof NotSent ? err
           : stoppedOn(err)).message];
-      await send(failed(job, code!, why!)).catch(() => undefined);
+      const end = failed(job, code!, why!);
+      await send(err instanceof SignInFailed && err.page !== undefined ? await withSignInPage(end, err.page, keepPictures) : end).catch(() => undefined);
     } finally {
       clearTimeout(over);
       run.signal.removeEventListener('abort', stopOnRun);

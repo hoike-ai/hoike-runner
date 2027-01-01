@@ -348,6 +348,20 @@ export const TEST_ACCOUNT_VALUES = 'test_account_values';
 /** `summary.error` of a stage of a making that a bot check stopped. A check that lets the browser pass stops nothing and is not told of. */
 export const BOT_CHECK_STOPPED = 'bot_check';
 
+/** The most of a page that a failed sign-in sends: lines, and characters of each. */
+export const SIGN_IN_PAGE_LIMITS = { text: 60, alerts: 20, chars: 300 } as const;
+const pageLines = (most: number) => z.array(z.string().min(1).max(SIGN_IN_PAGE_LIMITS.chars)).max(most);
+/** The page a sign-in failed on, as it was then. Its text is scrubbed, and what a field holds is not in it. */
+const signInPageSchema = z.object({
+  address: visitedAddress,
+  title: z.string().min(1).max(SIGN_IN_PAGE_LIMITS.chars).optional(),
+  /** What the page shows, line by line, and what it announced (`role="alert"`). Empty when it could not be read. */
+  text: pageLines(SIGN_IN_PAGE_LIMITS.text),
+  alerts: pageLines(SIGN_IN_PAGE_LIMITS.alerts),
+  picture,
+}).strict();
+export type SignInPage = z.infer<typeof signInPageSchema>;
+
 const finishedSchema = z.object({
   ...keyed,
   type: z.literal('finished'),
@@ -361,6 +375,8 @@ const finishedSchema = z.object({
   reach: reachSchema.optional(),
   /** Only of an `own_sign_in` job. */
   ownSignIn: ownSignInSchema.optional(),
+  /** Only of a journey or a sign-in check whose sign-in failed (`summary.error` `sign_in_failed`), when its page could still be looked at. */
+  signInPage: signInPageSchema.optional(),
   usage: z.object({ browserSeconds: z.number().min(0), bytesCaptured: countSchema, bytesUploaded: countSchema, picturesTaken: countSchema, picturesKept: countSchema }).strict(),
 }).strict();
 

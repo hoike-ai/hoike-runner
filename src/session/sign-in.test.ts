@@ -10,6 +10,7 @@ import { storeFor } from '../secrets/test-kit.js';
 import { makeExecutor, type ExecutorDeps } from '../serve/execute.js';
 import { createStepEngine } from '../steps/engine.js';
 import { withNamedSecrets } from '../secrets/named-secrets.js';
+import { failedPage } from './failed-page.js';
 import { signInWithRecipe } from './sign-in.js';
 import { SessionService, type SessionServiceDeps } from './service.js';
 import { done, refusal, sessionJob } from './session.testkit.js';
@@ -125,6 +126,16 @@ async function execute(job: Job, over: Partial<ExecutorDeps> = {}) {
   return { events, b, end: events.at(-1) as Extract<JobEvent, { type: 'finished' }> };
 }
 
+describe('the page a sign-in failed on', () => {
+  it('on a site the job may not open, only its address is told; a browser that is gone or too slow costs no result', async () => {
+    const at = async (change: (d: Fake) => void, sites = [SITE]) => { const d = new Fake(spec); await d.dispatch({ kind: 'navigate', payload: '/' }); change(d); return failedPage(d, sites, 50); };
+    expect(await at(() => undefined, ['https://other.test'])).toMatchObject({ address: `${SITE}/again`, text: [], alerts: [], taken: { error: expect.stringContaining('may not open') } });
+    expect(await at((d) => { d.snapshot = async () => { throw new Error('gone'); }; })).toBeUndefined();
+    expect(await at((d) => { d.snapshot = () => new Promise(() => undefined); })).toBeUndefined();
+    expect(await at((d) => { d.screenshot = () => new Promise(() => undefined); })).toMatchObject({ address: `${SITE}/again`, taken: { error: expect.stringContaining('too long') } });
+  });
+});
+
 describe('a job that signs in', () => {
   it('runs signed in, and no event holds a value', async () => {
     const { events, end, b } = await execute(journey());
@@ -140,6 +151,50 @@ describe('a job that signs in', () => {
     expect(check.end.status).toBe('passed');
     const bad = await execute(journey((j) => { j.signIn = { ...recipe, steps: [{ event: { kind: 'click' }, targetName: 'Nowhere' }, ...recipe.steps.slice(1)] }; j.maxSeconds = 2; }));
     expect(bad.end).toMatchObject({ status: 'error', summary: { error: 'sign_in_failed', reason: expect.stringContaining('did not work at step 1') } });
+  }, 30_000);
+
+  it('a sign-in that fails keeps the page it failed on: its address, title, text and alerts, and its picture, with no value in them', async () => {
+    const stuck = (over: object = {}): FixtureSpec => ({
+      ...spec, transitions: spec.transitions.filter((t) => t.eventKind !== 'click'), results: { ...spec.results, title: 'Sign in to Books' },
+      states: spec.states.map((s) => (s.sig === 'signin' ? { ...s, url: `${SITE}/sign-in?ticket=tk_99811234567890abcdef#/second`, text: [{ text: `Welcome back ${EMAIL}`, region: [] }], messages: [{ role: 'alert', text: 'Too many attempts. Try again later.' }], ...over } : s)),
+    }) as FixtureSpec;
+    const failing = (kind = 'journey', change: (j: any) => void = () => undefined) => journey((j) => { j.signIn = structuredClone(recipe); j.signIn.steps[3].wait = { for: { kind: 'text', contains: 'Hello' }, timeoutMs: 100 }; j.kind = kind; if (kind === 'sign_in_check') j.work = { role: 'owner' }; change(j); });
+    const on = async (of: FixtureSpec, kind?: string, change?: (j: any) => void, saved = secrets) => {
+      const events: JobEvent[] = [];
+      const kept: number[] = [];
+      await makeExecutor({ keyType: 'customer', version: '1', env: {}, secrets: saved, createDriver: () => new Fake(of), lookup: publicLookup })(failing(kind, change), {
+        signal: new AbortController().signal, lost: false, emit: async (e: JobEvent) => { events.push(e); }, keepPicture: async (p: { step: number }) => { kept.push(p.step); return { pictureId: 'shot_1', sent: true }; },
+      } as never);
+      const end = events.at(-1) as Extract<JobEvent, { type: 'finished' }>;
+      expect(acceptEvent(JSON.parse(JSON.stringify(end)))).toMatchObject({ ok: true });
+      without(JSON.stringify(events));
+      return { end, kept };
+    };
+    for (const kind of ['journey', 'sign_in_check']) {
+      const { end, kept } = await on(stuck(), kind);
+      expect(end).toMatchObject({
+        status: 'error', summary: { error: 'sign_in_failed' }, usage: { picturesTaken: 1, picturesKept: 1 },
+        signInPage: { title: 'Sign in to Books', text: ['Welcome back [redacted]'], alerts: ['Too many attempts. Try again later.'], picture: { kept: 'stored', pictureId: 'shot_1' } },
+      });
+      expect(end.signInPage!.address).toMatch(/^https:\/\/books\.test\/sign-in\?ticket=.*#\/second$/);
+      expect(end.signInPage!.address).not.toContain('tk_9981');
+      expect(kept).toEqual([0]);
+    }
+    // A page that shows the password has no picture, and says why.
+    const shows = await on(stuck({ text: [{ text: `You typed ${PASSWORD}`, region: [] }] }));
+    expect(shows.end.signInPage).toMatchObject({ text: ['You typed [redacted]'], picture: { kept: 'none', reason: expect.stringContaining('shows a password or secret of this sign-in') } });
+    expect(shows.kept).toEqual([]);
+    // Nor has one that shows a password or secret the sign-in never came to type. An email address or a user name is no secret of a picture.
+    const early = (j: any): void => { j.signIn.steps[0].wait = { for: { kind: 'text', contains: 'Nowhere' }, timeoutMs: 100 }; };
+    const hint = await on(stuck({ text: [{ text: `Demo password: ${PASSWORD}`, region: [] }] }), undefined, early);
+    expect(hint.end.signInPage).toMatchObject({ text: ['Demo password: [redacted]'], picture: { kept: 'none', reason: expect.stringContaining('shows a password or secret of this sign-in') } });
+    expect(hint.kept).toEqual([]);
+    const named = (name: string, field: string) => on(stuck({ text: [{ text: 'Made for zq-71-books', region: [] }] }), undefined, (j) => {
+      early(j); j.signIn.steps[2] = { event: { kind: 'fill', payload: `{{secret.${name}}}` }, targetName: field }; j.secrets = ['owner_email', name];
+    }, storeFor([SITE], { owner_email: EMAIL, [name]: 'zq-71-books' }));
+    expect((await named('owner_key', 'Team key')).end.signInPage!.picture.kept).toBe('none');
+    expect((await named('user_api_key', 'Key of the user')).end.signInPage!.picture.kept).toBe('none');
+    expect((await named('owner_username', 'User name')).end.signInPage!.picture.kept).toBe('stored');
   }, 30_000);
 
   it('a sign-in click that changes nothing says where its button was, and that a phone is a size in Chrome', async () => {

@@ -52,16 +52,17 @@ export function viewportScript(data: { annotations?: unknown } | null | undefine
   // A hit test skips what has \`pointer-events: none\`, as many disabled buttons do, and those are still drawn. So what was not found is
   // looked for again with everything hit-testable: a stylesheet that is not in the DOM, gone again before anything is painted.
   if (answers && answers.includes(false)) {
-    const before = document.adoptedStyleSheets;
+    // \`adoptedStyleSheets\` is one live list, so a saved reference is no copy of what was there: ours is taken out by identity.
+    let all = null;
     try {
-      const all = new CSSStyleSheet();
+      all = new CSSStyleSheet();
       all.replaceSync('*, *::before, *::after { pointer-events: auto !important; }');
-      document.adoptedStyleSheets = [...before, all];
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, all];
       answers = answers.map((ok, i) => ok || shown(BOXES[i]));
     } catch (e) {
       // The first answers stand.
     } finally {
-      document.adoptedStyleSheets = before;
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => s !== all);
     }
   }
   return [innerWidth, innerHeight, answers];
