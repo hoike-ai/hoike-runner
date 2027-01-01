@@ -26,7 +26,8 @@ export function sendThroughProxy(
       // The tunnel is the only connection: the request must use it, with no agent of its own (that would look the host up and dial it directly).
       const req = httpsRequest({
         host: target.hostname, port, path: `${target.pathname}${target.search}`, method: link.method, signal,
-        headers: { ...link.headers, 'content-length': String(body.byteLength) },
+        // Host as the link's URL has it (`URL.host` leaves out a default port). With no agent Node would add ":443", and a presigned link, which signs the host, is then refused.
+        headers: { ...link.headers, host: target.host, 'content-length': String(body.byteLength) },
         createConnection: () => tlsConnect({ socket, servername: target.hostname, ...(opts.ca !== undefined ? { ca: opts.ca } : {}) }),
       }, (answer) => {
         // The status is the answer as soon as it arrives, whatever becomes of the rest of the reply: finish first, then close the tunnel (the close events below

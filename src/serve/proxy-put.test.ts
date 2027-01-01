@@ -54,6 +54,19 @@ it('an upload goes through the tunnel it opened: the bytes arrive at a TLS serve
   } finally { proxy.close(); storage.close(); storage.closeAllConnections(); }
 }, 20_000);
 
+it('the Host header is the name alone on 443, and keeps another port: a presigned link signs the host as its URL has it', async () => {
+  const hosts: string[] = [];
+  const storage = createTlsServer({ cert: TEST_CERT, key: TEST_KEY }, (req, res) => { hosts.push(req.headers.host ?? ''); req.resume(); req.on('end', () => { res.statusCode = 200; res.end(); }); });
+  await new Promise<void>((r) => storage.listen(0, '127.0.0.1', r));
+  const proxy = await tunnelTo((storage.address() as AddressInfo).port);
+  try {
+    expect(await sendThroughProxy(proxy.url, { url: 'https://storage.test/p?sig=SECRET', method: 'PUT', headers: {} }, new Uint8Array(3), AbortSignal.timeout(3000), { ca: TEST_CERT })).toBe(200);
+    expect(await sendThroughProxy(proxy.url, { url: 'https://storage.test:8443/p?sig=SECRET', method: 'PUT', headers: {} }, new Uint8Array(3), AbortSignal.timeout(3000), { ca: TEST_CERT })).toBe(200);
+    expect(hosts).toEqual(['storage.test', 'storage.test:8443']);
+    expect(proxy.asked).toEqual(['storage.test:443', 'storage.test:8443']);
+  } finally { proxy.close(); storage.close(); storage.closeAllConnections(); }
+}, 10_000);
+
 it('an answer cut off partway ends the upload within the limit, not never', async () => {
   const storage = createTlsServer({ cert: TEST_CERT, key: TEST_KEY }, (req, res) => {
     req.resume();
