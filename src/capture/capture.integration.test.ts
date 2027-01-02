@@ -12,7 +12,13 @@ import type { CapturedFrame } from './index.js';
 //   HOIKE_AB_BIN=<agent-browser 0.45.1> pnpm vitest run src/capture/capture.integration.test.ts --maxWorkers=1 --minWorkers=1
 
 const colour = (c: string, more = ''): string => `<!doctype html><title>${c}</title><body style="background:${c}">${more}`;
+/** A sign-in page that is longer than the screen. Its secret fields are the only pure green there is, so any green in a picture is a part of a field that the black missed. */
+const FIELDS = `<style>body{margin:0;height:3000px}input{position:absolute;left:40px;width:400px;height:50px;border:0;background:#0f0;font:30px monospace}#dot{position:fixed;right:9px;top:9px;width:40px;height:40px;background:#00c;animation:dot 1s linear infinite}@keyframes dot{to{transform:rotate(360deg)}}iframe{position:absolute;left:40px;top:700px;width:500px;height:90px;border:0}</style>
+<div id=form><input type=password value="made up" style="top:400px"><input autocomplete=one-time-code value=482913 style="top:500px"><input autocomplete=cc-number value=4242424242424242 style="top:600px"></div><div id=dot></div>`;
+const SHAKE = `[{transform:'none'},{transform:'translateY(-70px)'},{transform:'none'}],{duration:150}`;
 const PAGES = {
+  '/form': colour('#fff', `${FIELDS}<div id=frame></div>`), '/form-2': colour('#fff', `${FIELDS}<style>#form{position:relative;top:-60px}</style>`),
+  '/inner': colour('#fff', '<style>body{margin:0}input{width:400px;height:50px;border:0;background:#0f0}</style><input type=password value="made up">'),
   '/red': colour('#c00'), '/green': colour('#0a0'), '/blue': colour('#00c'),
   '/opens': colour('#c00', `<script>window.go=()=>{window.open('/green')}</script>`),
   '/sign-in': colour('#fff', '<style>body{margin:0}input{position:absolute;left:40px;width:400px;height:60px;border:0;background:#0f0;font:30px monospace}</style><input id=email type=email autocomplete=username style="top:40px"><input id=pw type=password style="top:160px"><input id=city style="top:280px">'),
@@ -122,6 +128,44 @@ describe.skipIf(!AB_BIN)('the capture', () => {
     expect(await Promise.all(frames.map(covered))).toEqual(await Promise.all(film.frames.map(covered)));
     expect(frames.map((f) => Buffer.from(f.jpeg).toString('base64'))).toEqual(film.frames.map((f) => Buffer.from(f.jpeg).toString('base64')));
   }, 60_000);
+
+  /** How many pixels of a picture are a secret field that shows. JPEG carries a little colour over an edge. */
+  const showing = async (f: Pick<CapturedFrame, 'jpeg'>): Promise<number> => {
+    const { data } = await pictureOf(f);
+    let n = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i + 1]! > 150 && data[i]! < 110 && data[i + 2]! < 110) n++;
+    return n;
+  };
+  /** How many lines of a picture are black where the fields are: that they are covered, and not just gone. */
+  const black = async (f: CapturedFrame): Promise<number> => {
+    const { data, width, height } = await pictureOf(f);
+    let n = 0;
+    for (let y = 0; y < height; y++) { const at = (y * width + Math.round(width * 200 / 1280)) * 4; if (data[at]! + data[at + 1]! + data[at + 2]! < 30) n++; }
+    return n;
+  };
+  const moves: Array<[string, string, number]> = [
+    ['scrolled', `scrollTo(0, scrollY ? 0 : 150)`, 2],
+    // The document has its new layout while the browser still shows the one before, and then a picture of both.
+    ['changed in a view transition', `void document.startViewTransition(async () => { form.style.cssText = form.style.cssText ? '' : 'position:relative;top:-60px'; await new Promise((r) => setTimeout(r, 500)); })`, 3],
+    ['shaken, and back where they were', `void form.animate(${SHAKE})`, 8],
+    ['in a frame of another site that is shaken', `void document.querySelector('iframe').animate(${SHAKE})`, 8],
+    ['on the next page', `void (location.href = location.pathname === '/form' ? '/form-2' : '/form')`, 3],
+  ];
+  it.each([1, 2])('covers the whole of every password, one-time-code and card field in each frame, at pixel ratio %i: still, scrolled and moving', async (scale) => {
+    await set('/red');
+    await s.driver.setDevice({ width: 1280, height: 800, scale });
+    for (const [what, js, times] of moves) {
+      await s.driver.open(`${s.origin}/form`);
+      if (what.includes('frame of another')) await s.run(`frame.innerHTML='<iframe src="${s.otherSite}/inner"></iframe>'`);
+      const film = await s.film({ fps: 10 });
+      await until(async () => film.frames.length > 0 && await black(film.frames.at(-1)!) > 150);
+      for (let i = 0; i < times; i++) { await s.run(js); await sleep(700); }
+      const before = film.frames.length;
+      await until(async () => film.frames.length > before && await black(film.frames.at(-1)!) > 150); // the film goes on
+      const { frames } = unpack((await film.capture.stop())!);
+      expect(Math.max(...await Promise.all([...film.frames, ...frames].map(showing))), what).toBeLessThanOrEqual(5);
+    }
+  }, 120_000);
 
   it('takes nothing while a sign-in goes on, and notes when that was', async () => {
     await set('/red');

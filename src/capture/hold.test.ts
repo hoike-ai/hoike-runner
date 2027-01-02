@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Cdp, CdpMessage, CdpParams } from '../medium/browser/cdp.js';
 import { secretForms } from '../contract/safety.js';
-import { ASK_OBSERVER, WORLD } from './observer-script.js';
+import { ASK_DRAWN, ASK_OBSERVER, WORLD } from './observer-script.js';
 import { PageReader } from './page-reader.js';
 import { ReadLog, type Box, type Read } from './rule.js';
 
@@ -12,7 +12,9 @@ const MAIN = 'S1';
 class Page implements Cdp {
   over = false;
   text = 'Good morning';
-  changed: { texts: string[]; over: boolean } | null = { texts: [], over: false };
+  changed: { texts: string[]; over: boolean; moved?: boolean; drawing?: boolean } | null = { texts: [], over: false };
+  /** What the page is now has gone to the screen. */
+  drawn = true;
   field: Box | undefined;
   url = 'https://app.test/';
   /** A method that is refused, or never answers. */
@@ -32,7 +34,7 @@ class Page implements Cdp {
     switch (method) {
       case 'Target.getTargetInfo': return { targetInfo: { type: 'page', url: this.url } };
       case 'Target.attachToTarget': return { sessionId: MAIN };
-      case 'Runtime.evaluate': { const value = params['expression'] === ASK_OBSERVER ? this.changed : undefined; if (this.changed !== null) this.changed = { texts: [], over: false }; return { result: { value } }; }
+      case 'Runtime.evaluate': { if (params['expression'] === ASK_DRAWN(true)) return { result: { value: this.drawn } }; const value = params['expression'] === ASK_OBSERVER ? this.changed : undefined; if (this.changed !== null) this.changed = { texts: [], over: false }; return { result: { value } }; }
       case 'Page.createIsolatedWorld': return { executionContextId: 9 };
       case 'DOMSnapshot.captureSnapshot': {
         const strings = ['F1', '#document', 'P', '#text', 'visible', 'none', this.text, 'INPUT', 'type', 'password', 'disc'];
@@ -100,6 +102,13 @@ describe('a frame is held', () => {
   });
   it('when a secret field moved', async () => {
     expect(await film((p) => { p.field = { x: 5, y: 40, width: 100, height: 20 }; }, (p) => { p.field = { x: 5, y: 41, width: 100, height: 20 }; })).toEqual(held('boxes_moved'));
+  });
+  it('when a secret field was elsewhere for a moment between two reads, though it is back', async () => {
+    expect(await film((p) => { p.field = { x: 5, y: 40, width: 100, height: 20 }; }, (p) => { p.changed = { texts: [], over: false, moved: true }; })).toEqual(held('boxes_moved'));
+  });
+  it('when the browser may show something else than the page as it is now', async () => {
+    expect(await film(nothing, (p) => { p.drawn = false; })).toEqual(held('not_drawn'));
+    expect(await film(nothing, (p) => { p.changed = { texts: [], over: false, drawing: true }; })).toEqual(held('not_drawn'));
   });
   it('when the tab is unknown: none, gone, or the browser\'s own page', async () => {
     expect(await film((p) => { p.refuses = 'Target.attachToTarget'; }, nothing)).toEqual(held('unknown_target'));

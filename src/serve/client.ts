@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { z } from 'zod';
 import {
   CONTRACT_VERSION, FRAME_TYPE, RECORDING_TYPE, RUNNER_LIMITS, accountResponseSchema, framePath, liveResponseSchema, claimResponseSchema, eventsResponseSchema, heartbeatResponseSchema, inboxResponseSchema, ownSignInResponseSchema, reachCheckResponseSchema, recordingResponseSchema, releaseResponseSchema,
@@ -7,7 +8,7 @@ import {
 } from '../contract/index.js';
 import type { KeptPicture, PictureSink } from '../job/picture.js';
 import type { LiveMessage } from './live.js';
-import { sendFile, sendThroughProxy } from './proxy-put.js';
+import { PutFailed, sendFile, sendThroughProxy, type PutAnswer } from './proxy-put.js';
 
 // The runner's side of `/runner/v1`: POSTs with the key in `Authorization`. It never sends the key anywhere else and never puts it in an error. A picture's bytes go to the
 // link Hoʻike gives for them, which is its own credential: it gets no key, and is never in an error either.
@@ -52,10 +53,12 @@ export class PictureNotSent extends Error {
   constructor(why: string) { super(`the picture could not be sent: ${why}`); this.name = 'PictureNotSent'; }
 }
 const PICTURE_SECONDS = 20;
+/** Before a recording's upload is tried once more. */
+const UPLOAD_AGAIN_MS = 500;
 
-/** The recording of a run is not in storage. Nothing tries it again. */
+/** The recording of a run is not in storage. Nothing tries it again. `why`, for this computer's log, is in the runner's own words. */
 export class RecordingNotSent extends Error {
-  constructor(readonly reason: Extract<NoRecordingReason, 'refused' | 'upload_failed'>) { super(`the recording could not be sent: ${reason}`); this.name = 'RecordingNotSent'; }
+  constructor(readonly reason: Extract<NoRecordingReason, 'refused' | 'upload_failed'>, why: string = reason) { super(`the recording could not be sent: ${why}`); this.name = 'RecordingNotSent'; }
 }
 /** A run's recording, as it is on this computer's disk (`capture/recording.ts`). */
 export interface RecordingFile { path: string; bytes: number; sha256: string; startedAt: number }
@@ -213,7 +216,7 @@ export class RunnerClient {
     if (viaProxy) {
       let status: number;
       try {
-        status = await sendThroughProxy(this.opts.egressProxy!, { url: link.url, method: link.method, headers }, bytes, signal ? AbortSignal.any([signal, timeout]) : timeout);
+        ({ status } = await sendThroughProxy(this.opts.egressProxy!, { url: link.url, method: link.method, headers }, bytes, signal ? AbortSignal.any([signal, timeout]) : timeout));
       } catch {
         throw new Unavailable('picture storage did not answer');
       }
@@ -238,24 +241,37 @@ export class RunnerClient {
     return this.opts.behindProxy === true && new URL(url).origin !== new URL(this.opts.baseUrl).origin;
   }
 
-  /** Asks where the run's recording goes, and puts it there, once. Gives its id. Throws `RecordingNotSent`, or whatever `signal` ended it with: the run goes on without it. */
+  /**
+   * Asks where the run's recording goes, and puts it there. A connection that broke, or a 5xx, is tried once more: the same bytes go to the same place. Gives its id. Throws
+   * `RecordingNotSent`, or whatever `signal` ended it with: the run goes on without it.
+   */
   async sendRecording(lease: { jobId: string; leaseId: string }, { path, bytes, sha256, startedAt }: RecordingFile, signal: AbortSignal): Promise<string> {
     const { status, json } = await this.post('recording', { contract: CONTRACT_VERSION, ...lease, contentType: RECORDING_TYPE, bytes, sha256, startedAt }, signal);
     const parsed = recordingResponseSchema.safeParse(json);
-    if (status !== 200 || !parsed.success) throw new RecordingNotSent('refused');
+    if (status !== 200 || !parsed.success) throw new RecordingNotSent('refused', `Hoʻike gave no link for it (status ${String(status)})`);
     const { recordingId, url, method, headers } = parsed.data;
     const link = { url, method, headers: withoutLength(headers) };
-    const file = { path, bytes };
-    let answer: number;
+    const first = await this.putRecording(link, { path, bytes }, signal);
+    if (first === undefined) return recordingId;
+    if (!first.again || signal.aborted) throw new RecordingNotSent('upload_failed', first.why);
+    await delay(UPLOAD_AGAIN_MS, undefined, { signal }).catch(() => undefined);
+    const second = signal.aborted ? { why: 'no time was left to try again' } : await this.putRecording(link, { path, bytes }, signal);
+    if (second === undefined) return recordingId;
+    throw new RecordingNotSent('upload_failed', `${first.why}; tried again: ${second.why}`);
+  }
+
+  /** Undefined: it is there. Otherwise why not, and whether trying again may help. */
+  private async putRecording(link: { url: string; method: string; headers: Record<string, string> }, file: { path: string; bytes: number }, signal: AbortSignal): Promise<{ why: string; again: boolean } | undefined> {
+    let answer: PutAnswer;
     try {
-      if (!this.viaProxy(url)) answer = await sendFile(link, file, signal);
+      if (!this.viaProxy(link.url)) answer = await sendFile(link, file, signal);
       else if (this.opts.egressProxy !== undefined) answer = await sendThroughProxy(this.opts.egressProxy, link, file, signal);
-      else throw new RecordingNotSent('upload_failed');
-    } catch {
-      throw new RecordingNotSent('upload_failed');
+      else return { why: 'this runner has no egress proxy to reach storage through', again: false };
+    } catch (err) {
+      return err instanceof PutFailed ? { why: err.why, again: err.broke } : { why: 'it could not be begun', again: false };
     }
-    if (answer < 200 || answer > 299) throw new RecordingNotSent('upload_failed');
-    return recordingId;
+    const { status, code } = answer;
+    return status >= 200 && status <= 299 ? undefined : { why: `storage answered ${String(status)}${code !== undefined ? ` ${code}` : ''}`, again: status >= 500 };
   }
 
   /** Asks whether the session a person made may be kept, before it is. `lost` is an answer here too. */

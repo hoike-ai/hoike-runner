@@ -1,9 +1,9 @@
 import type { Cdp, CdpMessage, CdpParams } from '../medium/browser/cdp.js';
 import { shownTexts, type LayoutSnapshot } from '../medium/browser/shown-text.js';
 import { textsShow } from '../secrets/pictures.js';
-import { SECRET_AUTOCOMPLETE } from '../steps/secret-field.js';
-import { ASK_OBSERVER, OBSERVER_SCRIPT, WORLD } from './observer-script.js';
+import { ASK_DRAWN, ASK_OBSERVER, OBSERVER_SCRIPT, WATCH_FIELDS, WORLD } from './observer-script.js';
 import type { Box, HoldReason, Read } from './rule.js';
+import { SECRET_AUTOCOMPLETE, SECRET_CARD } from './secret-says.js';
 
 // Reads one tab for the capture, over the capture's own connection: what it shows as text, where its secret fields are, and what changed since the last read, in the page and in every
 // frame of it, those of other sites included (each has a session of its own). It never stops a page (`waitForDebuggerOnStart`) and never touches its requests.
@@ -13,10 +13,9 @@ export const READ_MS = 2_000;
 
 /** `-webkit-text-security` is what makes a field show dots: the browser's own on a password field, and Hoʻike's on any field it types a secret into (`secrets/pictures.ts`). */
 const STYLES = ['visibility', '-webkit-text-security'];
-const SECRET_CARD = /\bcc-(?:number|csc)\b/i;
 
 type Snapshot = Omit<LayoutSnapshot, 'documents'> & {
-  documents: Array<LayoutSnapshot['documents'][number] & { frameId: number; nodes: { backendNodeId: number[] }; layout: { bounds: number[][] } }>;
+  documents: Array<LayoutSnapshot['documents'][number] & { frameId: number; nodes: { backendNodeId: number[]; contentDocumentIndex?: { index: number[]; value: number[] } }; layout: { bounds: number[][] } }>;
 };
 
 interface FrameSession {
@@ -27,7 +26,11 @@ interface FrameSession {
   /** The observer's worlds that are there now, by their execution context, with the frame each is in. */
   worlds: Map<number, string>;
   ready: boolean;
+  /** Which elements the observer watches in each of its worlds. */
+  watches: Map<number, string>;
 }
+
+interface Looked { session: FrameSession; snapshot: Snapshot; shows: boolean; unseen: boolean; moved: boolean; drawing: boolean; fields: number[] }
 
 class Unclean extends Error { constructor(readonly why: HoldReason) { super(why); } }
 
@@ -50,6 +53,22 @@ export function secretFields({ documents, strings }: Snapshot): number[] {
     const inAnother = (node: number): boolean => { for (let up = nodes.parentIndex[node] ?? -1; up >= 0; up = nodes.parentIndex[up] ?? -1) if (found.has(up)) return true; return false; };
     return [...found].filter((n) => !inAnother(n)).map((n) => nodes.backendNodeId[n]!);
   });
+}
+
+/** The elements to watch in each document, by its place in the snapshot: these, and every frame that one of them is in. */
+function withFrames({ documents }: Snapshot, wanted: ReadonlySet<number>): number[][] {
+  const watch = documents.map(({ nodes }) => new Set(nodes.backendNodeId.filter((n) => wanted.has(n))));
+  const up = (inside: number): void => {
+    documents.forEach(({ nodes }, d) => {
+      const k = nodes.contentDocumentIndex?.value.indexOf(inside) ?? -1;
+      const owner = k < 0 ? undefined : nodes.backendNodeId[nodes.contentDocumentIndex!.index[k]!];
+      if (owner === undefined || watch[d]!.has(owner)) return;
+      watch[d]!.add(owner);
+      up(d);
+    });
+  };
+  watch.forEach((w, d) => { if (w.size > 0) up(d); });
+  return watch.map((w) => [...w]);
 }
 
 function around(quad: readonly number[]): Box {
@@ -80,7 +99,7 @@ export class PageReader {
     const info = (await this.cdp.send('Target.getTargetInfo', { targetId })).result?.['targetInfo'] as { type?: string; url?: string } | undefined;
     if (info?.type !== 'page' || /^(?:chrome|chrome-untrusted|devtools|chrome-extension):/i.test(info.url ?? '')) throw new Unclean('unknown_target');
     const id = String((await this.cdp.send('Target.attachToTarget', { targetId, flatten: true })).result?.['sessionId']);
-    this.main = { id, parent: undefined, frameId: undefined, worlds: new Map(), ready: false };
+    this.main = { id, parent: undefined, frameId: undefined, worlds: new Map(), ready: false, watches: new Map() };
     this.sessions.set(id, this.main);
     await this.setUp(this.main);
     return id;
@@ -107,7 +126,7 @@ export class PageReader {
       case 'Target.attachedToTarget': {
         const { type, targetId } = p['targetInfo'] as { type: string; targetId: string };
         if (session === undefined || type !== 'iframe') return;
-        const child: FrameSession = { id: String(p['sessionId']), parent: session, frameId: targetId, worlds: new Map(), ready: false };
+        const child: FrameSession = { id: String(p['sessionId']), parent: session, frameId: targetId, worlds: new Map(), ready: false, watches: new Map() };
         this.sessions.set(child.id, child);
         this.missed = true; // it may have shown something before the observer was in it
         void this.setUp(child).catch(() => undefined); // never ready, so every read holds until it is gone
@@ -119,10 +138,11 @@ export class PageReader {
         return;
       }
       case 'Runtime.executionContextDestroyed':
+        session?.watches.delete(Number(p['executionContextId']));
         if (session?.worlds.delete(Number(p['executionContextId'])) === true) this.missed = true;
         return;
       case 'Runtime.executionContextsCleared':
-        if (session !== undefined && session.worlds.size > 0) { session.worlds.clear(); this.missed = true; }
+        if (session !== undefined && session.worlds.size > 0) { session.worlds.clear(); session.watches.clear(); this.missed = true; }
         return;
       default:
     }
@@ -171,17 +191,53 @@ export class PageReader {
     const found = parts.map((p) => { if (p.status === 'rejected') throw p.reason; return p.value; });
     if (found.some((f) => f.shows)) throw new Unclean('secret_shown');
     if (missed || found.some((f) => f.unseen)) throw new Unclean('observer_lost');
-    if (!found.some((f) => f.fields.length > 0)) return [];
+    if (found.some((f) => f.drawing)) throw new Unclean('not_drawn');
+    await this.watch(found);
     const boxes = (await Promise.all(found.flatMap(({ session, fields }) => fields.map((node) => this.onScreen(session, node))))).filter((b) => b.width > 0 && b.height > 0);
+    if (found.some((f) => f.moved)) throw new Unclean('boxes_moved');
+    // Only from here on does a frame show the page as it was just read.
+    if (!(await Promise.all(found.map((f) => this.drawn(f)))).every(Boolean)) throw new Unclean('not_drawn');
     return boxes.sort((a, b) => a.y - b.y || a.x - b.x);
   }
 
-  private async lookAt(session: FrameSession): Promise<{ session: FrameSession; shows: boolean; unseen: boolean; fields: number[] }> {
+  /** Has the observer look at where the secret fields are between this read and the next. */
+  private async watch(found: readonly Looked[]): Promise<void> {
+    const wanted = new Map(found.map((f) => [f.session, new Set(f.fields)]));
+    for (const { session, fields } of found) {
+      if (fields.length === 0) continue;
+      for (let s = session; s.parent !== undefined; s = s.parent) wanted.get(s.parent)?.add(await this.owner(s, s.parent));
+    }
+    await Promise.all(found.flatMap(({ session, snapshot }) => withFrames(snapshot, wanted.get(session)!).map(async (nodes, d) => {
+      const frameId = snapshot.strings[snapshot.documents[d]!.frameId] ?? '';
+      const contextId = [...session.worlds].find(([, f]) => f === frameId)?.[0];
+      const key = nodes.join();
+      if (contextId === undefined) throw new Unclean('observer_lost');
+      if ((session.watches.get(contextId) ?? '') === key) return;
+      const send = (method: string, params: CdpParams): Promise<CdpMessage> => this.cdp.send(method, params, session.id);
+      const objectGroup = `${WORLD}-${String(contextId)}`;
+      const elements = await Promise.all(nodes.map(async (backendNodeId) => ({ objectId: ((await send('DOM.resolveNode', { backendNodeId, executionContextId: contextId, objectGroup })).result?.['object'] as { objectId?: string } | undefined)?.objectId })));
+      const answer = await send('Runtime.callFunctionOn', { functionDeclaration: WATCH_FIELDS, executionContextId: contextId, arguments: elements });
+      if (answer.result?.['exceptionDetails'] !== undefined) throw new Unclean('observer_lost');
+      session.watches.set(contextId, key);
+      await send('Runtime.releaseObjectGroup', { objectGroup });
+    })));
+  }
+
+  /** Whether the page as it is now has gone to the screen. It waits until it has. */
+  private async drawn({ session, snapshot }: Looked): Promise<boolean> {
+    const top = snapshot.strings[snapshot.documents[0]!.frameId] ?? '';
+    const contextId = [...session.worlds].find(([, f]) => f === top)?.[0];
+    if (contextId === undefined) throw new Unclean('observer_lost');
+    const answer = await this.cdp.send('Runtime.evaluate', { expression: ASK_DRAWN(session.parent === undefined), contextId, awaitPromise: true, returnByValue: true }, session.id);
+    return (answer.result?.['result'] as { value?: unknown } | undefined)?.value === true;
+  }
+
+  private async lookAt(session: FrameSession): Promise<Looked> {
     const asked = [...session.worlds].map(async ([contextId, frameId]) => {
-      const answer = (await this.cdp.send('Runtime.evaluate', { expression: ASK_OBSERVER, contextId, returnByValue: true }, session.id)).result?.['result'] as { value?: { texts?: unknown; over?: unknown } | null } | undefined;
+      const answer = (await this.cdp.send('Runtime.evaluate', { expression: ASK_OBSERVER, contextId, returnByValue: true }, session.id)).result?.['result'] as { value?: { texts?: unknown; over?: unknown; moved?: unknown; drawing?: unknown } | null } | undefined;
       const value = answer?.value;
       if (value === null || value === undefined || !Array.isArray(value.texts)) return undefined;
-      return { frameId, texts: value.texts.map(String), over: value.over === true };
+      return { frameId, texts: value.texts.map(String), over: value.over === true, moved: value.moved === true, drawing: value.drawing === true };
     });
     const [layout, ...changed] = await Promise.all([
       this.cdp.send('DOMSnapshot.captureSnapshot', { computedStyles: STYLES }, session.id),
@@ -193,7 +249,10 @@ export class PageReader {
     const without = snapshot.documents.map((d) => snapshot.strings[d.frameId] ?? '').filter((f) => !answered.has(f));
     await Promise.all(without.map((frameId) => this.observe(session, frameId)));
     const shows = this.values.length > 0 && (textsShow(shownTexts(snapshot), this.values) || changed.some((c) => c !== undefined && textsShow(c.texts, this.values)));
-    return { session, shows, unseen: without.length > 0 || changed.some((c) => c === undefined || c.over), fields: secretFields(snapshot) };
+    return {
+      session, snapshot, shows, unseen: without.length > 0 || changed.some((c) => c === undefined || c.over),
+      moved: changed.some((c) => c?.moved), drawing: changed.some((c) => c?.drawing), fields: secretFields(snapshot),
+    };
   }
 
   /** A document the browser made without running the observer in it (an empty frame): it is put there now, and counts from the next read on. */
@@ -205,6 +264,11 @@ export class PageReader {
     } catch { /* gone meanwhile; the next read tries again */ }
   }
 
+  /** The element in the page around it that a frame of another site is in. */
+  private async owner(s: FrameSession, parent: FrameSession): Promise<number> {
+    return Number((await this.cdp.send('DOM.getFrameOwner', { frameId: s.frameId }, parent.id)).result?.['backendNodeId']);
+  }
+
   private async model(session: FrameSession, backendNodeId: number): Promise<{ border: number[]; content: number[]; width: number }> {
     return (await this.cdp.send('DOM.getBoxModel', { backendNodeId }, session.id)).result?.['model'] as { border: number[]; content: number[]; width: number };
   }
@@ -213,8 +277,7 @@ export class PageReader {
   private async onScreen(session: FrameSession, node: number): Promise<Box> {
     let box = around((await this.model(session, node)).border);
     for (let s = session; s.parent !== undefined; s = s.parent) {
-      const owner = Number((await this.cdp.send('DOM.getFrameOwner', { frameId: s.frameId }, s.parent.id)).result?.['backendNodeId']);
-      const frame = await this.model(s.parent, owner);
+      const frame = await this.model(s.parent, await this.owner(s, s.parent));
       const [inner, outer] = [around(frame.content), around(frame.border)];
       const scale = frame.width > 0 ? outer.width / frame.width : 1;
       box = { x: inner.x + box.x * scale, y: inner.y + box.y * scale, width: box.width * scale, height: box.height * scale };

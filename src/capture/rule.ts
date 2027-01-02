@@ -1,5 +1,6 @@
 // When a frame of the page may be sent or recorded. A picture is drawn at one moment and the page is read at others, so one read says nothing of what was drawn between two.
-// A frame goes only when a read of the page ended before it was drawn, and that read and every one since is clean, with the secret fields where they were. Each read also takes
+// A frame goes only when a read of the page ended before it was drawn, and that read and every one since is clean, with the secret fields where they were. A read ends only once the page
+// as it was read has gone to the screen (`hoikeDrawn`), since the browser may go on showing what was there before. Each read also takes
 // what the observer in the page saw change since the read before it (`observer-script.ts`), so text that came and went between two reads is known too. Anything else holds.
 
 /** In CSS pixels of the screen, as the browser shows the page. */
@@ -15,7 +16,10 @@ export type HoldReason =
   | 'observer_lost'
   /** It is not known which tab the browser is on, or that tab is none of the app's. */
   | 'unknown_target'
+  /** A secret field moved, if only for a moment, or one came. */
   | 'boxes_moved'
+  /** What the browser shows may be from before the read: it is drawing something else, or has not drawn yet. */
+  | 'not_drawn'
   /** No read ended before the frame was drawn, or none began after it. */
   | 'no_read_around';
 

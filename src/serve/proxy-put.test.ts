@@ -1,14 +1,14 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { mkdtempSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { connect as netConnect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { TEST_CERT, TEST_KEY } from './test-tls.js';
 import { CONTRACT_VERSION, acceptJob, type Job } from '../contract/index.js';
 import { readOnlyRules } from '../contract/safety.js';
-import { sendThroughProxy } from './proxy-put.js';
+import { PutFailed, sendFile, sendThroughProxy } from './proxy-put.js';
 
 const link = { url: 'https://storage.test/p?sig=SECRET', method: 'PUT', headers: {} };
 
@@ -49,7 +49,7 @@ it('an upload goes through the tunnel it opened: the bytes arrive at a TLS serve
   const proxy = await tunnelTo((storage.address() as AddressInfo).port);
   try {
     const bytes = new Uint8Array(5_000_000).map((_, i) => i % 251);
-    const status = await sendThroughProxy(proxy.url, { url: 'https://storage.test/p?sig=SECRET', method: 'PUT', headers: { 'content-type': 'image/png' } }, bytes, AbortSignal.timeout(10_000), { ca: TEST_CERT });
+    const { status } = await sendThroughProxy(proxy.url, { url: 'https://storage.test/p?sig=SECRET', method: 'PUT', headers: { 'content-type': 'image/png' } }, bytes, AbortSignal.timeout(10_000), { ca: TEST_CERT });
     expect(status).toBe(200);
     expect(proxy.asked).toEqual(['storage.test:443']);
     expect(seen).toBe('PUT /p?sig=SECRET image/png');
@@ -63,8 +63,8 @@ it('the Host header is the name alone on 443, and keeps another port: a presigne
   await new Promise<void>((r) => storage.listen(0, '127.0.0.1', r));
   const proxy = await tunnelTo((storage.address() as AddressInfo).port);
   try {
-    expect(await sendThroughProxy(proxy.url, { url: 'https://storage.test/p?sig=SECRET', method: 'PUT', headers: {} }, new Uint8Array(3), AbortSignal.timeout(3000), { ca: TEST_CERT })).toBe(200);
-    expect(await sendThroughProxy(proxy.url, { url: 'https://storage.test:8443/p?sig=SECRET', method: 'PUT', headers: {} }, new Uint8Array(3), AbortSignal.timeout(3000), { ca: TEST_CERT })).toBe(200);
+    expect(await sendThroughProxy(proxy.url, { url: 'https://storage.test/p?sig=SECRET', method: 'PUT', headers: {} }, new Uint8Array(3), AbortSignal.timeout(3000), { ca: TEST_CERT })).toEqual({ status: 200 });
+    expect(await sendThroughProxy(proxy.url, { url: 'https://storage.test:8443/p?sig=SECRET', method: 'PUT', headers: {} }, new Uint8Array(3), AbortSignal.timeout(3000), { ca: TEST_CERT })).toEqual({ status: 200 });
     expect(hosts).toEqual(['storage.test', 'storage.test:8443']);
     expect(proxy.asked).toEqual(['storage.test:443', 'storage.test:8443']);
   } finally { proxy.close(); storage.close(); storage.closeAllConnections(); }
@@ -80,7 +80,7 @@ it('an answer cut off partway ends the upload within the limit, not never', asyn
   try {
     const started = Date.now();
     // A status already known when the answer breaks is the answer; the limit is 20 s in the runner, 3 s here.
-    const status = await sendThroughProxy(proxy.url, { url: 'https://storage.test/p', method: 'PUT', headers: {} }, new Uint8Array(10), AbortSignal.timeout(3000), { ca: TEST_CERT });
+    const { status } = await sendThroughProxy(proxy.url, { url: 'https://storage.test/p', method: 'PUT', headers: {} }, new Uint8Array(10), AbortSignal.timeout(3000), { ca: TEST_CERT });
     expect(status).toBe(200);
     expect(Date.now() - started).toBeLessThan(2500);
   } finally { proxy.close(); storage.close(); storage.closeAllConnections(); }
@@ -128,8 +128,80 @@ it('a file goes through the tunnel too, whole, and is never read into memory at 
   await new Promise<void>((r) => storage.listen(0, '127.0.0.1', r));
   const proxy = await tunnelTo((storage.address() as AddressInfo).port);
   try {
-    expect(await sendThroughProxy(proxy.url, { url: 'https://storage.test/p', method: 'PUT', headers: {} }, { path, bytes: bytes.length }, AbortSignal.timeout(10_000), { ca: TEST_CERT })).toBe(200);
+    expect(await sendThroughProxy(proxy.url, { url: 'https://storage.test/p', method: 'PUT', headers: {} }, { path, bytes: bytes.length }, AbortSignal.timeout(10_000), { ca: TEST_CERT })).toEqual({ status: 200 });
     expect(length).toBe(String(bytes.length));
     expect(Buffer.concat(got).equals(bytes)).toBe(true);
   } finally { proxy.close(); storage.close(); storage.closeAllConnections(); rmSync(dir, { recursive: true, force: true }); }
 }, 20_000);
+
+describe.each(['straight', 'through the proxy'])('an upload that fails says why, %s', (way) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hoike-put-'));
+  const path = join(dir, 'film-of-someone.tar');
+  const bytes = 4_000_000;
+  afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
+  /** What one PUT of a file gives, and how many requests storage heard. */
+  async function put(body: { path: string; bytes: number }, answer: (req: IncomingMessage, res: ServerResponse) => void): Promise<{ out: unknown; heard: number }> {
+    let heard = 0;
+    const hear = (req: IncomingMessage, res: ServerResponse): void => { heard++; req.on('error', () => undefined); answer(req, res); };
+    const storage = way === 'straight' ? createServer(hear) : createTlsServer({ cert: TEST_CERT, key: TEST_KEY }, hear);
+    await new Promise<void>((r) => storage.listen(0, '127.0.0.1', r));
+    const { port } = storage.address() as AddressInfo;
+    const proxy = await tunnelTo(port);
+    const signal = AbortSignal.timeout(5_000);
+    try {
+      const sent = way === 'straight' ? sendFile({ ...link, url: `http://127.0.0.1:${String(port)}/p?sig=SECRET` }, body, signal) : sendThroughProxy(proxy.url, link, body, signal, { ca: TEST_CERT });
+      const out = await sent.catch((err: unknown) => err);
+      if (out instanceof Error) expect(`${out.message} ${(out as PutFailed).why}`).not.toMatch(/SECRET|film-of-someone|127\.0\.0\.1|storage\.test/);
+      return { out, heard };
+    } finally { proxy.close(); storage.close(); storage.closeAllConnections(); }
+  }
+  const whole = (req: IncomingMessage, res: ServerResponse): void => { req.resume(); req.on('end', () => res.end()); };
+
+  it('a file that is gone, is not whole, or can’t be read', async () => {
+    expect(await put({ path, bytes }, whole)).toMatchObject({ out: { why: 'its file could not be opened (ENOENT)', broke: false }, heard: 0 });
+    writeFileSync(path, Buffer.alloc(1_000));
+    expect(await put({ path, bytes }, whole)).toMatchObject({ out: { why: `its file has 1000 bytes, and should have ${String(bytes)}`, broke: false }, heard: 0 });
+    // A folder opens, and fails as it is read.
+    expect(await put({ path: dir, bytes: statSync(dir).size }, whole)).toMatchObject({ out: { why: 'its file could not be read (EISDIR)', broke: false } });
+  });
+
+  it('a file that gets shorter on the way: at once, and not when the time is over', async () => {
+    writeFileSync(path, Buffer.alloc(bytes));
+    const from = Date.now();
+    // Storage reads nothing until the file is cut, so that most of it is still to be read.
+    const { out } = await put({ path, bytes }, (req) => { truncateSync(path, 1_000); req.resume(); });
+    expect(out).toBeInstanceOf(PutFailed);
+    expect((out as PutFailed).why).toMatch(/^its file ended after \d+ bytes of 4000000$/);
+    expect(Date.now() - from).toBeLessThan(3_000);
+  });
+
+  const refuse = (res: ServerResponse): void => { res.writeHead(503).end('<Error><Code>SlowDown</Code><Message>words of its own</Message></Error>'); };
+  it('a 503: its status and the name storage has for it, and nothing else it says', async () => {
+    writeFileSync(path, Buffer.alloc(bytes));
+    const { out } = await put({ path, bytes }, (req, res) => { req.resume(); req.on('end', () => refuse(res)); });
+    expect(out).toEqual({ status: 503, code: 'SlowDown' });
+  });
+
+  it('a 503 that comes before the body: the same, or a broken connection when storage closes before it is read. Either may be tried again', async () => {
+    writeFileSync(path, Buffer.alloc(bytes));
+    const { out } = await put({ path, bytes }, (_req, res) => refuse(res));
+    if (out instanceof PutFailed) expect(out.broke).toBe(true); else expect(out).toEqual({ status: 503, code: 'SlowDown' });
+  });
+
+  it('a connection that is reset: it may be tried again', async () => {
+    writeFileSync(path, Buffer.alloc(bytes));
+    const { out } = await put({ path, bytes }, (req) => { req.socket.destroy(); });
+    expect(out).toMatchObject({ broke: true });
+    expect((out as PutFailed).why).toMatch(/^the connection (?:failed \((?:ECONNRESET|EPIPE)\)|closed with no answer)$/);
+  });
+});
+
+it('a tunnel that is cut in the TLS handshake, before storage hears of any request, may be tried again', async () => {
+  const proxy = createServer();
+  proxy.on('connect', (_req, client) => { client.on('error', () => undefined); client.write('HTTP/1.1 200 Connection established\r\n\r\n'); client.once('data', () => client.destroy()); });
+  await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
+  try {
+    const err = await sendThroughProxy(`http://127.0.0.1:${String((proxy.address() as AddressInfo).port)}`, link, new Uint8Array(3), AbortSignal.timeout(2_000)).catch((e: unknown) => e);
+    expect(err).toMatchObject({ message: 'proxy upload failed', broke: true });
+  } finally { proxy.close(); }
+});

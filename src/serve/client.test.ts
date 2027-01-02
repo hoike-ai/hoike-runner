@@ -107,13 +107,19 @@ describe('the recording of a run', () => {
   afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
 
   /** Hoʻike and its storage in one. */
-  const both = async (o: { link?: number; put?: number | 'never' } = {}) => {
+  const both = async (o: { link?: number; put?: number | 'never' | Array<number | 'reset'> } = {}) => {
     const seen: Array<{ path: string; headers: Record<string, unknown>; body: Buffer }> = [];
     const url = await listen((req, res) => {
       const parts: Buffer[] = [];
       req.on('data', (b: Buffer) => parts.push(b)).on('end', () => {
         seen.push({ path: req.url ?? '', headers: req.headers, body: Buffer.concat(parts) });
-        if (req.method === 'PUT') { if (o.put !== 'never') res.writeHead(o.put ?? 200).end(); return; }
+        const { put } = o;
+        if (req.method === 'PUT' && Array.isArray(put)) {
+          const now = put.shift()!;
+          if (now === 'reset') req.socket.destroy(); else res.writeHead(now).end(now === 200 ? '' : '<Error><Code>SlowDown</Code></Error>');
+          return;
+        }
+        if (req.method === 'PUT') { if (put !== 'never' && !Array.isArray(put)) res.writeHead(put ?? 200).end(); return; }
         res.writeHead(o.link ?? 200, { 'content-type': 'application/json' }).end(JSON.stringify(o.link !== undefined ? { error: 'not_configured' } : {
           recordingId: 'rec_1', method: 'PUT', url: `${url}/put?sig=1`, headers: { 'content-type': 'application/x-tar', 'content-length': String(file.bytes), 'x-sum': 'abc' }, expiresAt: 9 }));
       });
@@ -132,7 +138,7 @@ describe('the recording of a run', () => {
     expect(seen[1]!.body.equals(bytes)).toBe(true);
   });
 
-  it('is refused, or not taken: each is its own reason, and nothing is tried again', async () => {
+  it('is refused, or not taken: each is its own reason, and neither is tried again', async () => {
     for (const [o, reason, calls_] of [[{ link: 501 }, 'refused', 1], [{ put: 403 }, 'upload_failed', 2]] as const) {
       const { client, seen } = await both(o);
       const err = await client.sendRecording(lease, file, AbortSignal.timeout(10_000)).then(() => undefined, (e: unknown) => e);
@@ -140,6 +146,29 @@ describe('the recording of a run', () => {
       expect([(err as RecordingNotSent).reason, seen.length]).toEqual([reason, calls_]);
       server!.closeAllConnections(); server!.close();
     }
+  });
+
+  it.each<[Array<number | 'reset'>, string | undefined]>([
+    [[503, 200], undefined], [['reset', 200], undefined],
+    [[503, 503, 200], 'storage answered 503 SlowDown; tried again: storage answered 503 SlowDown'], [[503, 403, 200], 'storage answered 503 SlowDown; tried again: storage answered 403 SlowDown'],
+  ])('is tried once more, whole, after a broken connection or a 5xx: %j', async (put, why) => {
+    const { client, seen } = await both({ put });
+    const sent = client.sendRecording(lease, file, AbortSignal.timeout(10_000));
+    if (why === undefined) await expect(sent).resolves.toBe('rec_1'); else await expect(sent).rejects.toThrow(`the recording could not be sent: ${why}`);
+    expect(seen.map((s) => s.path)).toEqual(['/runner/v1/recording', '/put?sig=1', '/put?sig=1']);
+    expect(seen[2]!.body.equals(bytes)).toBe(true);
+  });
+
+  it('is not tried again when its file is at fault', async () => {
+    const { client, seen } = await both();
+    await expect(client.sendRecording(lease, { ...file, path: join(dir, 'gone.tar') }, AbortSignal.timeout(10_000))).rejects.toThrow('the recording could not be sent: its file could not be opened (ENOENT)');
+    expect(seen).toHaveLength(1);
+  });
+
+  it('is not tried again once its time is over', async () => {
+    const { client, seen } = await both({ put: [503, 200] });
+    await expect(client.sendRecording(lease, file, AbortSignal.timeout(300))).rejects.toMatchObject({ reason: 'upload_failed' });
+    expect(seen).toHaveLength(2);
   });
 
   it('ends with its time, while storage says nothing', async () => {
