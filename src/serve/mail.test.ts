@@ -49,7 +49,7 @@ async function ask(want: InboxWant, inbox: (q: InboxRequest, n: number) => { sta
     execute: async (_job, run) => {
       got = await run.mail!(want).catch((e: unknown) => e as Error);
       lost = run.lost;
-      if (!run.lost) await run.emit({ contract: CONTRACT_VERSION, jobId: 'job1', type: 'finished', at: 1, status: 'passed', summary: { steps: 0 }, usage: { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 } });
+      if (!run.lost) await run.emit({ contract: CONTRACT_VERSION, jobId: 'job1', type: 'finished', at: 1, status: 'passed', summary: { steps: 0 }, usage: { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0, bytesRecorded: 0 } });
     },
   });
   return { got, lost, questions, raw, events };

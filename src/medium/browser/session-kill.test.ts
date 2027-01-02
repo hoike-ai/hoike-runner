@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ExecFn } from './cli.js';
-import { chromeProfilesOf, closeAndKill, descendantsOf, isDeadState, looksLikeAgentBrowser, socketDirOf, stateOfProcStat, treeTopDown, type ProcessInfo } from './session-kill.js';
+import { chromeProfilesOf, closeAndKill, descendantsOf, isDeadState, looksLikeAgentBrowser, runningDaemon, socketDirOf, stateOfProcStat, treeTopDown, type ProcessInfo } from './session-kill.js';
 
 // Closing a session from outside: `close` with a short limit, then a kill of the daemon's process tree, top-down, looked at again afterwards, and
 // a clean-up of its files. Run here over a fake process table that behaves as processes do: a stopped process starts nothing, a killed one is gone, Chrome starts a
@@ -77,6 +77,29 @@ const execAnswer = (answer: 'ok' | 'hangs' | 'fails'): { fn: ExecFn; calls: stri
   };
   return { fn, calls };
 };
+
+describe('runningDaemon', () => {
+  const trouble = (code: string): Error => Object.assign(new Error(code), { code });
+  const asked = (answers: Array<string | Error>): { now: Promise<number | undefined>; left: Array<string | Error> } => {
+    const left = [...answers];
+    return { left, now: runningDaemon('s1', {}, async () => { const a = left.shift()!; if (a instanceof Error) throw a; return a; }) };
+  };
+  const me = `${String(process.pid)}\n`;
+
+  it('is the process on file, or none when there is no file or no such process', async () => {
+    expect(await asked([me]).now).toBe(process.pid);
+    expect(await asked([trouble('ENOENT')]).now).toBeUndefined();
+    expect(await asked(['2147483646']).now).toBeUndefined();
+  });
+  it('reads the file again when it could not be read, or says nothing yet', async () => {
+    const a = asked([trouble('EMFILE'), '', me]);
+    expect(await a.now).toBe(process.pid);
+    expect(a.left).toEqual([]);
+  });
+  it('never takes a file it can\'t read for a daemon that is gone', async () => {
+    await expect(asked(Array.from({ length: 9 }, () => trouble('EMFILE'))).now).rejects.toThrow('EMFILE');
+  });
+});
 
 describe('the process tree', () => {
   it('lists a process and everything under it, children before parents (descendantsOf) or parents first (treeTopDown), and nothing else', () => {

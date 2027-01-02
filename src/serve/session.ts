@@ -37,7 +37,7 @@ export async function serveSession(job: Extract<Job, { kind: 'session' }>, run: 
   const { sessions } = deps;
   const finished = (status: FinishedEvent['status'], browserSeconds: number, why?: { error: string; reason: string }): FinishedEvent => ({
     contract: CONTRACT_VERSION, jobId: job.jobId, type: 'finished', at: Date.now(), status, summary: { steps: 0, ...why },
-    usage: { browserSeconds, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 },
+    usage: { browserSeconds, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0, bytesRecorded: 0 },
   });
 
   const held = await sessions.hold(job, run.mail);

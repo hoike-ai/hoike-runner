@@ -49,7 +49,7 @@ describe('the job that opens the window', () => {
 describe('the answer', () => {
   const finished = (ownSignIn: unknown): Raw => ({
     contract: CONTRACT_VERSION, jobId: 'own_1', type: 'finished', at: 1, status: 'passed', summary: { steps: 0 }, ownSignIn,
-    usage: { browserSeconds: 1, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 },
+    usage: { browserSeconds: 1, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0, bytesRecorded: 0 },
   });
 
   it('says how it went and which sites it went through, by origin only', () => {

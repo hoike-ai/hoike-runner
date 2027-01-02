@@ -223,6 +223,31 @@ describe('hoike-runner start', () => {
     expect(t.said.length).toBeGreaterThan(0);
     expect(t.said.join('\n')).not.toContain(KEY);
   });
+  it('--watch says once where the page is, on the terminal alone, and closes it when it ends', async () => {
+    const announced: string[] = [];
+    const t = setup({ argv: [...argv, '--watch'], announce: (l) => announced.push(l) });
+    expect(await t.run()).toBe(77);
+    expect(announced).toEqual([expect.stringMatching(/^Watch runs on this computer: http:\/\/127\.0\.0\.1:\d+\/[\w-]{43}$/)]);
+    expect(t.said.join('\n')).not.toContain('127.0.0.1');
+    await expect(fetch(announced[0]!.split(' ').at(-1)!)).rejects.toThrow();
+  });
+  it('without --watch there is no page', async () => {
+    const announced: string[] = [];
+    const t = setup({ announce: (l) => announced.push(l) });
+    await t.run();
+    expect(announced).toEqual([]);
+    expect(t.said.join('\n')).not.toContain('Watch runs');
+  });
+  it('Hoʻike’s own runner takes no --watch', async () => {
+    const client = vi.fn();
+    const announced: string[] = [];
+    const t = setup({ client, argv: [...argv, '--watch'], announce: (l) => announced.push(l) });
+    t.env['HOIKE_RUNNER_TYPE'] = 'hosted';
+    expect(await t.run()).toBe(78);
+    expect(t.said.join('\n')).toMatch(/takes no --watch/);
+    expect(announced).toEqual([]);
+    expect(client).not.toHaveBeenCalled();
+  });
   it('a settings file that can’t be read stops it before it connects', async () => {
     const client = vi.fn();
     const t = setup({ client });

@@ -35,7 +35,7 @@ const jobOf = (id: string, product: string): Extract<ClaimResponse, { status: 'j
     work: { journeyId: 'j', name: 'j', role: 'anonymous', window: {}, templates: { tag: 'hk000001' }, checks: [], steps: [] },
   } as unknown as Job,
 });
-const passed = (jobId: string): JobEvent => ({ contract: CONTRACT_VERSION, jobId, type: 'finished', at: 1, status: 'passed', summary: { steps: 0 }, usage: { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 } } as JobEvent);
+const passed = (jobId: string): JobEvent => ({ contract: CONTRACT_VERSION, jobId, type: 'finished', at: 1, status: 'passed', summary: { steps: 0 }, usage: { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0, bytesRecorded: 0 } } as JobEvent);
 
 function product(name: string, id: string, port: number): Served {
   const p: Served = { name, productId: id, hoike: 'https://hoike.example.com', app: `http://localhost:${String(port)}`, keyFile: join(dir, 'keys', `${name}.key`), place: `hoike.example.com--${name}` };

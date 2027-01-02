@@ -125,4 +125,6 @@ export interface JourneyRunEnvironment {
   image?: string;
   /** Of a run that changes data: that nothing showed its environment is Production, and what Hoʻike could not check, in words. */
   productionSign?: string;
+  /** The sign-in typed a fixed test code, a saved value, because its field showed: the values' names. Never on Production. */
+  signInTestCode?: string;
 }

@@ -26,10 +26,13 @@
  * 18 makes test accounts by journeys: a job may be one stage of making one (`making`), whose values the runner keeps as pending until the account signs in; a step or a sign-in may use a mail's
  * code or link (`{{inbox.code}}`, `{{inbox.link}}`), which the runner asks for with its lease (`inbox`); and the runner says which accounts it signs in with (`inUse`), and the
  * account which of them are made and which unwanted (`testAccounts`). A runner from before it can't read such a job, and would never delete an unwanted account's values, so none is given work.
- * 19 says what the page showed when a sign-in failed (`finished.signInPage`): its address, title, text and alerts, and a picture of it. Every message is read in one version, so a runner from before it is given no work. */
-export const CONTRACT_VERSION = 19;
+ * 19 says what the page showed when a sign-in failed (`finished.signInPage`): its address, title, text and alerts, and a picture of it. Every message is read in one version, so a runner from before it is given no work.
+ * 20 records a journey: the job says so (`recording`), the runner uploads one archive of scrubbed pictures at the end (`recordingRequest`) and says what became of it (`recording`, and
+ * `usage.bytesRecorded`), from which Hoʻike makes the video. It also has the two messages of watching a run live (`liveRequest`, and the frames' own path, whose state is `none` when there is no picture to show). A runner from before it can't
+ * read such a job, so none is given work. */
+export const CONTRACT_VERSION = 20;
 /** The oldest version Hoʻike still takes from a runner. Every message is read in the current version only, so it is that one. A plain number: `scripts/check-runner-pin.sh` reads it. */
-export const MIN_CONTRACT_VERSION = 19;
+export const MIN_CONTRACT_VERSION = 20;
 
 export interface RunnerVersion {
   /** The contract version the runner speaks. */

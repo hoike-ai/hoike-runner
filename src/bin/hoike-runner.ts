@@ -48,6 +48,7 @@ import { runUninstall } from '../setup/uninstall.js';
 // hoike-runner start   with no arguments and no key: the one runner, serving every product in its config (what setup's service runs)
 // hoike-runner uninstall [--everything] [--keep-secrets] [--yes]   takes off this computer what setup put on it
 // hoike-runner start   on your own computer, next to your app: checks Chrome, agent-browser and the app, then serves
+//                      --watch: also a view-only page on this computer that shows the runs as they go (`local/watch.ts`)
 // hoike-runner secrets set --role <role> --product <key> | set <name> | confirm --role <role> --product <key> | unset <name> | list | clear-sessions   a test password typed at a prompt that
 //                                          doesn't show it, after a y to the sites it may be typed on, kept in the computer's secure store (Keychain, Credential Manager, Secret Service) or
 //                                          else <config>/hoike-runner/secrets.json (mode 600); confirm shows a role's new sites and asks; list says names, holders and sites only
@@ -88,13 +89,17 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'start') return runStart(argv.slice(1));
   if (command === 'unlock') return runUnlock();
   if (command === 'secrets') return runSecrets(argv.slice(1));
-  if (command === 'serve') return runServe();
+  if (command === 'serve') {
+    // Hoʻike's own runner starts this way: it never opens a page.
+    if (argv.includes('--watch')) { log('--watch is for hoike-runner start, on your own computer.'); return 78; }
+    return runServe();
+  }
   if (command === 'run') return (await import('../ci/run.js')).runPipeline(argv.slice(1), { env: process.env, say: (line) => { process.stderr.write(`${harmless(line)}\n`); } });
   // Only this command needs the MCP server's library: it is read when it is used.
   if (command === 'mcp') return (await import('../local/run.js')).runMcp(argv.slice(1), VERSION, log, BUILD);
   // Asked for, the usage is the answer; otherwise it says what was wrong.
   const asked = command === undefined || command === '--help' || command === '-h';
-  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] | secrets set --role <role> --product <key> | secrets set --product <key> --from-file <path> | secrets confirm --role <role> --product <key> | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>] | run --product <key> --environment <name> [--wait] [--help]\n'
+  (asked ? process.stdout : process.stderr).write('usage: hoike-runner setup [--hoike <address>] [--product <key>] [--agent-only | --runner-only] [--no-auto-update | --auto-update] | stop [--product <key>] | status | update [--product <key>] | unlock | uninstall [--everything] [--keep-secrets] [--yes] | uninstall --product <key> [--yes] | start [--hoike <address> --app <address>] [--watch] | secrets set --role <role> --product <key> | secrets set --product <key> --from-file <path> | secrets confirm --role <role> --product <key> | secrets unset <name> | secrets list | secrets clear-sessions | serve | mcp [--dir <folder>] | run --product <key> --environment <name> [--wait] [--help]\n'
     + '\n  setup                    connects this folder, adds the product to this computer’s one runner, which serves every product set up here, and shows that it works.\n'
     + '  setup --no-auto-update   the runner doesn’t install Hoʻike’s new releases by itself; it says when one is available. --auto-update turns it on again.\n'
     + '  stop --product <key>     the runner stops serving that product and goes on for the others. Without --product it stops.\n'
@@ -297,7 +302,7 @@ async function runStart(argv: string[]): Promise<number> {
   const started = { ...process.env };
   const home = homedir();
   // No arguments and no key given: the one runner, serving every product in its config.
-  const configMode = argv.length === 0 && (started['HOIKE_RUNNER_KEY'] ?? '').trim() === '' && (started['HOIKE_RUNNER_KEY_FILE'] ?? '').trim() === '';
+  const configMode = argv.every((a) => a === '--watch') && (started['HOIKE_RUNNER_KEY'] ?? '').trim() === '' && (started['HOIKE_RUNNER_KEY_FILE'] ?? '').trim() === '';
   const dir = setupDirOf(started, home, configMode);
   const one = oneRunner(started, home, say);
   // The one runner's output goes to its log, which only grows: cut down here, at each start.
@@ -385,7 +390,7 @@ async function runStart(argv: string[]): Promise<number> {
   // Not before here: a runner that only starts another in its place has no browsers, and the signals are that one's.
   const browsers = await ownBrowsers({ env: process.env, stop, log: configMode ? log : say });
   const code = await startRunner({
-    argv, env: process.env, version: VERSION, build: BUILD, nodeVersion: process.versions.node, log: configMode ? log : say, ...(configMode ? { logFile: logBehind(runnerLogOf(one.dir)) } : {}), signal: abort.signal, claimed,
+    argv, env: process.env, version: VERSION, build: BUILD, nodeVersion: process.versions.node, log: configMode ? log : say, announce: say, ...(configMode ? { logFile: logBehind(runnerLogOf(one.dir)) } : {}), signal: abort.signal, claimed,
     ...(products !== undefined ? { products } : {}),
     ...(SOURCE !== undefined ? { source: SOURCE, release: RELEASE } : {}), ...(updates !== undefined ? { updates } : {}),
     // The one runner is asked, through files in its config folder, to serve what its config says now, and to start again as a new copy between jobs.

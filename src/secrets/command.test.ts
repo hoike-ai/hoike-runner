@@ -216,6 +216,22 @@ describe('secrets and environments', () => {
     expect([...unknown.asked, ...two.asked]).toEqual([]);
   });
 
+  it('confirming a value saved for one environment only says so, and names --environment', async () => {
+    const { d, said } = deps({ needs, products: () => [{ key: 'books', id: 'prod_books' }], answers: ['staging-pass-1', 'staging-pass-1'] });
+    expect(await runSecretsCommand(['set', 'owner_password', '--environment', 'Staging'], d)).toBe(0);
+    said.length = 0;
+    for (const args of [['confirm', '--role', 'owner', '--product', 'books'], ['confirm', 'owner_password']]) {
+      expect(await runSecretsCommand(args, d)).toBe(1);
+      const line = said.join('\n');
+      expect(line).toContain('owner_password is saved on this computer for Staging only, not for Local.');
+      expect(line).toContain('--environment Staging');
+      expect(line).not.toContain('is not saved on this computer');
+      expect(line).not.toContain('staging-pass-1');
+      said.length = 0;
+    }
+    expect(await runSecretsCommand(['confirm', '--role', 'owner', '--product', 'books', '--environment', 'Staging'], d)).toBe(0);
+  });
+
   it('what is missing is said for each environment, and a value for any environment serves them all', () => {
     const both = [need(staging), need(local)];
     expect(missingSecrets(both, { names: () => ['owner_password@env_1'] })).toEqual([

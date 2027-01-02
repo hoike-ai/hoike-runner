@@ -113,6 +113,15 @@ describe.skipIf(process.platform === 'win32')('directExec', () => {
     expect(fallbackCalls[0]!.opts?.env['AGENT_BROWSER_INIT_SCRIPTS']).toBe('/x/init.js');
   });
 
+  it('starts no other browser for a daemon that died while the browser has a wall', async () => {
+    version('0.45.1');
+    writeFileSync(join(dir, 's1.sock'), '');
+    const res = await directExec(fallback, () => false)('agent-browser', ['--json', '--session', 's1', 'open', 'http://localhost:3000/'], opts());
+    expect(fallbackCalls).toEqual([]);
+    expect(res.exitCode).toBe(1);
+    expect(JSON.parse(res.stdout)).toMatchObject({ success: false, error: 'the browser went away' });
+  });
+
   it('sends a command it does not know to the command line, and anything with a flag, and any session name it would have to build a path from', async () => {
     version('0.45.1');
     const d = await daemon(join(dir, 's1.sock'));

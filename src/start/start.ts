@@ -1,6 +1,8 @@
 import { platform, arch } from 'node:os';
 import { loadSettings, settingsPathOf } from '../local/settings.js';
+import { startWatch, type Watch } from '../local/watch.js';
 import { dropForgottenSessions, dropRetiredSessions, warnMissingSecrets } from '../secrets/command.js';
+import { harmless } from '../core/printable.js';
 import { madeAccountsOf, settleAccounts, type MadeAccounts } from '../secrets/made-accounts.js';
 import { savedSessionsOf, type SavedSessions } from '../secrets/saved-sessions.js';
 import { liveSecrets } from '../secrets/live.js';
@@ -31,6 +33,8 @@ export interface StartDeps {
   build?: string;
   nodeVersion: string;
   log: (line: string) => void;
+  /** Where the address of the `--watch` page is said, once: the terminal. Default: `log`. */
+  announce?: (line: string) => void;
   /** The file `log` writes to, when it is one. */
   logFile?: string | undefined;
   signal: AbortSignal;
@@ -128,6 +132,11 @@ export async function startRunner(deps: StartDeps): Promise<number> {
     log(`The runner needs Node 22 or newer, and this is Node ${deps.nodeVersion}. Get it from https://nodejs.org/ and run this again.`);
     return 78;
   }
+  const watching = deps.argv.includes('--watch');
+  if (watching && env['HOIKE_RUNNER_TYPE']?.trim() === 'hosted') {
+    log('Hoʻike’s own runner takes no --watch: it is for a runner on your own computer.');
+    return 78;
+  }
   let products: Product[];
   if (deps.products === undefined) {
     try {
@@ -170,8 +179,14 @@ export async function startRunner(deps: StartDeps): Promise<number> {
   const pool = new Pool(concurrency);
   const savedSessions = deps.savedSessions ?? savedSessionsOf(env);
   const accounts = madeAccountsOf({ env });
+  // One page for the whole runner, on this computer only.
+  let watch: Watch | undefined;
+  if (watching) {
+    try { watch = await startWatch(); } catch { log('The page for --watch could not be opened on this computer.'); return 78; }
+    (deps.announce ?? log)(harmless(`Watch runs on this computer: ${watch.address}`));
+  }
   // One executor for every product: a job sees only its own product's secrets (`secretsAt`, in the executor), whichever loop claimed it.
-  const execute = deps.execute ?? makeExecutor({ keyType: 'customer', version: deps.version, env, settings: loaded.settings, secrets, accounts, log, logFile: deps.logFile, maxSessions: concurrency, ...(savedSessions !== undefined ? { savedSessions } : {}), ...deps.executor });
+  const execute = deps.execute ?? makeExecutor({ keyType: 'customer', version: deps.version, env, settings: loaded.settings, secrets, accounts, log, logFile: deps.logFile, maxSessions: concurrency, ...(watch !== undefined ? { watch } : {}), ...(savedSessions !== undefined ? { savedSessions } : {}), ...deps.executor });
   if (secrets.names().length > 0) log(`secrets by name: ${secrets.names().join(', ')}`);
   if (deps.products !== undefined) log(`Hoʻike runner ${deps.build ?? deps.version}. Serving ${products.map((p) => `${p.name} (${p.options.app.origin})`).join(', ')} in ${chrome.path}.`);
 
@@ -314,6 +329,7 @@ export async function startRunner(deps: StartDeps): Promise<number> {
   keptUp?.unref();
 
   await settled;
+  await watch?.close();
   clearTimeout(keptUp);
   clearInterval(looking);
   clearTimeout(retry);

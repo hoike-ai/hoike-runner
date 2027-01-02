@@ -1,12 +1,13 @@
 import type { z } from 'zod';
 import {
-  CONTRACT_VERSION, accountResponseSchema, claimResponseSchema, eventsResponseSchema, heartbeatResponseSchema, inboxResponseSchema, ownSignInResponseSchema, reachCheckResponseSchema, releaseResponseSchema,
+  CONTRACT_VERSION, FRAME_TYPE, RECORDING_TYPE, RUNNER_LIMITS, accountResponseSchema, framePath, liveResponseSchema, claimResponseSchema, eventsResponseSchema, heartbeatResponseSchema, inboxResponseSchema, ownSignInResponseSchema, reachCheckResponseSchema, recordingResponseSchema, releaseResponseSchema,
   sessionResponseSchema, signInNamesResponseSchema, uploadResponseSchema, visitorJourneyResponseSchema,
-  type AccountResponse, type ClaimRequest, type ClaimResponse, type EventsResponse, type HeartbeatResponse, type InboxRequest, type InboxResponse, type JobEvent, type OwnSignInResponse, type ReachCheckResponse, type ReleaseResponse,
+  type AccountResponse, type ClaimRequest, type ClaimResponse, type EventsResponse, type HeartbeatResponse, type InboxRequest, type InboxResponse, type JobEvent, type LiveResponse, type NoRecordingReason, type OwnSignInResponse, type ReachCheckResponse, type ReleaseResponse,
   type RunnerInfo, type SessionAnswer, type SessionResponse, type SignInNeed, type VisitorJourneyResponse,
 } from '../contract/index.js';
 import type { KeptPicture, PictureSink } from '../job/picture.js';
-import { sendThroughProxy } from './proxy-put.js';
+import type { LiveMessage } from './live.js';
+import { sendFile, sendThroughProxy } from './proxy-put.js';
 
 // The runner's side of `/runner/v1`: POSTs with the key in `Authorization`. It never sends the key anywhere else and never puts it in an error. A picture's bytes go to the
 // link Hoʻike gives for them, which is its own credential: it gets no key, and is never in an error either.
@@ -52,6 +53,13 @@ export class PictureNotSent extends Error {
 }
 const PICTURE_SECONDS = 20;
 
+/** The recording of a run is not in storage. Nothing tries it again. */
+export class RecordingNotSent extends Error {
+  constructor(readonly reason: Extract<NoRecordingReason, 'refused' | 'upload_failed'>) { super(`the recording could not be sent: ${reason}`); this.name = 'RecordingNotSent'; }
+}
+/** A run's recording, as it is on this computer's disk (`capture/recording.ts`). */
+export interface RecordingFile { path: string; bytes: number; sha256: string; startedAt: number }
+
 export type FetchFn = typeof fetch;
 
 export class RunnerClient {
@@ -60,16 +68,20 @@ export class RunnerClient {
 
   /** `waitMs`: how long Hoʻike is asked to hold the request open before it answers. */
   private async post(path: string, body: unknown, signal?: AbortSignal, waitMs = 0): Promise<{ status: number; json: unknown }> {
-    const sent = JSON.stringify(body);
+    return this.send(`/runner/v1/${path}`, { 'content-type': 'application/json' }, JSON.stringify(body), signal, waitMs);
+  }
+
+  /** `path`: on Hoʻike, whole. */
+  private async send(path: string, headers: Record<string, string>, body: string | Uint8Array | undefined, signal?: AbortSignal, waitMs = 0): Promise<{ status: number; json: unknown }> {
     const { callMs = CALL_MS, waitGraceMs = WAIT_GRACE_MS } = this.opts.timeouts ?? {};
-    const timeout = AbortSignal.timeout((waitMs > 0 ? waitMs + waitGraceMs : callMs) + Math.floor(sent.length / 100_000) * 1000);
+    const timeout = AbortSignal.timeout((waitMs > 0 ? waitMs + waitGraceMs : callMs) + Math.floor((body?.length ?? 0) / 100_000) * 1000);
     let res: Response;
     let text: string;
     try {
-      res = await this.fetch(`${this.opts.baseUrl}/runner/v1/${path}`, {
+      res = await this.fetch(`${this.opts.baseUrl}${path}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${this.opts.key}` },
-        body: sent,
+        headers: { ...headers, authorization: `Bearer ${this.opts.key}` },
+        ...(body !== undefined ? { body: body as string | Uint8Array<ArrayBuffer> } : {}),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       // The answer's body is under the same time limit: an answer that stops half way is no answer.
@@ -194,11 +206,9 @@ export class RunnerClient {
     const link = parsed.success ? parsed.data.uploads[0] : undefined;
     if (link === undefined) throw new PictureNotSent('Hoʻike’s answer could not be read');
     if (link.have) return { pictureId: link.pictureId, sent: false };
-    // Node's `fetch` goes through no proxy, and Hoʻike's own runner has no other way out.
-    const viaProxy = this.opts.behindProxy === true && new URL(link.url).origin !== new URL(this.opts.baseUrl).origin;
+    const viaProxy = this.viaProxy(link.url);
     if (viaProxy && this.opts.egressProxy === undefined) throw new PictureNotSent('this runner can’t reach picture storage through its egress proxy yet');
-    // `fetch` works the length out itself, and refuses a second one.
-    const headers = Object.fromEntries(Object.entries(link.headers).filter(([name]) => name.toLowerCase() !== 'content-length'));
+    const headers = withoutLength(link.headers);
     const timeout = AbortSignal.timeout(PICTURE_SECONDS * 1000);
     if (viaProxy) {
       let status: number;
@@ -223,6 +233,31 @@ export class RunnerClient {
     return { pictureId: link.pictureId, sent: true };
   }
 
+  /** Node's `fetch` goes through no proxy, and Hoʻike's own runner has no other way out. */
+  private viaProxy(url: string): boolean {
+    return this.opts.behindProxy === true && new URL(url).origin !== new URL(this.opts.baseUrl).origin;
+  }
+
+  /** Asks where the run's recording goes, and puts it there, once. Gives its id. Throws `RecordingNotSent`, or whatever `signal` ended it with: the run goes on without it. */
+  async sendRecording(lease: { jobId: string; leaseId: string }, { path, bytes, sha256, startedAt }: RecordingFile, signal: AbortSignal): Promise<string> {
+    const { status, json } = await this.post('recording', { contract: CONTRACT_VERSION, ...lease, contentType: RECORDING_TYPE, bytes, sha256, startedAt }, signal);
+    const parsed = recordingResponseSchema.safeParse(json);
+    if (status !== 200 || !parsed.success) throw new RecordingNotSent('refused');
+    const { recordingId, url, method, headers } = parsed.data;
+    const link = { url, method, headers: withoutLength(headers) };
+    const file = { path, bytes };
+    let answer: number;
+    try {
+      if (!this.viaProxy(url)) answer = await sendFile(link, file, signal);
+      else if (this.opts.egressProxy !== undefined) answer = await sendThroughProxy(this.opts.egressProxy, link, file, signal);
+      else throw new RecordingNotSent('upload_failed');
+    } catch {
+      throw new RecordingNotSent('upload_failed');
+    }
+    if (answer < 200 || answer > 299) throw new RecordingNotSent('upload_failed');
+    return recordingId;
+  }
+
   /** Asks whether the session a person made may be kept, before it is. `lost` is an answer here too. */
   async ownSignIn(lease: { jobId: string; leaseId: string }, told: { followed: string[]; sites: string[] }, signal?: AbortSignal): Promise<OwnSignInResponse> {
     const { status, json } = await this.post('own-sign-in', { contract: CONTRACT_VERSION, ...lease, ...told }, signal);
@@ -245,6 +280,27 @@ export class RunnerClient {
     return parsed.data;
   }
 
+  /** Asks whether somebody watches the job. Answered at once when that isn't what `watching` says, and otherwise held open. */
+  async live(lease: { jobId: string; leaseId: string }, watching: boolean, signal: AbortSignal): Promise<LiveResponse> {
+    return this.liveAnswer(await this.post('live', { contract: CONTRACT_VERSION, ...lease, watching }, signal, RUNNER_LIMITS.liveWaitMs));
+  }
+
+  /** Sends one picture of the job, or why there is none. Once: one that Hoʻike doesn't take is let go. */
+  async frame({ jobId, leaseId }: { jobId: string; leaseId: string }, { seq, at, state, picture }: LiveMessage, signal: AbortSignal): Promise<LiveResponse> {
+    const headers = { 'x-hoike-frame-seq': String(seq), 'x-hoike-frame-at': String(Math.round(at)), 'x-hoike-frame-state': state, ...(picture !== undefined ? { 'content-type': FRAME_TYPE } : {}) };
+    return this.liveAnswer(await this.send(framePath(jobId, leaseId), headers, picture, signal));
+  }
+
+  /** `lost` is an answer here too. One that came too soon is `Unavailable`, as one that didn't get there is. */
+  private liveAnswer({ status, json }: { status: number; json: unknown }): LiveResponse {
+    checkAccess(status, json);
+    if (status === 409) return { state: 'lost', watching: false };
+    if (status >= 500 || status === 429) throw new Unavailable(`status ${String(status)}`);
+    const parsed = liveResponseSchema.safeParse(json);
+    if (status !== 200 || !parsed.success) throw new RequestRefused(status, codeOf(json));
+    return parsed.data;
+  }
+
   /** A live session's commands and answers. `lost` is an answer here too. */
   async session(lease: { jobId: string; leaseId: string }, body: { have: string[]; answers: SessionAnswer[]; waitMs: number }, signal?: AbortSignal): Promise<SessionResponse> {
     const { status, json } = await this.post('session', { contract: CONTRACT_VERSION, ...lease, ...body }, signal, body.waitMs);
@@ -256,6 +312,9 @@ export class RunnerClient {
     return parsed.data;
   }
 }
+
+/** A link's headers as they are sent: whoever sends the body works its length out, and a second one is refused. */
+const withoutLength = (headers: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'content-length'));
 
 /** Whether a refusal's message names `release`, `updateWait` or `updateProblem`: what a Hoʻike from before them says of a message that has them. */
 function namesInfoFields(json: unknown): boolean {

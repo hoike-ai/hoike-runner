@@ -49,7 +49,7 @@ const NOTHING_CHANGED = 'Nothing was changed.';
 const USAGE = `usage: hoike-runner secrets set --role <role> --product <key> [--environment <name>]   every value a role signs in with
        hoike-runner secrets set <name> [--product <key>]... [--environment <name>]     one value
        hoike-runner secrets set --product <key> --from-file <path> [--environment <name>]   every role's values, from a file, for Local and Test environments
-       hoike-runner secrets confirm --role <role> --product <key>                      a role's new sites, after an address or its sign-in changed
+       hoike-runner secrets confirm --role <role> --product <key> [--environment <name>]   a role's new sites, after an address or its sign-in changed
        hoike-runner secrets confirm <name>...                                          the same, for values by name
        hoike-runner secrets unset <name> [--environment <name>] | secrets list | secrets clear-sessions
 
@@ -461,6 +461,20 @@ async function confirmSites(args: readonly string[], deps: SecretsCommandDeps): 
     if (its.length === 0) note(entryFor(bare, environment?.id), plan.sites);
   }
   const absent = [...needed.keys()].filter((e) => all[e] === undefined).map((e) => nameOfEntry(e).name);
+  // Saved for some environments only: without --environment the others need a value too, so say which have one and how to confirm for one of them.
+  const partly = where === undefined ? undefined : [...new Set(absent)].flatMap((bare) => {
+    const envs = [...new Map(plan.needs.filter((r) => r.names.includes(bare) && r.environment !== undefined).map((r) => [r.environment!.id, r.environment!] as const)).values()];
+    const saved = envs.filter((e) => all[entryOf(bare, e.id)] !== undefined);
+    const missing = envs.filter((e) => all[entryOf(bare, e.id)] === undefined);
+    return saved.length > 0 && missing.length > 0 ? [{ bare, saved, missing }] : [];
+  })[0];
+  if (partly !== undefined) {
+    const { bare, saved, missing } = partly;
+    const names = (es: readonly Named[]): string => es.map((e) => e.name).join(', ');
+    const confirmOne = asked.role !== undefined ? confirmLine(asked.role, plan.products[0]?.key ?? plan.needs[0]!.product) : `hoike-runner secrets confirm ${bare}`;
+    say(`${bare} is saved on this computer for ${names(saved)} only, not for ${names(missing)}. To confirm it for ${saved[0]!.name}: ${confirmOne}${inEnvironment(saved[0])}. To use it in ${names(missing)} too, save it there first: hoike-runner secrets set ${bare}${inEnvironment(missing[0])}`);
+    return 1;
+  }
   if (where === undefined || absent.length > 0) {
     say(`${[...new Set(absent)].join(', ') || 'Nothing'} is not saved on this computer. Save ${asked.role !== undefined ? 'what the role signs in with' : 'it'}: ${asked.role !== undefined ? setLine(plan.needs[0]!, environment) : `hoike-runner secrets set ${absent[0] ?? '<name>'}`}`);
     return 1;

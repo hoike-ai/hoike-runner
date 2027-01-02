@@ -95,6 +95,8 @@ export interface JourneyJobDeps {
   /** The clock the `{{gen.date}}` tokens count from. */
   now?: () => Date;
   signal?: AbortSignal;
+  /** Told of each step as it starts, and once it has acted and waited, for the run's film. `recorded` is false of a step that is only replayed. It must not throw. */
+  stepAt?: (step: number, when: 'started' | 'acted', recorded: boolean) => void;
   /** Told each error of the browser's whose words the events leave out, for this computer's log. It must not throw. */
   heard?: (err: unknown) => void;
   /** In-process only: called for every recorded step of a `review` job, skipped ones too. It must not throw. */
@@ -115,7 +117,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
   const { steps, story, guards } = work;
   const keyed = { contract: CONTRACT_VERSION, jobId: job.jobId } as const;
   const total = steps.length;
-  const usage: FinishedEvent['usage'] = { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 };
+  const usage: FinishedEvent['usage'] = { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0, bytesRecorded: 0 };
   const beganAt = Date.now();
   const stages = stageSender((step, stage, at) => deps.emit({ ...keyed, type: 'stage', at, step, stage }));
   /** A step's result goes out before its picture is sent. */
@@ -226,7 +228,9 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     const step = steps[i]!;
     const asRun = judged ? step : unjudged(step);
     if (i < recordFrom) {
+      deps.stepAt?.(i, 'started', false);
       const failure = await replayStep(engine, asRun, ctxFor(step), (o) => listWrites(i, o), (o) => screens.landing(i, o).wrong?.message);
+      deps.stepAt?.(i, 'acted', false);
       if (failure !== undefined) return finish('error', { steps: total, ...range, replayFailedAt: i, reason: failure });
       continue;
     }
@@ -234,6 +238,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     const action = describeAction(step);
     driver.takeCommandLog?.(); // what came before this step (sign-in, replayed steps) is not its log
     const started = Date.now();
+    deps.stepAt?.(i, 'started', true);
     let outcome: StepOutcome;
     /** The step did what it does, and the wait after it is over. */
     let settled = false;
@@ -258,6 +263,7 @@ export async function runJourneyJob(job: JourneyJob, deps: JourneyJobDeps): Prom
     }
     // The step's own checks were judged inside the engine; the screen's are judged below.
     const judgedAt = Date.now();
+    deps.stepAt?.(i, 'acted', true);
     await listWrites(i, outcome);
     if (outcome.status !== 'skipped') for (const k of ranKeysOf(step.id, outcome)) ranSteps.add(k);
 

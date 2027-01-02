@@ -36,6 +36,7 @@
     "web-vitals": "6.2.3"
   },
   "devDependencies": {
+    "@jsquash/jpeg": "2.0.0",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@types/node": "22.10.2",
     "@types/pngjs": "6.0.5",
@@ -51,8 +52,8 @@
     "hoike-runner": "./bin/hoike-runner.mjs"
   },
   "hoikeRunner": {
-    "source": "e744ea032ce8c111330becba28df8d8cf6981888",
+    "source": "46a72f5ac41d4e254941becb5cfea21aef2088c9",
     "agentBrowser": "0.45.1",
-    "release": 20270101212018
+    "release": 20270102021206
   }
 }

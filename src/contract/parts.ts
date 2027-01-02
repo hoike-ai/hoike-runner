@@ -1,5 +1,9 @@
 import { z } from 'zod';
 
+/** The most of a run's recording, and of one live picture of it. In `RUNNER_LIMITS` too. */
+export const MAX_RECORDING_BYTES = 200 * 1024 * 1024;
+export const MAX_FRAME_BYTES = 1024 * 1024;
+
 // Small pieces the contract's schemas share.
 
 /** A schema whose input is anything and whose output is `T`. */

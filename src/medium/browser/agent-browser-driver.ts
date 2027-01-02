@@ -136,6 +136,9 @@ class CommandLog {
   }
 }
 
+/** Whether the browser can be on another tab after this command, or be another browser: `open` starts one where there is none. */
+const movesTab = (args: readonly string[]): boolean => (args[0] === 'tab' && args.length > 1) || args[0] === 'window' || args[0] === 'open' || args.includes('--new-tab');
+
 export class AgentBrowserDriver implements BrowserDriver {
   private readonly commands = new CommandLog();
   /** The typed command line without the log, for `typePrivately`. */
@@ -209,6 +212,9 @@ export class AgentBrowserDriver implements BrowserDriver {
     this.wallLost(true);
   }
 
+  /** The wall is up, so no command may start a browser by itself. */
+  get walled(): boolean { return this.wallNow !== undefined; }
+
   /** How many commands are on their way to the browser, or in it. */
   private running = 0;
   /**
@@ -249,22 +255,49 @@ export class AgentBrowserDriver implements BrowserDriver {
     if (this.control?.closed === undefined) {
       await this.wallNow?.answers();
       await this.checkDaemon();
-      // A command that comes while the wall goes up waits for it too.
-      if (this.lost || this.raising !== undefined) await (this.raising ??= this.wallAgain().finally(() => { this.raising = undefined; }));
+      await this.raiseIfLost();
     }
-    return send();
+    const wall = this.wallNow;
+    const sent = send();
+    if (wall !== undefined) {
+      const failed = await sent.then(() => false, () => true);
+      if (await this.replacedSince(wall) && !failed) throw new AgentBrowserError('the browser went away while this command ran, and another took its place');
+    }
+    return sent;
+  }
+
+  /** A command that comes while the wall goes up waits for it too. */
+  private async raiseIfLost(): Promise<void> {
+    if (this.lost || this.raising !== undefined) await (this.raising ??= this.wallAgain().finally(() => { this.raising = undefined; }));
+  }
+
+  /**
+   * Whether the browser was replaced while a command ran. It may be: the daemon can die between the look at it and the command, and the command line then starts another, with a Chrome that
+   * has no wall. That one may be left alone for long after this command, so the wall goes up in it now. What the command did was done with none of the session's pages.
+   */
+  private async replacedSince(wall: NetworkGuard): Promise<boolean> {
+    if (this.control?.closed !== undefined) return false;
+    if (this.wallNow === wall) {
+      if (this.daemonNow === undefined || await this.daemonNow() === undefined) return false; // none runs, so none is without a wall: the next command sees to it
+      await this.checkDaemon();
+      if (this.wallNow === wall) return false;
+    }
+    await this.raiseIfLost();
+    return true;
   }
 
   /** The same command line, each command of it by `through`. */
   private behindWall(cli: CliRunner): CliRunner {
-    if (this.connectWall === undefined) return cli;
+    if (this.connectWall === undefined && this.watchFront === undefined) return cli;
     return new Proxy(cli, {
       get: (target, prop): unknown => {
         const value = Reflect.get(target, prop) as unknown;
         if (typeof value !== 'function') return value;
         const call = (value as (...a: unknown[]) => Promise<unknown>).bind(target);
-        if (prop === 'run') return (args: string[]) => (args[0] === 'close' ? call(args) : this.through(() => call(args)));
-        return prop === 'batch' || prop === 'reviewBatch' ? (...a: unknown[]) => this.through(() => call(...a)) : call;
+        if (prop === 'run') return (args: string[]) => (args[0] === 'close' ? call(args) : this.through(() => call(args)).finally(() => { if (movesTab(args)) this.tellFront?.(); }));
+        return prop === 'batch' || prop === 'reviewBatch'
+          ? (...a: unknown[]) => this.through(() => call(...a)).finally(() => { if ((a[0] as string[][]).some(movesTab)) this.tellFront?.(); })
+          : call;
       },
     });
   }
@@ -295,6 +328,7 @@ export class AgentBrowserDriver implements BrowserDriver {
       await this.forceClose?.('guard_lost');
       throw port ?? new BrowserClosedError('guard_lost');
     }
+    this.tellFront?.();
   }
 
   /** The command lines as they were given: only what puts the wall up goes by them. */
@@ -313,10 +347,14 @@ export class AgentBrowserDriver implements BrowserDriver {
     textReader?: () => Promise<string[]>;
     /** Brings a tab to the front (`cdp.ts`). */
     toFront?: (targetId: string) => Promise<void>;
+    /** The address of the browser's DevTools connection. */
+    cdpUrl?: () => Promise<string>;
     /** Copies a signed-in session (`storage-state.ts`), past the command line and so past its log and the process list. */
     state?: { read(sites: readonly string[]): Promise<SavedState>; write(state: SavedState): Promise<void>; clear(sites: readonly string[]): Promise<void> };
   }) {
     this.toFront = opts.toFront;
+    const { cdpUrl } = opts;
+    if (cdpUrl !== undefined) this.watchFront = (heard) => this.watch(cdpUrl, heard);
     this.connectWall = opts.networkGuard;
     this.daemonNow = opts.daemon;
     if (opts.networkGuard !== undefined) {
@@ -370,6 +408,29 @@ export class AgentBrowserDriver implements BrowserDriver {
     if (!Array.isArray(tabs) || tabs.length < 2) return;
     const here = tabs.find((t) => t.active === true)?.targetId;
     if (typeof here === 'string') await this.toFront(here).catch(() => undefined);
+  }
+
+  /** Present only when the driver knows its browser's address (`createAgentBrowserDriver`). See BrowserDriver.watchFront. */
+  watchFront?: (heard: (tab: { cdpUrl: string; targetId: string } | undefined) => void) => { again(): void; stop(): void };
+  /** Asks which tab is in front and tells whoever watches. Absent: nobody does, and no command costs more for it. */
+  private tellFront: (() => void) | undefined;
+
+  private watch(cdpUrl: () => Promise<string>, heard: (tab: { cdpUrl: string; targetId: string } | undefined) => void): { again(): void; stop(): void } {
+    let asked = 0;
+    const again = (): void => {
+      const ask = ++asked;
+      // Not by `unlogged`, which would tell again of this very command.
+      const now = this.through(async () => {
+        const tabs = (await this.bare.cli.run<{ tabs?: unknown } | null>(['tab']))?.tabs;
+        const targetId = Array.isArray(tabs) ? (tabs as Array<{ active?: unknown; targetId?: unknown }>).find((t) => t.active === true)?.targetId : undefined;
+        return typeof targetId === 'string' ? { cdpUrl: await cdpUrl(), targetId } : undefined;
+      });
+      // Only the newest answer counts.
+      void now.catch(() => undefined).then((tab) => { if (ask === asked && this.tellFront === again) heard(tab); });
+    };
+    this.tellFront = again;
+    again();
+    return { again, stop: () => { if (this.tellFront === again) this.tellFront = undefined; } };
   }
 
   /** Present only when the driver can reach its browser beside the command line (`createAgentBrowserDriver`). See BrowserDriver.shownText. */
@@ -1402,8 +1463,9 @@ export const DEFAULT_WATCHDOG = { stallMs: 8_000, graceMs: 5_000 } as const;
 
 export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriverOptions = {}): AgentBrowserDriver {
   // agent-browser's own program rather than the npm script that starts it, and its daemon asked directly once it runs (`direct.ts`).
+  let driver: AgentBrowserDriver | undefined;
   const program = opts.binary ?? nativeAgentBrowser(opts.env ?? process.env) ?? 'agent-browser';
-  const binary = { binary: program, exec: directExec() };
+  const binary = { binary: program, exec: directExec(undefined, () => driver?.walled !== true) };
   const env = opts.env !== undefined ? { env: opts.env } : {};
   // Every Hoʻike browser is started with one init script: the request guard when it has one, the dialog shim, and whatever else the caller assembled.
   // agent-browser registers it when the browser starts: its script goes to a private file, named to every command of the session (only the first, which
@@ -1426,7 +1488,6 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
     return closeAndKill({ session, binary: program, env: opts.env ?? process.env, closeTimeoutMs: reason === 'cancelled_by_close' ? 5_000 : 2_000, atOnce: atOnce === true });
   };
   const wdTimes = opts.watchdog === false ? undefined : { ...DEFAULT_WATCHDOG, ...(opts.watchdog ?? {}) };
-  let driver: AgentBrowserDriver | undefined;
   const watchdog: Watchdog | undefined = wdTimes === undefined ? undefined : {
     stallMs: wdTimes.stallMs, graceMs: wdTimes.graceMs, verbs: WATCHED_VERBS,
     load: opts.load ?? loadNow, ...(opts.tellLoad !== undefined ? { tellLoad: opts.tellLoad } : {}), sawDialog: () => driver?.sawDialog() === true,
@@ -1451,6 +1512,7 @@ export function createAgentBrowserDriver(session: string, opts: AgentBrowserDriv
       }),
     } : {}),
     toFront: async (targetId) => bringToFront(await cdpUrl(), targetId),
+    cdpUrl,
     state: {
       read: async (sites) => readState(await cdpUrl(), sites),
       write: async (saved) => writeState(await cdpUrl(), saved),

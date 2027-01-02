@@ -2,9 +2,12 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { CONTRACT_VERSION, acceptEvent, readOnlyRules, type Job, type JobEvent, type RunnerSettings, type StepEvent } from '../contract/index.js';
-import { FixtureDriver, type FixtureSpec } from '../core/driver.js';
+import { FixtureDriver, type BrowserDriver, type FixtureSpec } from '../core/driver.js';
+import type { Capture, CaptureOptions, Recording } from '../capture/index.js';
+import type { Watch } from '../local/watch.js';
+import { RecordingNotSent, RequestRefused, Unavailable } from './client.js';
 import { makeExecutor } from './execute.js';
-import type { JobRun } from './serve.js';
+import { serve, type JobRun } from './serve.js';
 
 // What the executor does with the checks and pictures a job asks for. The same over HTTP, against rows: Hoʻike's `src/runners/remote-journey.pg.test.ts`.
 
@@ -46,6 +49,148 @@ describe('a job\'s checks', () => {
   });
 });
 
+describe('a journey that is filmed', () => {
+  const MADE: Recording = { path: '/nowhere/r.tar', bytes: 4_000, sha256: 'a'.repeat(64), ms: 9_000, width: 1280, height: 577, frames: 3, partial: false, startedAt: 1_000, markers: [{ step: 0, at: 0 }], spans: [] } as Recording;
+  interface Set_ { recording?: boolean; camera?: boolean; made?: Recording | undefined; start?: () => Promise<Capture>; send?: JobRun['sendRecording'] | undefined; endMs?: number; stop?: () => Promise<Recording | undefined>; signal?: AbortSignal; path?: string; live?: JobRun['live']; watch?: Pick<Watch, 'run'>; keyType?: 'hosted' }
+  const film = async (o: Set_ = {}) => {
+    const said: string[] = [];
+    const events: JobEvent[] = [];
+    let given: CaptureOptions | undefined;
+    const capture: Capture = {
+      state: 'shown', live: () => undefined, newest: async () => ({ seq: 1, at: 1, width: 1, height: 1, jpeg: new Uint8Array([7]) }), setSecrets: () => undefined,
+      signIn: (on) => { if (on) said.push('sign-in'); }, mark: (step) => { said.push(`mark ${String(step)}`); },
+      stop: async () => { said.push('stop'); if (o.stop !== undefined) return o.stop(); return 'made' in o ? o.made : MADE; }, discard: async () => { said.push('discard'); },
+    };
+    const job = { ...jobOf(o.path ?? '/a'), ...(o.recording === false ? {} : { recording: { fps: 5, maxBytes: 1_000_000, frameBytes: 1_000 } }) } as Job;
+    const execute = makeExecutor({
+      keyType: o.keyType ?? 'customer', version: '1.0.0', env: o.keyType === 'hosted' ? { HOIKE_EGRESS_PROXY: 'http://proxy:3128' } : {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      ...(o.watch !== undefined ? { watch: o.watch } : {}),
+      createDriver: () => {
+        const d = new FixtureDriver(specOf(o.path ?? '/a')) as FixtureDriver & Pick<BrowserDriver, 'watchFront'>;
+        if (o.camera !== false) d.watchFront = () => ({ again: () => undefined, stop: () => undefined });
+        return d;
+      },
+      film: { start: o.start ?? (async (given_) => { given = given_; said.push('start'); return capture; }), ...(o.endMs !== undefined ? { endMs: o.endMs } : {}) },
+    });
+    const sendRecording = 'send' in o ? o.send : async () => { said.push('send'); return 'rec_1'; };
+    await execute(job, {
+      emit: async (e) => { events.push(e); said.push(e.type); }, signal: o.signal ?? new AbortController().signal, lost: false, exchange: async () => ({ state: 'lost', commands: [] }), ...(sendRecording !== undefined ? { sendRecording } : {}), ...(o.live !== undefined ? { live: o.live } : {}),
+    });
+    const recording = events.flatMap((e) => (e.type === 'recording' ? [e.recording] : []));
+    expect(events.every((e) => acceptEvent(JSON.parse(JSON.stringify(e))).ok)).toBe(true);
+    return { said, recording, given, finished: events.at(-1) as Extract<JobEvent, { type: 'finished' }> };
+  };
+
+  it('starts once the browser is ready, marks each step, and is sent before the result, which follows', async () => {
+    const r = await film();
+    expect(r.said.filter((x) => !['stage', 'picture'].includes(x))).toEqual(['start', 'started', 'mark 0', 'step', 'stop', 'send', 'recording', 'finished', 'discard']);
+    expect(r.given).toMatchObject({ fps: 5, maxBytes: 1_000_000, frameBytes: 1_000 });
+    // Only the capture's own leak test may film a page as it is.
+    expect(r.given).not.toHaveProperty('unscrubbed');
+    expect(r.recording).toEqual([{ kept: true, recordingId: 'rec_1', ms: 9_000, width: 1280, height: 577, markers: [{ step: 0, at: 0 }], spans: [] }]);
+    expect(r.finished).toMatchObject({ status: 'passed', usage: { bytesRecorded: 4_000 } });
+  });
+
+  it('is not when the job does not ask for it: no capture, no word of it', async () => {
+    const r = await film({ recording: false });
+    expect(r.said).not.toContain('start');
+    expect(r.recording).toEqual([]);
+    expect(r.finished.usage.bytesRecorded).toBe(0);
+  });
+
+  it('says why there is no recording, and its result is what it would have been', async () => {
+    const stopped = new AbortController();
+    const cases: Array<[string, Set_]> = [
+      ['capture_failed', { camera: false }],
+      ['capture_failed', { start: async () => { throw new Error('no worker'); } }],
+      ['no_pictures', { made: undefined }],
+      ['upload_failed', { send: undefined }],
+      ['upload_failed', { send: async () => { throw new Error('socket hang up'); } }],
+      ['upload_failed', { send: async () => { throw new RecordingNotSent('upload_failed'); } }],
+      ['refused', { send: async () => { throw new RecordingNotSent('refused'); } }],
+      // It never listens to the signal, and the run goes on all the same.
+      ['upload_timeout', { send: () => new Promise(() => undefined), endMs: 50 }],
+      // The end of the capture counts toward the same limit.
+      ['upload_timeout', { stop: () => new Promise(() => undefined), endMs: 50 }],
+      ['cancelled', { signal: stopped.signal, send: async () => { stopped.abort(); throw new Error('stopped'); } }],
+    ];
+    for (const [reason, o] of cases) {
+      const r = await film(o);
+      expect(r.recording, reason).toEqual([{ kept: false, reason }]);
+      if (reason !== 'cancelled') expect([r.finished.status, r.finished.usage.bytesRecorded], reason).toEqual(['passed', 0]);
+    }
+    expect((await film({ path: '/bad', made: undefined })).finished).toMatchObject({ status: 'failed', summary: { failedSteps: [0] } });
+  });
+
+  it('is shown to whoever watches, from before the browser opens to the end of the job', async () => {
+    const sent: string[] = [];
+    let ended = false;
+    const live: NonNullable<JobRun['live']> = {
+      ask: (watching, signal) => (watching ? new Promise((_r, no) => { signal.addEventListener('abort', () => { ended = true; no(new Error('stopped')); }); }) : Promise.resolve({ state: 'active', watching: true })),
+      send: async (m) => { sent.push(`${m.state}${m.picture !== undefined ? ` ${String(m.picture[0])}` : ''}`); return { state: 'active', watching: true }; },
+    };
+    const r = await film({ live });
+    expect(r.given).toMatchObject({ onFrame: expect.any(Function), onState: expect.any(Function) });
+    expect(sent).toEqual(['shown 7']);
+    expect(ended).toBe(true);
+    // Not filmed: nothing to show, and nothing is asked.
+    sent.length = 0; ended = false;
+    await film({ live, recording: false });
+    expect([sent, ended]).toEqual([[], false]);
+  });
+
+  it('with --watch is filmed for the page on this computer: nothing is kept or sent when the job asks for no recording', async () => {
+    const page = (seen: string[]): Pick<Watch, 'run'> => ({
+      run: ({ name, steps }) => {
+        seen.push(`run ${name} of ${String(steps)}`);
+        return { step: (i) => seen.push(`step ${String(i)}`), state: (s) => seen.push(s), frame: (f) => seen.push(`frame ${String(f.seq)}`), end: () => seen.push('end') };
+      },
+    });
+    const seen: string[] = [];
+    const r = await film({ recording: false, watch: page(seen) });
+    expect(r.given).toMatchObject({ fps: 5, maxBytes: 0 });
+    expect(r.said).not.toContain('send');
+    expect(r.recording).toEqual([]);
+    expect(r.finished).toMatchObject({ status: 'passed', usage: { bytesRecorded: 0 } });
+    expect([seen[0], seen.at(-1)]).toEqual(['run j of 1', 'end']);
+    expect(seen.slice(1, -1).sort()).toEqual(['frame 1', 'shown', 'step 0']);
+    // One that is recorded is recorded and sent all the same.
+    const both = await film({ watch: page([]) });
+    expect(both.given).toMatchObject({ maxBytes: 1_000_000 });
+    expect(both.recording).toMatchObject([{ kept: true }]);
+    // Hoʻike's own runner shows nothing, whatever it is given.
+    const hosted: string[] = [];
+    await film({ recording: false, watch: page(hosted), keyType: 'hosted' });
+    expect(hosted).toEqual([]);
+  });
+
+  it('a Hoʻike that can’t take the word of its recording still gets its result, unchanged, and the job keeps its lease', async () => {
+    for (const no of [new Unavailable('status 503'), new RequestRefused(400, 'invalid_request')]) {
+      const sent: JobEvent[] = [];
+      const log: string[] = [];
+      const job = { ...jobOf('/a'), recording: { fps: 5, maxBytes: 1_000_000, frameBytes: 1_000 } } as Job;
+      await serve({
+        config: { concurrency: 1 }, version: '1.0.0', kinds: ['journey'], signal: new AbortController().signal, stopAfterJobs: 1, retry: { attempts: 3, baseMs: 1 }, log: (l) => log.push(l),
+        client: {
+          claim: async () => ({ status: 'job', heartbeatSeconds: 15, leaseExpiresAt: 1, job }),
+          heartbeat: async (jobs) => ({ jobs: jobs.map((j) => ({ ...j, state: 'active' as const })) }),
+          events: async (_lease, [e]) => {
+            sent.push(e!);
+            if (e!.type === 'recording') throw no;
+            return { accepted: 1, repeated: 0, state: 'active' as const };
+          },
+        },
+        execute: makeExecutor({
+          keyType: 'customer', version: '1.0.0', env: {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }], createDriver: () => new FixtureDriver(specOf('/a')), log: (l) => log.push(l),
+        }),
+      });
+      expect(sent.filter((e) => e.type === 'recording'), no.message).toHaveLength(1);
+      expect(sent.at(-1), no.message).toMatchObject({ type: 'finished', status: 'passed' });
+      expect(log.join('\n')).toMatch(/recording/);
+    }
+  });
+});
+
 describe('a first page that never settles', () => {
   /** Its look is another one each time it is read. */
   const restless = (): FixtureDriver => {
@@ -79,7 +224,7 @@ describe('a job\'s pictures', () => {
     const { finished, steps, pictures } = await run('/a', { capture: 'light' }, { keepPicture: async () => ({ pictureId: 'shot_1', sent: true }) });
     expect(steps[0]!.picture).toMatchObject({ kept: 'pending' });
     expect(pictures).toMatchObject([[0, { kept: 'stored', pictureId: 'shot_1' }]]);
-    expect(finished.usage).toMatchObject({ picturesTaken: 1, picturesKept: 1 });
+    expect(finished.usage).toMatchObject({ picturesTaken: 1, picturesKept: 1, bytesRecorded: 0 });
     // Hoʻike has its exact bytes: nothing was sent.
     const there = await run('/a', { capture: 'light' }, { keepPicture: async () => ({ pictureId: 'shot_2', sent: false }) });
     expect(there.pictures).toMatchObject([[0, { kept: 'stored', pictureId: 'shot_2' }]]);

@@ -494,6 +494,12 @@ export interface BrowserDriver {
    * picture (`secrets/pictures.ts`) reads it, on the browser itself: no driver wrapper forwards it. Rejects when it can't be read.
    */
   shownText?(): Promise<string[]>;
+  /**
+   * Optional capability: which tab the browser is on, by its DevTools id, and the address of the browser's DevTools connection. `heard` is told now and whenever either changes, the
+   * browser having started again included; undefined: it can't be told. `again` asks anew. Whoever has the address can do anything with the browser, so only the capture
+   * (`capture/index.ts`) asks, on the browser itself: no driver wrapper forwards it.
+   */
+  watchFront?(heard: (tab: { cdpUrl: string; targetId: string } | undefined) => void): { again(): void; stop(): void };
 }
 
 /**

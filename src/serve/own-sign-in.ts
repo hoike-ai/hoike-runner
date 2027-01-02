@@ -45,7 +45,7 @@ export async function runOwnSignInJob(job: OwnSignInJob, run: Pick<JobRun, 'emit
       ...keyed, type: 'finished', at,
       ...(run.signal.aborted ? { status: 'error', summary: { steps: 0, cancelled: true } }
         : { status: ownSignIn.ok ? 'passed' : 'failed', summary: { steps: 0, ...(ownSignIn.reason !== undefined ? { reason: ownSignIn.reason } : {}) }, ownSignIn }),
-      usage: { browserSeconds: (at - beganAt) / 1000, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 },
+      usage: { browserSeconds: (at - beganAt) / 1000, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0, bytesRecorded: 0 },
     };
     await run.emit(event);
   };

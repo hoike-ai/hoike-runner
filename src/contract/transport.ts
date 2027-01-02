@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { SECRET_REF } from '../control/step-schema.js';
 import { JOB_KINDS, jobSchema } from './job.js';
-import { idSchema, originSchema, sha256Schema, timeSchema } from './parts.js';
+import { MAX_FRAME_BYTES, MAX_RECORDING_BYTES, idSchema, originSchema, sha256Schema, timeSchema } from './parts.js';
 import { jobEventSchema } from './result.js';
 import { MIN_SECRET_LENGTH } from './safety.js';
 import { sessionAnswerSchema, sessionCommandSchema } from './session.js';
@@ -28,6 +28,12 @@ export const RUNNER_LIMITS = {
   /** A runner's question for a mail's code or link is held open this long, and asked again until this much has passed in all. */
   inboxWaitMs: 25_000,
   inboxTotalMs: 120_000,
+  /** The archive of a run's recording. */
+  recordingBytes: MAX_RECORDING_BYTES,
+  /** One live frame. */
+  frameBytes: MAX_FRAME_BYTES,
+  /** A runner's question whether somebody watches its job is held open this long. */
+  liveWaitMs: 25_000,
 } as const;
 
 const contract = z.literal(CONTRACT_VERSION);
@@ -304,3 +310,46 @@ export const uploadResponseSchema = z.object({
 }).strict();
 export type UploadRequest = z.infer<typeof uploadRequestSchema>;
 export type UploadResponse = z.infer<typeof uploadResponseSchema>;
+
+/** The archive a runner uploads (`capture/recording.ts`): the scrubbed pictures of a run and, last, when each was drawn. Hoʻike makes the video of it. */
+export const RECORDING_TYPE = 'application/x-tar';
+/** Asks where the recording of the job goes: once, at its end. There is no field for a step, a key or a file name. */
+export const recordingRequestSchema = z.object({
+  contract, ...lease,
+  contentType: z.literal(RECORDING_TYPE),
+  bytes: z.number().int().min(1).max(RUNNER_LIMITS.recordingBytes),
+  sha256: sha256Schema,
+  /** When the recording starts: once the sign-in was over. */
+  startedAt: timeSchema,
+}).strict();
+export const recordingResponseSchema = z.object({
+  /** What the `recording` event calls it. */
+  recordingId: idSchema,
+  method: z.literal('PUT'),
+  url: z.string().url().max(8000).regex(/^https?:/, 'must be an http or https address'),
+  /** Sent as they are: they bind the link to this size, type and checksum. */
+  headers: z.record(z.string()),
+  expiresAt: timeSchema,
+}).strict();
+export type RecordingRequest = z.infer<typeof recordingRequestSchema>;
+export type RecordingResponse = z.infer<typeof recordingResponseSchema>;
+
+/** Does somebody watch this job? `watching` is what the runner believes: the answer comes at once when that is wrong, and is held open up to `liveWaitMs` otherwise. */
+export const liveRequestSchema = z.object({ contract, ...lease, watching: z.boolean() }).strict();
+/** The answer to that, and to each frame. */
+export const liveResponseSchema = z.object({ state: leaseState, watching: z.boolean() }).strict();
+export type LiveRequest = z.infer<typeof liveRequestSchema>;
+export type LiveResponse = z.infer<typeof liveResponseSchema>;
+
+/**
+ * A live frame: `POST /runner/v1/frames/<jobId>/<leaseId>` with a JPEG of at most `frameBytes` as its body, or no body when nothing of the page may be shown (`held`, `sign_in`) or there is no picture of it (`none`: the run
+ * can't be filmed, or its picture is too large).
+ * It is outside the event log, and nothing of it is stored.
+ */
+export const framePath = (jobId: string, leaseId: string): string => `/runner/v1/frames/${encodeURIComponent(jobId)}/${encodeURIComponent(leaseId)}`;
+export const FRAME_TYPE = 'image/jpeg';
+export const FRAME_STATES = ['shown', 'held', 'sign_in', 'none'] as const;
+const wholeNumber = z.string().regex(/^\d{1,15}$/).transform(Number);
+/** Its headers, the only ones that are read. */
+export const frameHeadersSchema = z.object({ 'x-hoike-frame-seq': wholeNumber, 'x-hoike-frame-at': wholeNumber, 'x-hoike-frame-state': z.enum(FRAME_STATES) }).strict();
+export type FrameHeaders = z.infer<typeof frameHeadersSchema>;

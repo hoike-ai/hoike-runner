@@ -99,7 +99,7 @@ const clockSleep = (advance: (ms: number) => void) => (ms: number): Promise<void
   if (ms !== 15_000) advance(ms);
   return new Promise((r) => setTimeout(r, 0));
 };
-const finishedEvent = (jobId: string) => ({ contract: CONTRACT_VERSION, jobId, type: 'finished', at: 1, status: 'passed', summary: { steps: 0 }, usage: { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 } }) as const;
+const finishedEvent = (jobId: string) => ({ contract: CONTRACT_VERSION, jobId, type: 'finished', at: 1, status: 'passed', summary: { steps: 0 }, usage: { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0, bytesRecorded: 0 } }) as const;
 
 describe('serve', () => {
   const opts = { config: { concurrency: 1 }, version: '1.0.0', kinds: ['journey'] as const, sleep: fastSleep, retry: { attempts: 3, baseMs: 1 } };

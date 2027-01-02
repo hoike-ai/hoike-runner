@@ -4,7 +4,7 @@ import { deviceSchema, dialogAnswerSchema, guardSettingsSchema, journeyStepSchem
 import type { DeviceSpec, DialogAnswer, GuardSettings, JourneyStep, Story } from '../control/types.js';
 import { MAP_LIMITS, PatternError, parsePattern, patternText } from '../map/pattern.js';
 import { compareSettingsSchema } from './compare.js';
-import { hostSchema, httpUrlSchema, idSchema, originOf, originSchema, refuseWith, type SchemaOf } from './parts.js';
+import { MAX_FRAME_BYTES, MAX_RECORDING_BYTES, hostSchema, httpUrlSchema, idSchema, originOf, originSchema, refuseWith, type SchemaOf } from './parts.js';
 import { jobWriteModeSchema, requestRulesSchema } from './safety.js';
 import { acceptedSitesSchema, secretsNamed, signInSchema, sitesTypedOn, type SignIn } from './sign-in.js';
 import { CONTRACT_VERSION } from './version.js';
@@ -168,6 +168,17 @@ const reviewSettingsSchema = z.object({
 }).strict();
 export type ReviewSettings = z.infer<typeof reviewSettingsSchema>;
 
+/** How a journey run is filmed. Absent from a job: it is not, nor can anybody watch it live. */
+const recordingSettingsSchema = z.object({
+  /** Pictures a second, at most. */
+  fps: z.number().int().min(1).max(10),
+  /** The recording ends where its archive would be larger. */
+  maxBytes: z.number().int().min(1).max(MAX_RECORDING_BYTES),
+  /** A live frame that is larger is not sent. */
+  frameBytes: z.number().int().min(1).max(MAX_FRAME_BYTES),
+}).strict();
+export type RecordingSettings = z.infer<typeof recordingSettingsSchema>;
+
 const common = {
   contract: z.literal(CONTRACT_VERSION),
   jobId: idSchema,
@@ -203,7 +214,7 @@ const common = {
 
 export const jobSchema = z.discriminatedUnion('kind', [
   /** With `compare` it judges nothing: it walks the steps, and each page they reach is held still and measured. */
-  z.object({ ...common, kind: z.literal('journey'), capture: z.enum(['light', 'full', 'review', 'compare']), work: journeyWorkSchema }).strict(),
+  z.object({ ...common, kind: z.literal('journey'), capture: z.enum(['light', 'full', 'review', 'compare']), work: journeyWorkSchema, recording: recordingSettingsSchema.optional() }).strict(),
   /** Addresses visited one after another for their pictures: a journey that judges nothing. */
   z.object({ ...common, kind: z.literal('sweep'), capture: z.literal('compare'), work: journeyWorkSchema }).strict(),
   z.object({ ...common, kind: z.literal('crawl'), capture: z.enum(['light', 'full', 'review']), work: crawlWorkSchema }).strict(),

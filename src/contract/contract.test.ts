@@ -3,7 +3,7 @@ import { JOURNEY_MAX_STEPS } from '../control/limits.js';
 import type { LookupAll } from '../net/public-address.js';
 import {
   CONTRACT_VERSION, MIN_CONTRACT_VERSION, DEFAULT_RUNNER_SETTINGS, NEVER_OVERRIDABLE, acceptEvent, acceptJob, addressVerdict, checkRunnerVersion, claimRequestSchema, claimResponseSchema, classifyRequest,
-  directUseVerdict, eventKey, eventsRequestSchema, guardSpecOf, heartbeatRequestSchema, heartbeatResponseSchema, jobSchema, readOnlyRules, runnerSettingsSchema,
+  directUseVerdict, eventKey, eventsRequestSchema, guardSpecOf, heartbeatRequestSchema, heartbeatResponseSchema, jobSchema, MAX_RECORDING_SPANS, NO_RECORDING_REASONS, RUNNER_LIMITS, frameHeadersSchema, framePath, liveRequestSchema, liveResponseSchema, recordingRequestSchema, recordingResponseSchema, readOnlyRules, runnerSettingsSchema,
   MAX_JOB_SECRETS, liveOnSameHost, secretsFoundIn, secretsNamed, secretsTypedBy, siteMarking, signInSchema, uploadRequestSchema, uploadResponseSchema, writeModeVerdict, writePolicyOf, type AcceptContext, type RequestRules, type RunnerSettings,
 } from './index.js';
 
@@ -56,10 +56,47 @@ describe('versions', () => {
   });
 
   it('a runner of any contract before this one is told to update', () => {
-    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([19, 19]);
-    for (const contract of [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]) expect(checkRunnerVersion({ contract, version: '1.0.0' }), String(contract)).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
-    expect(checkRunnerVersion({ contract: 19, version: '1.0.0' })).toEqual({ ok: true });
-    expect(checkRunnerVersion({ contract: 20, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
+    expect([CONTRACT_VERSION, MIN_CONTRACT_VERSION]).toEqual([20, 20]);
+    for (const contract of [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]) expect(checkRunnerVersion({ contract, version: '1.0.0' }), String(contract)).toMatchObject({ ok: false, code: 'runner_too_old', message: expect.stringContaining('Update it') });
+    expect(checkRunnerVersion({ contract: 20, version: '1.0.0' })).toEqual({ ok: true });
+    expect(checkRunnerVersion({ contract: 21, version: '1.0.0' })).toMatchObject({ ok: false, code: 'runner_too_new' });
+  });
+
+  it('a journey job may be filmed, within limits, and no other type of job', async () => {
+    const recording = { fps: 5, maxBytes: RUNNER_LIMITS.recordingBytes, frameBytes: RUNNER_LIMITS.frameBytes };
+    expect(await answer(job((j) => { j.recording = recording; }))).toBe('ok');
+    expect(jobSchema.parse(job((j) => { j.recording = recording; }))).toMatchObject({ recording });
+    for (const bad of [{ ...recording, fps: 0 }, { ...recording, fps: 11 }, { ...recording, maxBytes: RUNNER_LIMITS.recordingBytes + 1 }, { ...recording, bucket: 'x' }]) expect(await answer(job((j) => { j.recording = bad; }))).toBe('invalid');
+    expect(await answer(job((j) => { j.recording = recording; j.kind = 'sign_in_check'; j.work = { role: 'anonymous' }; }))).toBe('invalid');
+  });
+
+  it('what is said of a recording arrives as it was sent, and nothing more', () => {
+    const lease = { contract: CONTRACT_VERSION, jobId: 'jr_1', leaseId: 'lease_1' };
+    const event = (recording: object): object => ({ ...lease, events: [{ contract: CONTRACT_VERSION, jobId: 'jr_1', type: 'recording', at: 5, recording }] });
+    const kept = { kept: true, recordingId: 'rec_1', ms: 9_000, width: 1280, height: 577, partial: true, markers: [{ step: 0, at: 0 }, { step: 1, at: 4_000 }], spans: [{ kind: 'held', from: 1, to: 2 }, { kind: 'sign_in', from: 3, to: 4 }] };
+    const good: Array<[{ safeParse: (v: unknown) => { success: boolean; data?: unknown } }, object]> = [
+      [recordingRequestSchema, { ...lease, contentType: 'application/x-tar', bytes: 10, sha256: SHA, startedAt: 1 }],
+      [recordingResponseSchema, { recordingId: 'rec_1', method: 'PUT', url: 'https://storage.test/x?sig=1', headers: { 'content-type': 'application/x-tar' }, expiresAt: 1 }],
+      [liveRequestSchema, { ...lease, watching: true }], [liveResponseSchema, { state: 'active', watching: false }],
+      [eventsRequestSchema, event(kept)], ...NO_RECORDING_REASONS.map((reason): [typeof eventsRequestSchema, object] => [eventsRequestSchema, event({ kept: false, reason })]),
+    ];
+    for (const [schema, value] of good) {
+      const read = schema.safeParse(value);
+      expect([read.success, read.data], JSON.stringify(value)).toEqual([true, value]);
+      expect(schema.safeParse({ ...value, more: 1 }).success).toBe(false);
+    }
+    for (const bad of [{ ...kept, url: 'https://x.test' }, { ...kept, ms: 0 }, { ...kept, partial: false }, { kept: false, reason: 'page said: 123' }, { kept: false, reason: 'refused', recordingId: 'rec_1' }, { ...kept, spans: Array.from({ length: MAX_RECORDING_SPANS + 1 }, () => kept.spans[0]) }]) {
+      expect(eventsRequestSchema.safeParse(event(bad)).success).toBe(false);
+    }
+    for (const over of [{ bytes: RUNNER_LIMITS.recordingBytes + 1 }, { contentType: 'video/webm' }, { sha256: 'x' }]) expect(recordingRequestSchema.safeParse({ ...good[0]![1], ...over }).success).toBe(false);
+  });
+
+  it('a live frame’s headers are read as numbers, and its path names the job and the lease', () => {
+    const head = { 'x-hoike-frame-seq': '3', 'x-hoike-frame-at': '1700000000000', 'x-hoike-frame-state': 'shown' };
+    expect(frameHeadersSchema.parse(head)).toEqual({ 'x-hoike-frame-seq': 3, 'x-hoike-frame-at': 1_700_000_000_000, 'x-hoike-frame-state': 'shown' });
+    expect(frameHeadersSchema.safeParse({ ...head, 'x-hoike-frame-state': 'none' }).success).toBe(true);
+    for (const over of [{ 'x-hoike-frame-seq': '-1' }, { 'x-hoike-frame-state': 'open' }, { 'x-hoike-frame-more': '1' }]) expect(frameHeadersSchema.safeParse({ ...head, ...over }).success).toBe(false);
+    expect(framePath('jr/1', 'l')).toBe('/runner/v1/frames/jr%2F1/l');
   });
 
   it('a job has none of the fields that only older runners needed', async () => {
@@ -410,7 +447,7 @@ describe('events and transport', () => {
     contract: CONTRACT_VERSION, jobId: 'jr_1', type: 'step', step: 0, status: 'pass', action: 'Open /books', diffs: [], checks: [], screenChecks: [], writes: [], times: { started: 1, judged: 2, ended: 3 }, ...over,
   });
   const page = { url: `${SITE}/books`, route: '/books', sig: 's', elements: [{ role: 'link', name: 'Dune' }] };
-  const usage = { browserSeconds: 4.2, bytesCaptured: 10, bytesUploaded: 10, picturesTaken: 1, picturesKept: 1 };
+  const usage = { browserSeconds: 4.2, bytesCaptured: 10, bytesUploaded: 10, picturesTaken: 1, picturesKept: 1, bytesRecorded: 0 };
 
   it('keys an event by its job and step, so a repeat is the same event', () => {
     const e = acceptEvent(step());

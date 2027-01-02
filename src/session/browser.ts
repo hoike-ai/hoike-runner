@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { WatchFront } from '../capture/index.js';
 import type { RunnerKeyType } from '../contract/index.js';
 import { jobSecrets, type Job, type JobOf } from '../contract/job.js';
 import type { BrowserEnding } from '../contract/session.js';
@@ -120,6 +121,11 @@ export interface SessionBrowser {
   kill(): Promise<BrowserEnding>;
   /** The browser went away and nobody here closed it. */
   lost(): boolean;
+  /**
+   * Says which tab is in front, and where the browser's own connection is, to film it (`capture/index.ts`). Apart from `driver`, because whoever has that address controls the
+   * browser: only the job's executor asks. Absent: this browser can't be filmed.
+   */
+  watchFront?: WatchFront;
   /** Where the browser was when this error came, or is now: for the reason of a job that stops. */
   where(err?: unknown): Where;
 }
@@ -364,7 +370,7 @@ export async function openSessionBrowser(job: Job, deps: OpenBrowserDeps, starte
         { identityOrigins: job.making !== undefined ? [] : rules.identityOrigins }),
       { beforeProgram: () => fence.freeze() },
     );
-    return { driver, fence, allowedOrigins, writePolicy: writePolicyOf(rules, mode), keepSession, close, kill, lost: () => !ours && d.closedReason?.() !== undefined, where: watch.where };
+    return { driver, fence, allowedOrigins, writePolicy: writePolicyOf(rules, mode), keepSession, close, kill, lost: () => !ours && d.closedReason?.() !== undefined, where: watch.where, ...(raw.watchFront !== undefined ? { watchFront: raw.watchFront.bind(raw) } : {}) };
   } catch (err) {
     const waiting = fence.waiting(); // before the proxy closes
     // Making a test account, someone can't sign in: whether a bot check is why is seen only while its page is still there.

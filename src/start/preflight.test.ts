@@ -23,6 +23,10 @@ describe('what start is given', () => {
   it('takes the addresses from the environment too, and --flag=value', () => {
     expect(readStartOptions(['--app=http://127.0.0.1:5173'], { ...env, HOIKE_URL: 'https://h.example.com/' }).config.url).toBe('https://h.example.com');
   });
+  it('takes --watch, which says nothing of the product', () => {
+    expect(readStartOptions(['--watch', ...args, '--watch'], env)).toEqual(readStartOptions(args, env));
+    expect(problem([...args, '--watch=0.0.0.0'], env)).toMatch(/only --hoike, --app and --watch/);
+  });
   it('is always a customer’s runner', () => {
     expect(readStartOptions(args, { ...env, HOIKE_RUNNER_TYPE: 'hosted', HOIKE_EGRESS_PROXY: 'http://p:1' }).config.keyType).toBe('customer');
   });

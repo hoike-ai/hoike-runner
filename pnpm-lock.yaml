@@ -195,6 +195,9 @@ importers:
         specifier: 6.2.3
         version: 6.2.3
     devDependencies:
+      '@jsquash/jpeg':
+        specifier: 2.0.0
+        version: 2.0.0
       '@modelcontextprotocol/sdk':
         specifier: 1.32.1
         version: 1.32.1(zod@3.25.76)
@@ -518,6 +521,10 @@ packages:
 
   '@jridgewell/sourcemap-codec@1.6.0':
     resolution: {integrity: sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw==}
+
+  '@jsquash/jpeg@2.0.0':
+    resolution: {integrity: sha512-jCWZuNr67xYnMdoM4N09hJ+c1G/5lhsMpdVgzWpcgGK26QIeNK6P2CYGuPePPzhygspeoWqYnw5phROJBlKa4g==}
+    engines: {node: '>=20'}
 
   '@modelcontextprotocol/sdk@1.32.1':
     resolution: {integrity: sha512-2DdE+SJDtzLEEWzY1ZjY7Q+VcPhcV1KisD3zI4u0XZyktsjHum1mwbMI+JaulUBi2OZk+KJAi2uPXzxichPkdw==}
@@ -1424,6 +1431,8 @@ snapshots:
       hono: 4.13.27
 
   '@jridgewell/sourcemap-codec@1.6.0': {}
+
+  '@jsquash/jpeg@2.0.0': {}
 
   '@modelcontextprotocol/sdk@1.32.1(zod@3.25.76)':
     dependencies:

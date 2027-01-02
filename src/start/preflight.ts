@@ -13,15 +13,17 @@ export interface StartOptions {
   app: URL;
 }
 
-const USAGE = 'Usage: hoike-runner start --hoike <Hoʻike address> --app <your app’s address>. The key goes in HOIKE_RUNNER_KEY, or in a file named by HOIKE_RUNNER_KEY_FILE.';
+const USAGE = 'Usage: hoike-runner start --hoike <Hoʻike address> --app <your app’s address> [--watch]. The key goes in HOIKE_RUNNER_KEY, or in a file named by HOIKE_RUNNER_KEY_FILE.';
 const LOOPBACK = /^(localhost|.*\.localhost|127(\.\d{1,3}){3}|\[::1\])$/;
 
 function flags(argv: readonly string[]): { hoike?: string; app?: string } {
   const out: { hoike?: string; app?: string } = {};
   for (let i = 0; i < argv.length; i++) {
+    // Read by `startRunner` itself: it says nothing of the product.
+    if (argv[i] === '--watch') continue;
     const m = /^--(hoike|app)(?:=([\s\S]*))?$/.exec(argv[i]!);
     // The argument is not repeated: it may be the key.
-    if (m === null) throw new ConfigError(`start takes only --hoike and --app, and argument ${String(i + 1)} is neither. ${USAGE}`);
+    if (m === null) throw new ConfigError(`start takes only --hoike, --app and --watch, and argument ${String(i + 1)} is none of them. ${USAGE}`);
     const value = m[2] ?? argv[++i];
     if (value === undefined) throw new ConfigError(`--${m[1]!} needs an address after it. ${USAGE}`);
     out[m[1] as 'hoike' | 'app'] = value;

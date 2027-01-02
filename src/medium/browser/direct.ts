@@ -174,8 +174,11 @@ export class HeadersUnsupportedError extends Error {
 
 const failure = (error: string): Answer =>({ success: false, data: null, error });
 
-/** An `ExecFn` that talks to the session's daemon when it can, and is `fallback` when it can't. The answers are the command line's own, to the letter that `AgentBrowserCli` reads. */
-export function directExec(fallback: ExecFn = defaultExec): ExecFn {
+/**
+ * An `ExecFn` that talks to the session's daemon when it can, and is `fallback` when it can't. The answers are the command line's own, to the letter that `AgentBrowserCli` reads.
+ * `mayStart`: false while the session's browser has a wall. The command line would start another browser, without one, for a daemon that has died, so the command fails instead.
+ */
+export function directExec(fallback: ExecFn = defaultExec, mayStart: () => boolean = () => true): ExecFn {
   // One browser's commands come one after another, so these two times are all there is to know.
   let changedAt = 0;
   let readAt = 0;
@@ -219,7 +222,7 @@ export function directExec(fallback: ExecFn = defaultExec): ExecFn {
         did([message]);
         if (err instanceof Stopped) return { stdout: '', exitCode: 1, [err.how]: true };
         // Only the first may go to the command line: what a batch has done is not done twice.
-        if (err instanceof NotThere && answers.length === 0) return fallback(cmd, args, { ...opts, timeoutMs: Math.max(1, deadline - Date.now()) });
+        if (err instanceof NotThere && answers.length === 0 && mayStart()) return fallback(cmd, args, { ...opts, timeoutMs: Math.max(1, deadline - Date.now()) });
         answers.push(failure(err instanceof NotThere ? 'the browser went away' : (err as Error).message));
       }
       if (bail && !answers.at(-1)!.success) break;

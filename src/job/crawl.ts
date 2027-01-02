@@ -79,7 +79,7 @@ export async function runCrawlJob(job: CrawlJob, deps: CrawlJobDeps): Promise<Fi
   const { work, target } = job;
   const now = deps.now ?? Date.now;
   const keyed = { contract: CONTRACT_VERSION, jobId: job.jobId } as const;
-  const usage: FinishedEvent['usage'] = { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 };
+  const usage: FinishedEvent['usage'] = { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0, bytesRecorded: 0 };
   const beganAt = now();
   const deadline = job.maxSeconds !== undefined ? (deps.beganAt ?? beganAt) + job.maxSeconds * 1000 : undefined;
   const measure = job.capture === 'review' && deps.pictures !== undefined ? deps.measuring : undefined;

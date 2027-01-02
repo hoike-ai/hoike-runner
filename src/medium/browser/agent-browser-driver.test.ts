@@ -472,12 +472,15 @@ describe('AgentBrowserDriver when its daemon changes', () => {
   /** A guarded driver whose daemon is process 100, and everything done to its browser, in order. */
   const guarded = async (ends = true) => {
     const log: string[] = [];
-    const now: { daemon: number | undefined } = { daemon: 100 };
+    const now: { daemon: number | undefined; unreadable?: boolean; during?: (() => void) | undefined } = { daemon: 100 };
     let walls = 0;
     const cli: CliRunner = {
       run: async <T>(args: string[]) => {
         log.push(args[0] === 'eval' ? 'eval' : args.join(' '));
         if (args[0] === 'open') now.daemon ??= 200; // a command that finds no daemon starts one
+        const { during } = now;
+        now.during = undefined;
+        during?.();
         return (args[0] === 'eval' ? { result: 'updated' } : {}) as T;
       },
       closeStream: async () => { log.push('close stream'); },
@@ -492,7 +495,7 @@ describe('AgentBrowserDriver when its daemon changes', () => {
       };
     };
     const killer = async () => { log.push('kill'); return { how: 'killed' as const, killed: [] }; };
-    const driver = new AgentBrowserDriver({ cli, guardCli: cli, networkGuard, daemon: async () => now.daemon, killer });
+    const driver = new AgentBrowserDriver({ cli, guardCli: cli, networkGuard, daemon: async () => { if (now.unreadable === true) throw new Error('not readable'); return now.daemon; }, killer });
     await driver.open('about:blank');
     expect((await driver.guardRequests(spec)).applied).toBe(true);
     log.length = 0;
@@ -522,6 +525,35 @@ describe('AgentBrowserDriver when its daemon changes', () => {
     await Promise.all([driver.open('https://x.test/1'), driver.open('https://x.test/2')]);
     expect(log.slice(0, again.length)).toEqual(again);
     expect(log.slice(again.length).sort()).toEqual(['open https://x.test/1', 'open https://x.test/2']);
+  });
+
+  it('holds the new one at once when it came while a command ran, and that command fails', async () => {
+    const { driver, log, now } = await guarded();
+    now.during = () => { now.daemon = 200; };
+    await expect(driver.open('https://x.test/')).rejects.toThrow('another took its place');
+    expect(log).toEqual(['open https://x.test/', ...again]);
+    log.length = 0;
+    await driver.open('https://x.test/2');
+    expect(log).toEqual(['open https://x.test/2']);
+  });
+
+  it('leaves the answer of a command alone when the daemon died after it', async () => {
+    const { driver, log, now } = await guarded();
+    now.during = () => { now.daemon = undefined; };
+    await driver.open('https://x.test/');
+    expect(log).toEqual(['open https://x.test/']);
+    await driver.open('https://x.test/2');
+    expect(log).toEqual(['open https://x.test/', ...again, 'open https://x.test/2']);
+  });
+
+  it('ends no browser, and sends nothing, when it can\'t be read which one it is', async () => {
+    const { driver, log, now } = await guarded();
+    now.unreadable = true;
+    await expect(driver.open('https://x.test/')).rejects.toThrow('not readable');
+    expect(log).toEqual([]);
+    now.unreadable = false;
+    await driver.open('https://x.test/');
+    expect(log).toEqual(['open https://x.test/']);
   });
 
   it('sends nothing more when the old Chrome would not end', async () => {

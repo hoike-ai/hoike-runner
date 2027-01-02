@@ -7,6 +7,7 @@ import { CONTRACT_VERSION } from '../contract/version.js';
 import { keepPicture, type PictureSink } from '../job/picture.js';
 import { runJob } from '../job/run.js';
 import { PageUnsettledError } from '../medium/browser/settle.js';
+import type { Watch } from '../local/watch.js';
 import type { HostAccess } from '../net/host-forwarder.js';
 import { withSecretPathSegments } from '../replay/scrub.js';
 import { measurementInitParts } from '../review/measure/init-parts.js';
@@ -34,6 +35,8 @@ import { cannotTypeStepSecrets, secretNamesOf } from '../secrets/step-secrets.js
 import { runOwnSignInJob, type OwnSignInDeps, type OwnWindow } from './own-sign-in.js';
 import type { JobExecutor, JobRun } from './serve.js';
 import { serveSession, sessionEnds } from './session.js';
+import { startFilm, type Film, type FilmDeps } from './film.js';
+import { startLive } from './live.js';
 import { KEEP_MS, errorInFull, keepFolder, keepTidy, resultHere, saidHere, type Here } from './stopped-log.js';
 
 // The runner's own job execution: check the job again (section 6: refused on both sides), open a fresh guarded browser, sign in, run the runner half, close the browser.
@@ -52,6 +55,10 @@ export interface ExecutorDeps {
   maxSessions?: number;
   /** How busy this computer is. A seam for tests. */
   load?: () => Load;
+  /** The run's film. Seams for tests: what films the browser, and how long the upload may take. */
+  film?: Pick<FilmDeps, 'start' | 'endMs'>;
+  /** The page of `start --watch`: a customer's runner only. */
+  watch?: Pick<Watch, 'run'> | undefined;
   /** This runner's own settings: which sites are live, which hosts are production. */
   settings?: RunnerSettings;
   /** The secrets a sign-in recipe or a step may name. A customer's runner only. */
@@ -89,7 +96,10 @@ function productNamesOf(id: string, products: () => ReadonlyArray<{ id?: string 
   return [id, ...known.filter((p) => p.id === id).map((p) => p.key)];
 }
 
-const NO_USAGE: FinishedEvent['usage'] = { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 };
+/** A run filmed only to be watched on this computer keeps no recording: a file that may hold nothing. */
+const WATCH_ONLY = { fps: 5, maxBytes: 0 };
+
+const NO_USAGE: FinishedEvent['usage'] = { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0, bytesRecorded: 0 };
 
 const stepsOf = (job: Job): number => (job.kind === 'journey' || job.kind === 'sweep' ? job.work.steps.length : 0);
 
@@ -282,9 +292,27 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
       // Looked for only where a stage of a making can't go on, on the page where it stopped: a check that lets the browser pass is on many pages.
       if (making !== undefined && sent.type === 'step' && sent.status === 'fail') atFailure ??= { botCheck: await botCheckOn(browser?.driver, job, 'steps') };
       if (sent.type !== 'finished') return emit(sent);
-      const e = await accountTaken(sent);
+      const e = await filmed(await accountTaken(sent));
       result = e;
       return emit(deps.keyType === 'customer' && (errors.size > 0 || e.status === 'error') ? resultHere(e, { load: here().load, logFile: errors.size > 0 ? here().logFile : undefined }) : e);
+    };
+    /** The film of a journey whose job asks for one, once its browser is open. */
+    const filming = job.kind === 'journey' ? job.recording : undefined;
+    let film: Film | undefined;
+    // From before the browser opens: whoever watches is told that the run is signing in.
+    const live = filming !== undefined && run.live !== undefined ? startLive(run.live, { frameBytes: filming.frameBytes, state: job.signIn.how !== 'visitor' ? 'sign_in' : undefined }) : undefined;
+    const secretsNow = (): string[] => Object.values(held?.values() ?? {});
+    const watched = job.kind === 'journey' && deps.keyType === 'customer'
+      ? deps.watch?.run({ name: redactSecrets(job.work.name, held?.values() ?? {}), steps: job.work.steps.length, state: job.signIn.how !== 'visitor' ? 'sign_in' : undefined }) : undefined;
+    /** How it is filmed: as the job asks, else for the page on this computer alone. */
+    const shooting = filming ?? (watched !== undefined ? WATCH_ONLY : undefined);
+    /** The film ends with the run's last step: it is sent before the run's result, which it changes in nothing but how much was sent. */
+    const filmed = async (e: FinishedEvent): Promise<FinishedEvent> => {
+      if (filming === undefined || run.lost) return e;
+      const { recording, bytes } = film === undefined ? { recording: { kept: false as const, reason: 'not_started' as const }, bytes: 0 } : await film.finish();
+      // The result goes whether or not Hoʻike could take this (`serve.ts` logs it). A lease that is lost is found as the result is sent.
+      await emit({ contract: CONTRACT_VERSION, jobId: job.jobId, type: 'recording', at: Date.now(), recording }).catch(() => undefined);
+      return { ...e, usage: { ...e.usage, bytesRecorded: bytes } };
     };
     /** The end of a making's stage: an account that has signed in is the role's from here on, before Hoʻike hears that it is. */
     const accountTaken = async (e: FinishedEvent): Promise<FinishedEvent> => {
@@ -323,7 +351,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
         settings, env: { ...env, TMPDIR: dir }, secrets, signal: limit.signal, keyType: deps.keyType, load: deps.load, secretsFromHoike: deps.keyType === 'hosted',
         ...(mail !== undefined ? { mail: (want) => mail(want, limit.signal) } : {}),
         ...(savedSessions !== undefined && !provesAccount ? { savedSessions, reuseCheckMs: deps.reuseCheckMs, log: (line: string) => log?.(redactSecrets(`job ${job.jobId}: ${line}`, held?.values() ?? {})) } : {}),
-        redactToo: (values: readonly string[]) => held?.redactToo(values), pageReadMs: deps.pageReadMs,
+        redactToo: (values: readonly string[]) => { held?.redactToo(values); film?.secretsChanged(); }, pageReadMs: deps.pageReadMs,
         ...(loginService !== undefined ? { loginService } : {}),
         ...(deps.createDriver !== undefined ? { createDriver: deps.createDriver } : {}), ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
         ...(deps.hostAccess !== undefined ? { hostAccess: deps.hostAccess } : {}),
@@ -331,6 +359,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
         ...(job.capture === 'review' ? { initParts: measurementInitParts() } : {}),
       }, () => undefined);
       const { driver, writePolicy, fence } = browser;
+      if (shooting !== undefined && job.kind === 'journey') film = await startFilm(job, shooting, { watchFront: browser.watchFront, secrets: secretsNow, dir, run, live, watch: watched, ...deps.film });
       // A reach job opens the address itself: whether it opens is its result.
       // A page that never settles is not the end of a crawl, which says so of each page that doesn't.
       since = Date.now();
@@ -343,6 +372,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
         ...(job.kind === 'crawl' ? { signal: run.signal, beganAt } : { signal: job.kind === 'reach' ? run.signal : limit.signal }), refused: (url) => fence.hasRefused(url), takeRefused: () => fence.takeRefused(),
         screenChecks: true,
         pictures: keepPictures,
+        ...(film !== undefined ? { stepAt: film.stepAt } : {}),
       });
     } catch (err) {
       if (run.lost) return;
@@ -357,6 +387,10 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
     } finally {
       clearTimeout(over);
       run.signal.removeEventListener('abort', stopOnRun);
+      live?.stop();
+      watched?.end();
+      // Before anything of the app is opened again.
+      await film?.discard();
       await browser?.keepSession();
       await browser?.close().catch(() => undefined);
       const bad = deps.keyType === 'customer' && !run.lost && !run.signal.aborted && result !== undefined && result.status !== 'passed' && result.summary.cancelled !== true;

@@ -173,7 +173,7 @@ describe('a job that signs in', () => {
     for (const kind of ['journey', 'sign_in_check']) {
       const { end, kept } = await on(stuck(), kind);
       expect(end).toMatchObject({
-        status: 'error', summary: { error: 'sign_in_failed' }, usage: { picturesTaken: 1, picturesKept: 1 },
+        status: 'error', summary: { error: 'sign_in_failed' }, usage: { picturesTaken: 1, picturesKept: 1, bytesRecorded: 0 },
         signInPage: { title: 'Sign in to Books', text: ['Welcome back [redacted]'], alerts: ['Too many attempts. Try again later.'], picture: { kept: 'stored', pictureId: 'shot_1' } },
       });
       expect(end.signInPage!.address).toMatch(/^https:\/\/books\.test\/sign-in\?ticket=.*#\/second$/);

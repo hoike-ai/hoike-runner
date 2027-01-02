@@ -35,7 +35,7 @@ const sent = (raw: Raw): Raw => JSON.parse(JSON.stringify(raw)) as Raw;
 
 const event = (over: Raw): Raw => ({ contract: CONTRACT_VERSION, jobId: 'jr_1', ...over });
 const step = (over: Raw = {}): Raw => event({ type: 'step', step: 0, status: 'pass', action: 'Open a page', diffs: [], checks: [], screenChecks: [], writes: [], times: { started: 1, judged: 2, ended: 3 }, ...over });
-const finished = (over: Raw = {}): Raw => event({ type: 'finished', at: 9, status: 'passed', summary: { steps: 1 }, usage: { browserSeconds: 1, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 }, ...over });
+const finished = (over: Raw = {}): Raw => event({ type: 'finished', at: 9, status: 'passed', summary: { steps: 1 }, usage: { browserSeconds: 1, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0, bytesRecorded: 0 }, ...over });
 const visit = {
   at: 5, address: `${SITE}/books/…?tab=notes#/notes/7`, title: 'Dune', sig: 'v2:abc',
   elements: [{ role: 'link', name: 'Home', region: [{ role: 'navigation' }] }],

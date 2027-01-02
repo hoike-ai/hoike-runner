@@ -62,15 +62,26 @@ export async function processState(pid: number): Promise<string | undefined> {
 }
 
 /**
- * The process id of the session's daemon, or undefined when none runs. Asked before every command, so it starts no process: a zombie is looked for only where /proc can tell (on the pod nobody
- * collects a daemon that died; elsewhere the system does).
+ * The process id of the session's daemon, or undefined when none runs: there is no file, or no such process. Any other trouble with the file (too many open files, one that is just being
+ * written) says nothing of the daemon, so it is read again, and then this rejects: a healthy browser is not to be ended for it. Asked before every command, so it starts no process: a zombie
+ * is looked for only where /proc can tell (on the pod nobody collects a daemon that died; elsewhere the system does).
  */
-export async function runningDaemon(session: string, env: NodeJS.ProcessEnv): Promise<number | undefined> {
-  const pid = await readFile(join(socketDirOf(scrubbedEnv(env)), `${session}.pid`), 'utf8').then((t) => Number.parseInt(t.trim(), 10), () => Number.NaN);
-  if (!Number.isFinite(pid) || pid <= 1) return undefined;
-  if (existsSync('/proc/self/stat')) return (await processRunning(pid)) ? pid : undefined;
-  try { process.kill(pid, 0); return pid; } catch { return undefined; }
+export async function runningDaemon(session: string, env: NodeJS.ProcessEnv, read: (path: string) => Promise<string> = (path) => readFile(path, 'utf8')): Promise<number | undefined> {
+  const path = join(socketDirOf(scrubbedEnv(env)), `${session}.pid`);
+  for (let tries = 1; ; tries++) {
+    try {
+      const pid = Number.parseInt((await read(path)).trim(), 10);
+      if (!Number.isFinite(pid) || pid <= 1) throw new Error('it holds no process id');
+      if (existsSync('/proc/self/stat')) return (await processRunning(pid)) ? pid : undefined;
+      try { process.kill(pid, 0); return pid; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM' ? pid : undefined; }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      if (tries === DAEMON_READS) throw new Error(`the process id of agent-browser could not be read: ${(err as Error).message}`);
+      await new Promise((r) => { setTimeout(r, 20 * tries); });
+    }
+  }
 }
+const DAEMON_READS = 4;
 
 export interface CloseAndKillOptions {
   session: string;

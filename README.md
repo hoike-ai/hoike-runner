@@ -6,7 +6,7 @@ It has no database and no storage. It can run:
 
 - **On your laptop, with no account.** Claude (or any MCP client) starts `hoike-runner mcp` and tests your app; journeys and reports are plain files.
 - **Next to your app, for Hoʻike.** `hoike-runner setup` is one command: it signs in through your browser, sets the runner up to run in the background and test the app running on your computer, and adds Hoʻike to Claude Code. See below.
-- **As a worker.** `hoike-runner serve` asks a Hoʻike server for work over outbound HTTPS and reports results. Neither mode opens a listening port.
+- **As a worker.** `hoike-runner serve` asks a Hoʻike server for work over outbound HTTPS and reports results. Neither mode opens a listening port (`hoike-runner start --watch`, off by default, opens one on this computer only).
 
 License: Apache-2.0 (see `LICENSE`). Third-party notices: `NOTICE`. Security reports: `SECURITY.md`.
 
@@ -75,6 +75,10 @@ npx -y -p agent-browser@0.45.1 -p https://codeload.github.com/hoike-ai/hoike-run
 That installs the runner from this repository with the agent-browser version it is verified against, and starts it. It uses the Chrome you already have (set `CHROME_PATH` if it is somewhere unusual), says what is missing if anything is, and takes no work until your app answers at `--app`. Leave the window open while you want tests to run; Ctrl+C stops it, and the same command starts it again.
 
 The key is read from `HOIKE_RUNNER_KEY`, or from a file named by `HOIKE_RUNNER_KEY_FILE` if you would rather not have it in your shell history. It is never printed. The connection is outbound only; nothing on your computer is opened to the internet.
+
+To watch the runs in a browser on this computer, add `--watch`: the runner prints an address, and the page there shows each run's pictures, with secrets blacked out. No picture leaves your computer by that page, and nothing can be done from it.
+Any program run by you on this computer that learns the address can watch, so treat it like a password; a new one is made at each start.
+If setup already runs a runner in the background, `hoike-runner stop` it first, then run `hoike-runner start --watch`.
 
 ## Install from source
 

@@ -1,7 +1,11 @@
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
-import { Blocked, KeyRefused, RunnerClient, Unavailable } from './client.js';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { Blocked, KeyRefused, RecordingNotSent, RunnerClient, Unavailable } from './client.js';
 import { serve } from './serve.js';
 
 const KEY = `hoike_rnk_${'client'}Key0123456789`; // made up
@@ -92,5 +96,64 @@ describe('a 401 or 403', () => {
     await serve({ client, config: { concurrency: 1 }, version: '1.0.0', kinds: ['journey'], execute: async () => undefined, signal: stop.signal, sleep: async () => undefined, log: (l) => lines.push(l) });
     expect(asks).toBe(3);
     expect(lines.filter((l) => l.includes('something between this computer and Hoʻike is blocking it'))).toHaveLength(1);
+  });
+});
+
+describe('the recording of a run', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hoike-send-'));
+  const bytes = Buffer.alloc(3_000_000, 'film');
+  const file = { path: join(dir, 'r.tar'), bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), startedAt: 7 };
+  writeFileSync(file.path, bytes);
+  afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  /** Hoʻike and its storage in one. */
+  const both = async (o: { link?: number; put?: number | 'never' } = {}) => {
+    const seen: Array<{ path: string; headers: Record<string, unknown>; body: Buffer }> = [];
+    const url = await listen((req, res) => {
+      const parts: Buffer[] = [];
+      req.on('data', (b: Buffer) => parts.push(b)).on('end', () => {
+        seen.push({ path: req.url ?? '', headers: req.headers, body: Buffer.concat(parts) });
+        if (req.method === 'PUT') { if (o.put !== 'never') res.writeHead(o.put ?? 200).end(); return; }
+        res.writeHead(o.link ?? 200, { 'content-type': 'application/json' }).end(JSON.stringify(o.link !== undefined ? { error: 'not_configured' } : {
+          recordingId: 'rec_1', method: 'PUT', url: `${url}/put?sig=1`, headers: { 'content-type': 'application/x-tar', 'content-length': String(file.bytes), 'x-sum': 'abc' }, expiresAt: 9 }));
+      });
+    });
+    return { client: new RunnerClient({ baseUrl: url, key: KEY }), seen };
+  };
+
+  it('is asked a link for, and is then put there once, whole, with the link’s headers and not the key', async () => {
+    const { client, seen } = await both();
+    await expect(client.sendRecording(lease, file, AbortSignal.timeout(10_000))).resolves.toBe('rec_1');
+    expect(seen.map((s) => s.path)).toEqual(['/runner/v1/recording', '/put?sig=1']);
+    expect(JSON.parse(seen[0]!.body.toString())).toMatchObject({ ...lease, contentType: 'application/x-tar', bytes: file.bytes, sha256: file.sha256, startedAt: 7 });
+    expect(seen[0]!.body.toString()).not.toContain(dir);
+    expect(seen[1]!.headers).toMatchObject({ 'content-type': 'application/x-tar', 'content-length': String(file.bytes), 'x-sum': 'abc' });
+    expect(seen[1]!.headers['authorization']).toBeUndefined();
+    expect(seen[1]!.body.equals(bytes)).toBe(true);
+  });
+
+  it('is refused, or not taken: each is its own reason, and nothing is tried again', async () => {
+    for (const [o, reason, calls_] of [[{ link: 501 }, 'refused', 1], [{ put: 403 }, 'upload_failed', 2]] as const) {
+      const { client, seen } = await both(o);
+      const err = await client.sendRecording(lease, file, AbortSignal.timeout(10_000)).then(() => undefined, (e: unknown) => e);
+      expect(err).toBeInstanceOf(RecordingNotSent);
+      expect([(err as RecordingNotSent).reason, seen.length]).toEqual([reason, calls_]);
+      server!.closeAllConnections(); server!.close();
+    }
+  });
+
+  it('ends with its time, while storage says nothing', async () => {
+    const { client } = await both({ put: 'never' });
+    const from = Date.now();
+    await expect(client.sendRecording(lease, file, AbortSignal.timeout(300))).rejects.toBeInstanceOf(Error);
+    expect(Date.now() - from).toBeLessThan(3_000);
+  });
+
+  it('goes nowhere from Hoʻike’s own runner when it has no way out', async () => {
+    const { client: _c, seen } = await both();
+    const base = `http://127.0.0.1:${String((server!.address() as AddressInfo).port)}`;
+    const client = new RunnerClient({ baseUrl: base.replace('127.0.0.1', 'localhost'), key: KEY, behindProxy: true });
+    await expect(client.sendRecording(lease, file, AbortSignal.timeout(5_000))).rejects.toMatchObject({ reason: 'upload_failed' });
+    expect(seen.map((s) => s.path)).toEqual(['/runner/v1/recording']);
   });
 });

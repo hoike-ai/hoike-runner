@@ -88,4 +88,31 @@ describe.skipIf(!AB_BIN)('the stream port', () => {
     expect(server.hits.filter((h) => h.startsWith('POST'))).toEqual([]);
     for (const p of old) expect(await processRunning(p)).toBe(false);
   }, 60_000);
+
+  // `title` goes to the daemon's socket, which then finds nobody. `mouse` goes by the command line, which starts another daemon.
+  it.each([['to its socket', false, ['get', 'title']], ['by the command line', true, ['mouse', 'move', '5', '5']]] as Array<[string, boolean, string[]]>)('no Chrome is left without the wall when the daemon dies just after the look at it, by a command that goes %s', async (_how, starts, command) => {
+    const requestGuard: RequestGuardSpec = { origins: [server.origin], blockUnsafe: true, blockEveryPath: true, allowUnsafePaths: [], deniedProcedures: [], deniedPaths: [] };
+    driver = createAgentBrowserDriver(session, { binary: AB_BIN!, env: priv.env, requestGuard });
+    await driver.open('about:blank');
+    await driver.open(server.origin);
+    expect((await driver.guardRequests(requestGuard)).applied).toBe(true);
+    const [before, old] = [daemon(), chrome()];
+    // Right after the look, which is the last thing before the command goes.
+    const d = driver as unknown as { checkDaemon(): Promise<void> };
+    const look = d.checkDaemon.bind(driver);
+    d.checkDaemon = async () => { await look(); d.checkDaemon = look; process.kill(before, 'SIGKILL'); await sleep(50); };
+    await expect(driver.raw(command)).rejects.toThrow(/went away/);
+    // At once, before any other command of the driver: a Chrome that came has its wall, and its port is closed.
+    if (starts) {
+      expect(daemon()).not.toBe(before);
+      expect(await port()).toBeNull();
+      expect(driver.walled).toBe(true);
+    } else expect(daemon()).toBe(before); // the dead one's file: no other was started
+    await driver.dispatch({ kind: 'navigate', payload: server.origin });
+    expect(daemon()).not.toBe(before);
+    expect(await port()).toBeNull();
+    expect(await postPastThePage('/w/after')).toBe('blocked');
+    expect(server.hits.filter((h) => h.startsWith('POST'))).toEqual([]);
+    for (const p of old) expect(await processRunning(p)).toBe(false);
+  }, 60_000);
 });

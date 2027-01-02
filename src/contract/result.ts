@@ -21,7 +21,7 @@ import { box, engineEvent, landmark, refusedAddress, sizeSchema } from './shared
 import { MAX_OWN_SITES } from './sign-in.js';
 import { CONTRACT_VERSION } from './version.js';
 
-// The result: `started`, one `step` for each step, and `finished`; while a journey's step runs, a `stage` for each stage it reaches; and after it, a `picture` for its picture. The runner reports what it saw; Hoʻike decides what counts. Every object is
+// The result: `started`, one `step` for each step, and `finished`; before that, of a journey that is filmed, `recording`; while a journey's step runs, a `stage` for each stage it reaches; and after it, a `picture` for its picture. The runner reports what it saw; Hoʻike decides what counts. Every object is
 // strict, so what must never leave the customer's network (request and response bodies, cookies, storage, a field's value, a script's output) has no place to go: an event that
 // carries one is refused, not trimmed. Text is scrubbed BEFORE an event is made.
 
@@ -214,6 +214,9 @@ export type StepMeasurement = z.infer<typeof measurementSchema>;
 
 const viewport = z.object({ width: z.number().positive(), height: z.number().positive(), deviceScaleFactor: z.number().positive() }).strict();
 
+/** More than a run has: a runner says the first ones. */
+export const MAX_RECORDING_SPANS = 5000;
+
 const keyed = { contract: z.literal(CONTRACT_VERSION), jobId: idSchema };
 
 const startedSchema = z.object({
@@ -237,6 +240,38 @@ const stageSchema = z.object({ ...keyed, type: z.literal('stage'), at: timeSchem
 
 /** What became of the picture that a journey's step called `pending`. It comes after that step, once for each, and before `finished`. */
 const pictureSchema = z.object({ ...keyed, type: z.literal('picture'), at: timeSchema, step: countSchema, picture }).strict();
+
+/** Why a run has no recording. Never the words of an error, which could quote a page. */
+export const NO_RECORDING_REASONS = [
+  /** The browser never opened, or never got past its sign-in. */ 'not_started',
+  /** The capture could not start, or broke. */ 'capture_failed',
+  /** Nothing of a page could be shown. */ 'no_pictures',
+  /** Hoʻike gave no link for it. */ 'refused', 'upload_failed', 'upload_timeout',
+  /** The run was stopped. */ 'cancelled',
+] as const;
+export type NoRecordingReason = (typeof NO_RECORDING_REASONS)[number];
+
+const since = z.number().int().min(0).max(7 * 24 * 3600_000);
+/** What became of a run's recording. Times are ms from the video's start. */
+const recordingOutcome = z.discriminatedUnion('kept', [
+  z.object({
+    kept: z.literal(true),
+    /** From the answer to the recording request. */
+    recordingId: idSchema,
+    ms: since.min(1),
+    width: z.number().int().min(1).max(10_000), height: z.number().int().min(1).max(10_000),
+    /** It ends before the run does. */
+    partial: z.literal(true).optional(),
+    /** When each step started. */
+    markers: z.array(z.object({ step: countSchema, at: since }).strict()).max(2000),
+    /** `held`: the last clean picture stands, because a secret was on the page. `sign_in`: nothing of the page is shown. */
+    spans: z.array(z.object({ kind: z.enum(['held', 'sign_in']), from: since, to: since }).strict()).max(MAX_RECORDING_SPANS),
+  }).strict(),
+  z.object({ kept: z.literal(false), reason: z.enum(NO_RECORDING_REASONS) }).strict(),
+]);
+export type RecordingOutcome = z.infer<typeof recordingOutcome>;
+/** Once, before `finished`, of a journey whose job has `recording`. It never changes the run's result. */
+const recordingSchema = z.object({ ...keyed, type: z.literal('recording'), at: timeSchema, recording: recordingOutcome }).strict();
 
 const stepSchema = z.object({
   ...keyed,
@@ -377,15 +412,16 @@ const finishedSchema = z.object({
   ownSignIn: ownSignInSchema.optional(),
   /** Only of a journey or a sign-in check whose sign-in failed (`summary.error` `sign_in_failed`), when its page could still be looked at. */
   signInPage: signInPageSchema.optional(),
-  usage: z.object({ browserSeconds: z.number().min(0), bytesCaptured: countSchema, bytesUploaded: countSchema, picturesTaken: countSchema, picturesKept: countSchema }).strict(),
+  usage: z.object({ browserSeconds: z.number().min(0), bytesCaptured: countSchema, bytesUploaded: countSchema, picturesTaken: countSchema, picturesKept: countSchema, bytesRecorded: countSchema }).strict(),
 }).strict();
 
-export const jobEventSchema = z.discriminatedUnion('type', [startedSchema, stageSchema, stepSchema, pictureSchema, finishedSchema]);
+export const jobEventSchema = z.discriminatedUnion('type', [startedSchema, stageSchema, stepSchema, pictureSchema, recordingSchema, finishedSchema]);
 export type JobEvent = z.infer<typeof jobEventSchema>;
 export type StartedEvent = Extract<JobEvent, { type: 'started' }>;
 export type StageEvent = Extract<JobEvent, { type: 'stage' }>;
 export type StepEvent = Extract<JobEvent, { type: 'step' }>;
 export type PictureEvent = Extract<JobEvent, { type: 'picture' }>;
+export type RecordingEvent = Extract<JobEvent, { type: 'recording' }>;
 export type FinishedEvent = Extract<JobEvent, { type: 'finished' }>;
 
 /**

@@ -74,7 +74,7 @@ export async function runReachJob(job: ReachJob, deps: ReachJobDeps): Promise<Fi
     ...keyed, type: 'finished', at,
     ...(cancelled ? { status: 'error', summary: { steps: 0, cancelled: true } }
       : { status: reach.ok ? 'passed' : 'failed', summary: { steps: 0, ...(reach.reason !== undefined ? { reason: reach.reason } : {}) }, reach }),
-    usage: { browserSeconds: (at - beganAt) / 1000, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 },
+    usage: { browserSeconds: (at - beganAt) / 1000, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0, bytesRecorded: 0 },
   };
   await deps.emit(event);
   return event;

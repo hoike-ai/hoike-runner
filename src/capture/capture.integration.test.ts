@@ -1,0 +1,164 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import net, { type AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import { AB_BIN, sleep } from '../medium/browser/real-chrome.testkit.js';
+import { SECRET, pictureOf, studio, unpack, until, type Studio } from './capture.testkit.js';
+import type { FrontTab, WatchFront } from './index.js';
+import type { CapturedFrame } from './index.js';
+
+// What the capture films, and that nothing which goes wrong with it harms the browser it films.
+//   HOIKE_AB_BIN=<agent-browser 0.45.1> pnpm vitest run src/capture/capture.integration.test.ts --maxWorkers=1 --minWorkers=1
+
+const colour = (c: string, more = ''): string => `<!doctype html><title>${c}</title><body style="background:${c}">${more}`;
+const PAGES = {
+  '/red': colour('#c00'), '/green': colour('#0a0'), '/blue': colour('#00c'),
+  '/opens': colour('#c00', `<script>window.go=()=>{window.open('/green')}</script>`),
+  '/busy': colour('#c00', '<p id=n></p><script>let i=0;const f=()=>{n.textContent=i++;requestAnimationFrame(f)};f()</script>'),
+  '/secret': colour('#c00', `<h1 id=k></h1><script>window.show=(on)=>{k.textContent=on?'${SECRET}':'';document.body.style.background=on?'#00c':'#0a0'}</script>`),
+};
+const colourOf = async (f: CapturedFrame): Promise<string> => {
+  const p = await pictureOf(f);
+  const i = ((p.height - 20) * p.width + p.width - 20) * 4;
+  return ['red', 'green', 'blue'][[0, 1, 2].reduce((a, b) => (p.data[i + b]! > p.data[i + a]! ? b : a))]!;
+};
+
+describe.skipIf(!AB_BIN)('the capture', () => {
+  let s: Studio;
+  const set = async (path: string, opts?: { guarded: boolean }): Promise<Studio> => { s = await studio(PAGES, opts); await s.driver.open(`${s.origin}${path}`); return s; };
+  const shows = async (film: { frames: CapturedFrame[] }, want: string): Promise<void> => until(async () => film.frames.length > 0 && await colourOf(film.frames.at(-1)!) === want);
+  afterEach(async () => { await s.close(); }, 60_000);
+
+  it('follows the tab the browser is on: one a page opens, one that is chosen, and back when it is closed', async () => {
+    await set('/opens');
+    const film = await s.film();
+    await shows(film, 'red');
+    await s.run('go()');
+    await shows(film, 'green');
+    const [first, second] = await s.driver.tabs();
+    await s.driver.raw(['tab', first!.id]);
+    await shows(film, 'red');
+    await s.driver.raw(['tab', second!.id]);
+    await shows(film, 'green');
+    await s.driver.closeTab(second!.id);
+    await shows(film, 'red');
+  }, 60_000);
+
+  it('takes five a second from a page that never stops', async () => {
+    await set('/busy');
+    const film = await s.film();
+    await until(() => film.frames.length > 0);
+    const before = film.frames.length;
+    await sleep(4_000);
+    const rate = (film.frames.length - before) / 4;
+    expect(rate).toBeLessThanOrEqual(5.3);
+    expect(rate).toBeGreaterThan(3.5);
+  }, 60_000);
+
+  it('has its newest frame for one who joins while the page stands still', async () => {
+    await set('/red');
+    const film = await s.film();
+    film.capture.live(false);
+    await until(async () => await film.capture.newest() !== undefined);
+    await sleep(2_000); // nothing changes, and nobody watches
+    const [sent, from] = [film.frames.length, Date.now()];
+    const newest = await film.capture.newest();
+    expect(await colourOf(newest!)).toBe('red');
+    expect(Date.now() - from).toBeLessThan(1_000);
+    expect(film.frames.length).toBe(sent);
+  }, 60_000);
+
+  it('holds the last clean frame while a secret is on the page, says so, and goes on after it', async () => {
+    await set('/secret');
+    const film = await s.film();
+    await shows(film, 'red');
+    await s.run('show(true)');
+    await until(() => film.capture.state === 'held');
+    expect(await colourOf((await film.capture.newest())!)).toBe('red');
+    await s.run('show(false)');
+    await shows(film, 'green');
+    expect(film.states).toEqual(['held', 'shown']);
+    const recording = (await film.capture.stop())!;
+    expect(recording.spans).toEqual([{ kind: 'held', from: expect.any(Number) as number, to: expect.any(Number) as number }]);
+    for (const f of film.frames) expect(await colourOf(f)).not.toBe('blue');
+    // What is recorded is what was sent, each at its own time.
+    const { index, frames } = unpack(recording);
+    expect(frames.map((f) => Buffer.from(f.jpeg).toString('base64'))).toEqual(film.frames.map((f) => Buffer.from(f.jpeg).toString('base64')));
+    expect(frames.slice(1).map((f, i) => f.at - frames[i]!.at)).toEqual(film.frames.slice(1).map((f, i) => expect.closeTo(f.at - film.frames[i]!.at, -1) as number));
+    expect(index.ms).toBe(recording.ms);
+  }, 60_000);
+
+  it('takes nothing while a sign-in goes on, and notes when that was', async () => {
+    await set('/red');
+    const film = await s.film({ signingIn: true });
+    await sleep(700);
+    expect([film.frames.length, film.capture.state, await film.capture.newest()]).toEqual([0, 'sign_in', undefined]);
+    film.capture.signIn(false);
+    film.capture.mark(1);
+    await shows(film, 'red');
+    film.capture.signIn(true);
+    const sent = film.frames.length;
+    await s.driver.open(`${s.origin}/blue`);
+    await sleep(700);
+    expect([film.frames.length, await film.capture.newest()]).toEqual([sent, undefined]);
+    await s.driver.open(`${s.origin}/green`);
+    film.capture.signIn(false);
+    await shows(film, 'green');
+    film.capture.mark(2);
+    const recording = (await film.capture.stop())!;
+    expect(film.states).toEqual(['shown', 'sign_in', 'shown']);
+    expect(recording.spans.filter((x) => x.kind === 'sign_in')).toHaveLength(1);
+    expect(recording.markers.map((m) => m.step)).toEqual([1, 2]);
+    expect(recording.markers[0]!.at).toBeLessThan(50); // the recording starts where the first sign-in ends
+    expect(existsSync(recording.path)).toBe(true);
+    await film.capture.discard();
+    expect(readdirSync(s.dir).filter((f) => f.startsWith('recording-'))).toEqual([]);
+  }, 60_000);
+
+  it('goes on in the Chrome that takes a dead one\'s place', async () => {
+    await set('/red', { guarded: true });
+    const film = await s.film();
+    await shows(film, 'red');
+    const daemon = readFileSync(`${s.daemon.dir}/${s.daemon.session}.pid`, 'utf8').trim();
+    for (const p of execFileSync('pgrep', ['-P', daemon], { encoding: 'utf8' }).trim().split('\n')) process.kill(Number(p), 'SIGKILL');
+    await sleep(700);
+    await s.driver.dispatch({ kind: 'navigate', payload: `${s.origin}/green` });
+    await shows(film, 'green');
+    const recording = (await film.capture.stop())!;
+    expect(recording.partial).toBe(false);
+    expect(recording.spans.map((x) => x.kind)).toEqual(['held']);
+  }, 60_000);
+
+  it('ends as a part when its connection drops, and the browser goes on', async () => {
+    await set('/red');
+    let real = '';
+    const sockets: net.Socket[] = [];
+    const between = net.createServer((c) => {
+      const up = net.connect(Number(new URL(real).port), '127.0.0.1');
+      sockets.push(c, up);
+      for (const x of [c, up]) x.on('error', () => undefined);
+      c.pipe(up).pipe(c);
+    });
+    await new Promise<void>((r) => { between.listen(0, '127.0.0.1', r); });
+    const watchFront: WatchFront = (heard) => s.driver.watchFront!((tab: FrontTab | undefined) => {
+      if (tab === undefined) { heard(undefined); return; }
+      real = tab.cdpUrl;
+      const url = new URL(tab.cdpUrl);
+      url.port = String((between.address() as AddressInfo).port);
+      heard({ ...tab, cdpUrl: url.href });
+    });
+    const film = await s.film({ watchFront });
+    await shows(film, 'red');
+    await sleep(800);
+    for (const x of sockets) x.destroy();
+    await sleep(1_500);
+    await s.driver.open(`${s.origin}/green`);
+    expect((await s.driver.tabs())[0]?.url).toContain('/green');
+    const recording = (await film.capture.stop())!;
+    between.close();
+    expect(recording.partial).toBe(true);
+    expect(recording.ms).toBeGreaterThan(500);
+    expect(recording.ms).toBeLessThan(2_500);
+    expect(await colourOf(film.frames.at(-1)!)).toBe('red');
+  }, 60_000);
+});

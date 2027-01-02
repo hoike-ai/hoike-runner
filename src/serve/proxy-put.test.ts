@@ -1,6 +1,9 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { connect as netConnect, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { TEST_CERT, TEST_KEY } from './test-tls.js';
 import { CONTRACT_VERSION, acceptJob, type Job } from '../contract/index.js';
@@ -113,3 +116,20 @@ it('with no DNS the proxy decides names, but private addresses, loopback names a
   const gone = async (): Promise<never> => { throw Object.assign(new Error('x'), { code: 'ENOTFOUND' }); };
   expect(await acceptJob(jobAt(SITE), { keyType: 'hosted', lookup: gone })).toMatchObject({ ok: false, code: 'env_not_public' });
 });
+
+it('a file goes through the tunnel too, whole, and is never read into memory at once by its caller', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hoike-put-'));
+  const path = join(dir, 'f');
+  const bytes = Buffer.alloc(4_000_000).map((_, i) => i % 253);
+  writeFileSync(path, bytes);
+  const got: Buffer[] = [];
+  let length = '';
+  const storage = createTlsServer({ cert: TEST_CERT, key: TEST_KEY }, (req, res) => { length = req.headers['content-length'] ?? ''; req.on('data', (c: Buffer) => got.push(c)); req.on('end', () => { res.statusCode = 200; res.end(); }); });
+  await new Promise<void>((r) => storage.listen(0, '127.0.0.1', r));
+  const proxy = await tunnelTo((storage.address() as AddressInfo).port);
+  try {
+    expect(await sendThroughProxy(proxy.url, { url: 'https://storage.test/p', method: 'PUT', headers: {} }, { path, bytes: bytes.length }, AbortSignal.timeout(10_000), { ca: TEST_CERT })).toBe(200);
+    expect(length).toBe(String(bytes.length));
+    expect(Buffer.concat(got).equals(bytes)).toBe(true);
+  } finally { proxy.close(); storage.close(); storage.closeAllConnections(); rmSync(dir, { recursive: true, force: true }); }
+}, 20_000);

@@ -7,9 +7,10 @@ import { harmless } from '../core/printable.js';
 import { RunnerSaid } from '../core/runner-said.js';
 import type { PictureSink } from '../job/picture.js';
 import { secretStoreOf, type SecretStore } from '../secrets/store.js';
-import { Blocked, BLOCKED_WORDS, KeyRefused, PictureNotSent, RequestRefused, Unavailable, type RunnerClient } from './client.js';
+import { Blocked, BLOCKED_WORDS, KeyRefused, PictureNotSent, RequestRefused, Unavailable, type RecordingFile, type RunnerClient } from './client.js';
 import type { ServeConfig } from './config.js';
 import { describeError } from './describe-error.js';
+import type { LiveLink } from './live.js';
 import { Pool } from './pool.js';
 
 export { Pool };
@@ -35,6 +36,10 @@ export interface JobRun {
   mail?(want: InboxWant, signal?: AbortSignal): Promise<string>;
   /** Puts a step's picture into Hoʻike's storage and gives its id. A throw says why it is not there, in words for whoever reads the run. Absent: pictures can't be sent. */
   keepPicture?: PictureSink['keep'];
+  /** Puts the run's recording into Hoʻike's storage, once, and gives its id. Throws when it isn't there. Absent: recordings can't be sent. */
+  sendRecording?(file: RecordingFile, signal: AbortSignal): Promise<string>;
+  /** Shows the run to whoever watches it in Hoʻike. Absent: nobody can. */
+  live?: LiveLink;
   /** What came with the lease for this job's sign-in. Only Hoʻike's own runner is ever sent any, and only it uses them. */
   secrets?: SecretStore;
 }
@@ -42,7 +47,7 @@ export interface JobRun {
 export type JobExecutor = (job: Job, run: JobRun) => Promise<void>;
 
 export interface ServeOptions {
-  client: Pick<RunnerClient, 'claim' | 'heartbeat' | 'events'> & Partial<Pick<RunnerClient, 'session' | 'ownSignIn' | 'inbox' | 'sendPicture' | 'release'>>;
+  client: Pick<RunnerClient, 'claim' | 'heartbeat' | 'events'> & Partial<Pick<RunnerClient, 'session' | 'ownSignIn' | 'inbox' | 'sendPicture' | 'sendRecording' | 'live' | 'frame' | 'release'>>;
   config: Pick<ServeConfig, 'concurrency'>;
   version: string;
   platform?: string;
@@ -182,13 +187,14 @@ export async function serve(opts: ServeOptions): Promise<Served> {
     let sentFinished = false;
     const emit = async (event: JobEvent): Promise<void> => {
       if (h.lost) throw new Error('the lease is lost');
-      const isStage = event.type === 'stage';
+      // News beside the job's result: sent once, and the job goes on without it. What became of a recording never costs a run its result.
+      const letGo = event.type === 'stage' || event.type === 'recording';
       let last: unknown;
       for (let attempt = 0; attempt < retry.attempts; attempt++) {
         try {
           const res = await opts.client.events({ jobId: job.jobId, leaseId: job.leaseId }, [event]);
           // It may have got there after the job's own end. A lease that is lost is found by the next event that counts, or the next heartbeat.
-          if (isStage && res.state === 'lost') return;
+          if (letGo && res.state === 'lost') return;
           if (res.state === 'lost') { h.lost = true; abort.abort(); throw new Error('the lease is lost'); }
           if (res.state === 'cancel') abort.abort();
           if (event.type === 'finished') {
@@ -198,8 +204,8 @@ export async function serve(opts: ServeOptions): Promise<Served> {
           return;
         } catch (err) {
           if (h.lost || err instanceof KeyRefused) { if (err instanceof KeyRefused) fatal = err; h.lost = true; abort.abort(); throw err; }
-          // A stage is only news of a step that still runs: one that can't be sent is let go, and the job goes on.
-          if (!(err instanceof Unavailable) || isStage) throw err;
+          if (event.type === 'recording') log(`job ${job.jobId}: Hoʻike could not be told of its recording: ${errorName(err)}`);
+          if (!(err instanceof Unavailable) || letGo) throw err;
           if (err instanceof Blocked && !(last instanceof Blocked)) log(`job ${job.jobId}: can’t send its results: ${err.detail}. I’ll keep trying.`);
           last = err;
           await sleep(retry.baseMs * 2 ** attempt, opts.signal);
@@ -301,7 +307,10 @@ export async function serve(opts: ServeOptions): Promise<Served> {
     // The window has no place of its own among the jobs, and there is one at a time. Hoʻike isn't asked for another meanwhile, but a claim that was out already may bring one.
     const hasWindow = job.kind === 'own_sign_in' && pool.openWindow(job.work.roleName);
     const otherWindow = job.kind === 'own_sign_in' && !hasWindow ? pool.window : undefined;
-    const run: JobRun = { emit, exchange, ...(otherWindow !== undefined ? { otherWindow } : {}), ...(mayKeep !== undefined ? { mayKeep } : {}), ...(mail !== undefined ? { mail } : {}), ...(keepPicture !== undefined ? { keepPicture } : {}), ...(leased !== undefined ? { secrets: leased } : {}), signal: abort.signal, get lost() { return h.lost; } };
+    const lease = { jobId: job.jobId, leaseId: job.leaseId };
+    const live: LiveLink | undefined = client.live === undefined || client.frame === undefined ? undefined
+      : { ask: (watching, signal) => client.live!(lease, watching, signal), send: (message, signal) => client.frame!(lease, message, signal) };
+    const run: JobRun = { emit, exchange, ...(otherWindow !== undefined ? { otherWindow } : {}), ...(mayKeep !== undefined ? { mayKeep } : {}), ...(mail !== undefined ? { mail } : {}), ...(keepPicture !== undefined ? { keepPicture } : {}), ...(client.sendRecording !== undefined ? { sendRecording: (file, signal) => client.sendRecording!({ jobId: job.jobId, leaseId: job.leaseId }, file, signal) } : {}), ...(live !== undefined ? { live } : {}), ...(leased !== undefined ? { secrets: leased } : {}), signal: abort.signal, get lost() { return h.lost; } };
     held.set(job.jobId, h);
     h.done = (async (): Promise<void> => {
       log(`job ${job.jobId}: ${job.kind} started`);
@@ -319,7 +328,7 @@ export async function serve(opts: ServeOptions): Promise<Served> {
         const event: FinishedEvent = {
           contract: CONTRACT_VERSION, jobId: job.jobId, type: 'finished', at, status: 'error',
           summary: { steps: job.kind === 'journey' || job.kind === 'sweep' ? job.work.steps.length : 0, error: 'runner_failed', reason: `The runner stopped before it finished this job: ${why}. Run it again; the runner’s log says more.` },
-          usage: { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0 },
+          usage: { browserSeconds: 0, bytesCaptured: 0, bytesUploaded: 0, picturesTaken: 0, picturesKept: 0, bytesRecorded: 0 },
         };
         await emit(event).catch(() => undefined);
       }
