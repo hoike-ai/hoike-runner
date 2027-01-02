@@ -139,6 +139,14 @@ class CommandLog {
 /** Whether the browser can be on another tab after this command, or be another browser: `open` starts one where there is none. */
 const movesTab = (args: readonly string[]): boolean => (args[0] === 'tab' && args.length > 1) || args[0] === 'window' || args[0] === 'open' || args.includes('--new-tab');
 
+/** How long the outline of `highlight` stays after the command has answered (agent-browser 0.45.1). */
+const HIGHLIGHT_MS = 3_000;
+/**
+ * Whether agent-browser draws something of its own over the page for this command, and how long that stays once it has answered. Undefined: it draws nothing. The numbered boxes of
+ * `screenshot --annotate` are gone by its answer.
+ */
+const drawsFor = (args: readonly string[]): number | undefined => (args[0] === 'highlight' ? HIGHLIGHT_MS : args[0] === 'screenshot' && args.includes('--annotate') ? 0 : undefined);
+
 export class AgentBrowserDriver implements BrowserDriver {
   private readonly commands = new CommandLog();
   /** The typed command line without the log, for `typePrivately`. */
@@ -294,12 +302,30 @@ export class AgentBrowserDriver implements BrowserDriver {
         const value = Reflect.get(target, prop) as unknown;
         if (typeof value !== 'function') return value;
         const call = (value as (...a: unknown[]) => Promise<unknown>).bind(target);
-        if (prop === 'run') return (args: string[]) => (args[0] === 'close' ? call(args) : this.through(() => call(args)).finally(() => { if (movesTab(args)) this.tellFront?.(); }));
+        if (prop === 'run') return (args: string[]) => (args[0] === 'close' ? call(args) : this.through(() => this.drawn([args], () => call(args))).finally(() => { if (movesTab(args)) this.tellFront?.(); }));
         return prop === 'batch' || prop === 'reviewBatch'
-          ? (...a: unknown[]) => this.through(() => call(...a)).finally(() => { if ((a[0] as string[][]).some(movesTab)) this.tellFront?.(); })
+          ? (...a: unknown[]) => this.through(() => this.drawn(a[0] as string[][], () => call(...a))).finally(() => { if ((a[0] as string[][]).some(movesTab)) this.tellFront?.(); })
           : call;
       },
     });
+  }
+
+  /** How many commands have something drawn over the page now. */
+  private drawings = 0;
+  /** Tells whoever films the page that something of ours is drawn over it, or no longer. Absent: nobody does. */
+  private tellDrawing: ((on: boolean) => void) | undefined;
+
+  /** Sends commands, and says so for as long as what they draw over the page is there. */
+  private async drawn<T>(commands: readonly string[][], send: () => Promise<T>): Promise<T> {
+    const stays = commands.map(drawsFor).filter((ms) => ms !== undefined);
+    if (stays.length === 0) return send();
+    if (++this.drawings === 1) this.tellDrawing?.(true);
+    const gone = (): void => { if (--this.drawings === 0) this.tellDrawing?.(false); };
+    try { return await send(); } finally {
+      const ms = Math.max(...stays);
+      if (ms === 0) gone();
+      else setTimeout(gone, ms).unref();
+    }
   }
 
   /** After the browser died: the one that takes its place is held as the last one was, before it opens anything of the app's. */
@@ -354,7 +380,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   }) {
     this.toFront = opts.toFront;
     const { cdpUrl } = opts;
-    if (cdpUrl !== undefined) this.watchFront = (heard) => this.watch(cdpUrl, heard);
+    if (cdpUrl !== undefined) this.watchFront = (heard, drawing) => this.watch(cdpUrl, heard, drawing);
     this.connectWall = opts.networkGuard;
     this.daemonNow = opts.daemon;
     if (opts.networkGuard !== undefined) {
@@ -411,11 +437,11 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   /** Present only when the driver knows its browser's address (`createAgentBrowserDriver`). See BrowserDriver.watchFront. */
-  watchFront?: (heard: (tab: { cdpUrl: string; targetId: string } | undefined) => void) => { again(): void; stop(): void };
+  watchFront?: (heard: (tab: { cdpUrl: string; targetId: string } | undefined) => void, drawing?: (on: boolean) => void) => { again(): void; stop(): void };
   /** Asks which tab is in front and tells whoever watches. Absent: nobody does, and no command costs more for it. */
   private tellFront: (() => void) | undefined;
 
-  private watch(cdpUrl: () => Promise<string>, heard: (tab: { cdpUrl: string; targetId: string } | undefined) => void): { again(): void; stop(): void } {
+  private watch(cdpUrl: () => Promise<string>, heard: (tab: { cdpUrl: string; targetId: string } | undefined) => void, drawing?: (on: boolean) => void): { again(): void; stop(): void } {
     let asked = 0;
     const again = (): void => {
       const ask = ++asked;
@@ -429,8 +455,10 @@ export class AgentBrowserDriver implements BrowserDriver {
       void now.catch(() => undefined).then((tab) => { if (ask === asked && this.tellFront === again) heard(tab); });
     };
     this.tellFront = again;
+    this.tellDrawing = drawing;
+    if (this.drawings > 0) drawing?.(true);
     again();
-    return { again, stop: () => { if (this.tellFront === again) this.tellFront = undefined; } };
+    return { again, stop: () => { if (this.tellFront === again) { this.tellFront = undefined; this.tellDrawing = undefined; } } };
   }
 
   /** Present only when the driver can reach its browser beside the command line (`createAgentBrowserDriver`). See BrowserDriver.shownText. */

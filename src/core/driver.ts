@@ -497,9 +497,10 @@ export interface BrowserDriver {
   /**
    * Optional capability: which tab the browser is on, by its DevTools id, and the address of the browser's DevTools connection. `heard` is told now and whenever either changes, the
    * browser having started again included; undefined: it can't be told. `again` asks anew. Whoever has the address can do anything with the browser, so only the capture
-   * (`capture/index.ts`) asks, on the browser itself: no driver wrapper forwards it.
+   * (`capture/index.ts`) asks, on the browser itself: no driver wrapper forwards it. `drawing(true)` is told before a command that draws something of its own over the page (numbered
+   * boxes, an outline), and `drawing(false)` once that is gone.
    */
-  watchFront?(heard: (tab: { cdpUrl: string; targetId: string } | undefined) => void): { again(): void; stop(): void };
+  watchFront?(heard: (tab: { cdpUrl: string; targetId: string } | undefined) => void, drawing?: (on: boolean) => void): { again(): void; stop(): void };
 }
 
 /**

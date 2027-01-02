@@ -12,7 +12,7 @@ export { CONTENT_TYPE, type FrameEntry, type Marker, type Recording, type Record
 // A film of one job's browser: scrubbed frames while somebody watches, and a recording of them all with their times, which the server makes a video of. Nothing here can fail a run: what goes wrong ends the film, and the job goes on.
 
 /** What a driver offers to be filmed by (`BrowserDriver.watchFront`). */
-export type WatchFront = (heard: (tab: FrontTab | undefined) => void) => { again(): void; stop(): void };
+export type WatchFront = (heard: (tab: FrontTab | undefined) => void, drawing?: (on: boolean) => void) => { again(): void; stop(): void };
 
 export interface CaptureOptions {
   /** The browser's driver says which tab is in front, now and whenever it changes. */
@@ -143,7 +143,7 @@ export async function startCapture(opts: CaptureOptions): Promise<Capture> {
     throw new Error(`the capture could not start: ${failed ?? 'its worker ended'}`);
   }
   started = true;
-  watching = opts.watchFront((tab) => send({ kind: 'front', tab }));
+  watching = opts.watchFront((tab) => send({ kind: 'front', tab }), (on) => send({ kind: 'drawing', on, at: Date.now() }));
 
   const stop = async (): Promise<Recording | undefined> => {
     send({ kind: 'stop', at: Date.now() });

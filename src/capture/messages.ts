@@ -28,6 +28,8 @@ export type ToWorker =
   | { kind: 'front'; tab: FrontTab | undefined }
   | { kind: 'secrets'; values: readonly string[] }
   | { kind: 'sign_in'; on: boolean; at: number }
+  /** The runner draws something of its own over the page from now (`on`), or what it drew is gone. */
+  | { kind: 'drawing'; on: boolean; at: number }
   | { kind: 'live'; on: boolean }
   | { kind: 'newest'; ask: number }
   | { kind: 'mark'; step: number; at: number }

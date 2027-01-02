@@ -56,7 +56,7 @@ export async function studio(pages: Record<string, string>, opts: { guarded?: bo
     driver, dir, origin: server.origin, otherSite: server.origin.replace('127.0.0.1', 'localhost'), daemon: { session, dir: priv.dir },
     async film(more = {}) {
       const [frames, states]: [CapturedFrame[], CaptureState[]] = [[], []];
-      const capture = await startCapture({ watchFront: (heard) => driver.watchFront!(heard), secrets: [SECRET], dir, fps: 5, maxBytes: 50_000_000, worker, onFrame: (f) => frames.push(f), onState: (s) => states.push(s), ...more });
+      const capture = await startCapture({ watchFront: (...told) => driver.watchFront!(...told), secrets: [SECRET], dir, fps: 5, maxBytes: 50_000_000, worker, onFrame: (f) => frames.push(f), onState: (s) => states.push(s), ...more });
       films.push(capture);
       capture.live(true);
       return { frames, states, capture };

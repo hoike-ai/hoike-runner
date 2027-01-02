@@ -17,7 +17,15 @@ const PAGES = {
   '/opens': colour('#c00', `<script>window.go=()=>{window.open('/green')}</script>`),
   '/sign-in': colour('#fff', '<style>body{margin:0}input{position:absolute;left:40px;width:400px;height:60px;border:0;background:#0f0;font:30px monospace}</style><input id=email type=email autocomplete=username style="top:40px"><input id=pw type=password style="top:160px"><input id=city style="top:280px">'),
   '/busy': colour('#c00', '<p id=n></p><script>let i=0;const f=()=>{n.textContent=i++;requestAnimationFrame(f)};f()</script>'),
+  '/boxes': colour('#0a0', '<style>button{display:block;width:300px;height:60px;margin:30px;border:0;background:#fff}</style><button id=b>One</button><button>Two</button><button>Three</button>'),
   '/secret': colour('#c00', `<h1 id=k></h1><script>window.show=(on)=>{k.textContent=on?'${SECRET}':'';document.body.style.background=on?'#00c':'#0a0'}</script>`),
+};
+/** How many pixels are the red of agent-browser's boxes, on a page that has none. */
+const reds = async (f: Pick<CapturedFrame, 'jpeg'>): Promise<number> => {
+  const { data } = await pictureOf(f);
+  let n = 0;
+  for (let i = 0; i < data.length; i += 4) if (data[i]! > 180 && data[i + 1]! < 110 && data[i + 2]! < 110) n++;
+  return n;
 };
 const colourOf = async (f: CapturedFrame): Promise<string> => {
   const p = await pictureOf(f);
@@ -187,5 +195,36 @@ describe.skipIf(!AB_BIN)('the capture', () => {
     expect(recording.ms).toBeGreaterThan(500);
     expect(recording.ms).toBeLessThan(2_500);
     expect(await colourOf(film.frames.at(-1)!)).toBe('red');
+  }, 60_000);
+
+  it('never shows the numbered boxes that agent-browser draws to measure the page, and says nothing of a secret', async () => {
+    await set('/boxes');
+    const film = await s.film({ fps: 30 });
+    await shows(film, 'green');
+    await s.driver.snapshot();
+    for (let i = 0; i < 12; i++) {
+      expect(Object.keys((await s.driver.elementBoxes()).byRef).length).toBeGreaterThanOrEqual(3);
+      await sleep(i * 20);
+    }
+    // And the film goes on after them.
+    await s.run(`document.body.style.background='#00c'`);
+    await shows(film, 'blue');
+    const recording = (await film.capture.stop())!;
+    const { frames } = unpack(recording);
+    expect(await Promise.all(film.frames.map(reds))).toEqual(film.frames.map(() => 0));
+    expect(await Promise.all(frames.map(reds))).toEqual(frames.map(() => 0));
+    expect([film.states, recording.spans]).toEqual([[], []]);
+  }, 60_000);
+
+  it('never shows the outline of `highlight`, which stays for three seconds after the command', async () => {
+    await set('/boxes');
+    const film = await s.film();
+    await shows(film, 'green');
+    await s.driver.raw(['highlight', '#b']);
+    await sleep(500);
+    await s.run(`document.body.style.background='#00c'`);
+    await shows(film, 'blue');
+    const { frames } = unpack((await film.capture.stop())!);
+    expect(await Promise.all([...film.frames, ...frames].map(reds))).toEqual([...film.frames, ...frames].map(() => 0));
   }, 60_000);
 });

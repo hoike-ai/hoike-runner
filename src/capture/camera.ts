@@ -21,6 +21,9 @@ const ASKED_MS = 1_000;
 /** Held for less than this is how long any page takes to change, and is neither told nor noted. */
 const HELD_MS = 500;
 
+/** More times that the runner drew over the page than there can be while one frame waits. */
+const DRAWINGS = 16;
+
 interface Drawn { data: string; at: number; ack: number; deviceWidth: number }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); });
@@ -46,6 +49,9 @@ export class Camera {
   private pending = false;
   /** Until when a frame that was asked for is waited for. */
   private askedUntil = 0;
+
+  /** When the runner had something of its own drawn over the page. Without `to`: it still has. */
+  private readonly drawings: Array<{ from: number; to?: number }> = [];
 
   private newest: CapturedFrame | undefined;
   private seq = 0;
@@ -83,6 +89,7 @@ export class Camera {
         this.pending = true;
         break;
       case 'sign_in': this.signIn(m.on, m.at); break;
+      case 'drawing': this.drawing(m.on, m.at); break;
       case 'live': this.live = m.on; break;
       case 'newest': this.tell({ kind: 'newest', ask: m.ask, frame: this.newest }); return;
       case 'mark': this.file?.mark(m.step, m.at - (this.start ?? m.at)); return;
@@ -113,6 +120,23 @@ export class Camera {
       this.pending = true;
     }
     this.say(on ? 'sign_in' : 'shown');
+  }
+
+  private drawing(on: boolean, at: number): void {
+    const now = this.drawings.at(-1);
+    if (!on) {
+      if (now !== undefined) now.to ??= at;
+      return;
+    }
+    this.drawings.push({ from: at });
+    if (this.drawings.length > DRAWINGS) this.drawings.shift();
+  }
+
+  /**
+   * Whether a frame drawn then may show what the runner drew over the page. Such a frame goes nowhere, and nothing is told or noted of it: `held` says that a secret was on the page.
+   */
+  private drawnOver(at: number): boolean {
+    return this.drawings.some(({ from, to }) => at >= from && at < (to ?? Infinity) + DRAW_MARGIN_MS);
   }
 
   private say(state: CaptureState): void {
@@ -201,7 +225,7 @@ export class Camera {
   /** No frame has come for a while: has the page a newer one, or is a held one clean by now? */
   private async still(): Promise<void> {
     if (!this.pending && this.settled) return;
-    if (this.signingIn) return;
+    if (this.signingIn || this.drawnOver(Date.now())) return;
     const { log } = this;
     const read = await this.reader!.read();
     log.add(read);
@@ -273,6 +297,8 @@ export class Camera {
       this.askedUntil = 0;
       // Chrome may give the time the frame is due on a screen, a little ahead: it was drawn before it came here.
       const at = Math.min(Date.now(), (metadata.timestamp ?? Infinity) * 1000);
+      // The one that waits is from before the runner drew over the page, and still goes. Not settled: the page is asked for again afterwards.
+      if (this.drawnOver(at)) { this.pending = true; this.settled = false; return; }
       // Only the newest is kept. Those before it are not acknowledged one by one: Chrome keeps three in flight, and one acknowledgement at a time is what holds the rate.
       this.latest = { data, at, ack: sessionId, deviceWidth: metadata.deviceWidth };
       this.wake();
@@ -293,6 +319,8 @@ export class Camera {
       if (reader === undefined || session === undefined || this.signingIn) return;
       const { log } = this;
       log.add(await reader.read());
+      // Asked again: the runner's word may have come after the frame.
+      if (this.drawnOver(drawn.at)) { this.pending = true; this.settled = false; return; }
       const verdict = log.verdict(drawn.at);
       if (this.opts.unscrubbed !== true && !verdict.send) { this.hold(drawn.at); return; }
       await this.send(drawn, verdict.send && this.opts.unscrubbed !== true ? verdict.boxes : []);
