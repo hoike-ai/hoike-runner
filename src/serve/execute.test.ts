@@ -51,20 +51,20 @@ describe('a job\'s checks', () => {
 
 describe('a journey that is filmed', () => {
   const MADE: Recording = { path: '/nowhere/r.tar', bytes: 4_000, sha256: 'a'.repeat(64), ms: 9_000, width: 1280, height: 577, frames: 3, partial: false, startedAt: 1_000, markers: [{ step: 0, at: 0 }], spans: [] } as Recording;
-  interface Set_ { recording?: boolean; camera?: boolean; made?: Recording | undefined; start?: () => Promise<Capture>; send?: JobRun['sendRecording'] | undefined; endMs?: number; stop?: () => Promise<Recording | undefined>; signal?: AbortSignal; path?: string; live?: JobRun['live']; watch?: Pick<Watch, 'run'>; keyType?: 'hosted' }
+  interface Set_ { log?: (line: string) => void; failed?: string; recording?: boolean; camera?: boolean; made?: Recording | undefined; start?: () => Promise<Capture>; send?: JobRun['sendRecording'] | undefined; endMs?: number; stop?: () => Promise<Recording | undefined>; signal?: AbortSignal; path?: string; live?: JobRun['live']; watch?: Pick<Watch, 'run'>; keyType?: 'hosted' }
   const film = async (o: Set_ = {}) => {
     const said: string[] = [];
     const events: JobEvent[] = [];
     let given: CaptureOptions | undefined;
     const capture: Capture = {
-      state: 'shown', live: () => undefined, newest: async () => ({ seq: 1, at: 1, width: 1, height: 1, jpeg: new Uint8Array([7]) }), setSecrets: () => undefined,
+      ...(o.failed !== undefined ? { failed: o.failed } : {}), state: 'shown', live: () => undefined, newest: async () => ({ seq: 1, at: 1, width: 1, height: 1, jpeg: new Uint8Array([7]) }), setSecrets: () => undefined,
       signIn: (on) => { if (on) said.push('sign-in'); }, mark: (step) => { said.push(`mark ${String(step)}`); },
       stop: async () => { said.push('stop'); if (o.stop !== undefined) return o.stop(); return 'made' in o ? o.made : MADE; }, discard: async () => { said.push('discard'); },
     };
     const job = { ...jobOf(o.path ?? '/a'), ...(o.recording === false ? {} : { recording: { fps: 5, maxBytes: 1_000_000, frameBytes: 1_000 } }) } as Job;
     const execute = makeExecutor({
       keyType: o.keyType ?? 'customer', version: '1.0.0', env: o.keyType === 'hosted' ? { HOIKE_EGRESS_PROXY: 'http://proxy:3128' } : {}, lookup: async () => [{ address: '93.184.216.34', family: 4 }],
-      ...(o.watch !== undefined ? { watch: o.watch } : {}),
+      ...(o.watch !== undefined ? { watch: o.watch } : {}), ...(o.log !== undefined ? { log: o.log } : {}),
       createDriver: () => {
         const d = new FixtureDriver(specOf(o.path ?? '/a')) as FixtureDriver & Pick<BrowserDriver, 'watchFront'>;
         if (o.camera !== false) d.watchFront = () => ({ again: () => undefined, stop: () => undefined });
@@ -103,6 +103,8 @@ describe('a journey that is filmed', () => {
     const cases: Array<[string, Set_]> = [
       ['capture_failed', { camera: false }],
       ['capture_failed', { start: async () => { throw new Error('no worker'); } }],
+      ['capture_failed', { stop: async () => { throw new Error('the worker went'); } }],
+      ['capture_failed', { made: undefined, failed: 'its worker ended by itself (code 1)' }],
       ['no_pictures', { made: undefined }],
       ['upload_failed', { send: undefined }],
       ['upload_failed', { send: async () => { throw new Error('socket hang up'); } }],
@@ -120,6 +122,19 @@ describe('a journey that is filmed', () => {
       if (reason !== 'cancelled') expect([r.finished.status, r.finished.usage.bytesRecorded], reason).toEqual(['passed', 0]);
     }
     expect((await film({ path: '/bad', made: undefined })).finished).toMatchObject({ status: 'failed', summary: { failedSteps: [0] } });
+  });
+
+  it('this computer’s log says why: a capture that broke is never called an upload that failed', async () => {
+    const lineOf = async (o: Set_): Promise<string[]> => { const lines: string[] = []; await film({ ...o, log: (l) => lines.push(l) }); return lines.filter((l) => l.includes('recording')); };
+    const no = 'job job1: no recording of this run: ';
+    expect(await lineOf({ camera: false })).toEqual([`${no}capture_failed: this browser can’t be filmed`]);
+    expect(await lineOf({ start: async () => { throw new Error('the capture could not start: no such file'); } })).toEqual([`${no}capture_failed: Error: the capture could not start: no such file`]);
+    expect(await lineOf({ stop: async () => { throw new Error('the worker went'); } })).toEqual([`${no}capture_failed: Error: the worker went`]);
+    expect(await lineOf({ made: undefined, failed: 'its worker ended by itself (code 1)' })).toEqual([`${no}capture_failed: its worker ended by itself (code 1)`]);
+    expect(await lineOf({ send: undefined })).toEqual([`${no}upload_failed: this runner has no way to send one`]);
+    expect(await lineOf({ send: async () => { throw new Unavailable('no answer in time'); } })).toEqual([`${no}upload_failed: Unavailable: Hoʻike could not be reached: no answer in time`]);
+    // One that is there, one nobody asked for, and a page that could never be shown are no errors.
+    expect([await lineOf({}), await lineOf({ recording: false, camera: false }), await lineOf({ made: undefined })]).toEqual([[], [], []]);
   });
 
   it('is shown to whoever watches, from before the browser opens to the end of the job', async () => {

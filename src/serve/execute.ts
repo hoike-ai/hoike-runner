@@ -359,7 +359,7 @@ export function makeExecutor(deps: ExecutorDeps): JobExecutor {
         ...(job.capture === 'review' ? { initParts: measurementInitParts() } : {}),
       }, () => undefined);
       const { driver, writePolicy, fence } = browser;
-      if (shooting !== undefined && job.kind === 'journey') film = await startFilm(job, shooting, { watchFront: browser.watchFront, secrets: secretsNow, dir, run, live, watch: watched, ...deps.film });
+      if (shooting !== undefined && job.kind === 'journey') film = await startFilm(job, shooting, { watchFront: browser.watchFront, secrets: secretsNow, dir, run, live, watch: watched, ...(filming !== undefined ? { log: (line: string) => log?.(redactSecrets(`job ${job.jobId}: ${line}`, held?.values() ?? {})) } : {}), ...deps.film });
       // A reach job opens the address itself: whether it opens is its result.
       // A page that never settles is not the end of a crawl, which says so of each page that doesn't.
       since = Date.now();

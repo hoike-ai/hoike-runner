@@ -42,4 +42,5 @@ export type FromWorker =
   | { kind: 'tabs_changed' }
   /** The connection to the browser ended. */
   | { kind: 'lost' }
-  | { kind: 'done'; recording: Recording | undefined };
+  /** `why`: what broke, when something did, in words of our own or from before any page was seen. */
+  | { kind: 'done'; recording: Recording | undefined; why?: string };

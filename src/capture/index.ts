@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { describeError } from '../serve/describe-error.js';
 import type { CameraOptions, CapturedFrame, CaptureState, FromWorker, FrontTab, ToWorker } from './messages.js';
 import type { Recording } from './recording.js';
 
@@ -36,6 +37,8 @@ export interface CaptureOptions {
 
 export interface Capture {
   readonly state: CaptureState;
+  /** What broke, for this computer's log: there is no recording because of it. Never words that a page could have put there. Undefined: nothing did. */
+  readonly failed?: string | undefined;
   /** Whether frames go to `onFrame`. The recording is made either way. */
   live(on: boolean): void;
   /** The newest scrubbed frame, for one who joins while the page stands still. Undefined: none yet, or a sign-in is going on. */
@@ -76,6 +79,8 @@ export async function startCapture(opts: CaptureOptions): Promise<Capture> {
   let signingIn = opts.signingIn === true;
   let live = false;
   let over = false;
+  let started = false;
+  let failed: string | undefined;
   let asks = 0;
   let later: NodeJS.Timeout | undefined;
   let watching: ReturnType<WatchFront> | undefined;
@@ -85,9 +90,10 @@ export async function startCapture(opts: CaptureOptions): Promise<Capture> {
   const ready = new Promise<void>((resolve) => { isReady = resolve; });
   const done = new Promise<Recording | undefined>((resolve) => { isDone = resolve; });
   const send = (m: ToWorker): void => { if (!over) worker.postMessage(m); };
-  const end = (recording: Recording | undefined): void => {
+  const end = (recording: Recording | undefined, why?: string): void => {
     if (over) return;
     over = true;
+    failed = why;
     watching?.stop();
     watching = undefined;
     clearTimeout(later);
@@ -115,11 +121,12 @@ export async function startCapture(opts: CaptureOptions): Promise<Capture> {
         return;
       // The driver tells of the browser that takes its place, if there is one. It isn't asked: agent-browser would start one to answer.
       case 'lost': clearTimeout(later); return;
-      case 'done': end(m.recording);
+      case 'done': end(m.recording, m.why);
     }
   });
-  worker.on('error', () => end(undefined));
-  worker.on('exit', () => end(undefined));
+  // Before it has started it has seen no page, so its words (a file that isn't there, a module that can't be read) are its own.
+  worker.on('error', (err) => end(undefined, started ? `its worker broke: ${err instanceof Error ? err.name : 'error'}` : describeError(err)));
+  worker.on('exit', (code) => end(undefined, `its worker ended by itself (code ${String(code)})`));
   worker.stderr.resume(); // what Node itself says of a worker that died may quote the page: nobody reads it
 
   const within = async <T>(ms: number, what: Promise<T>): Promise<T | 'late'> => {
@@ -129,24 +136,26 @@ export async function startCapture(opts: CaptureOptions): Promise<Capture> {
 
   const options: CameraOptions = { fps: opts.fps, path, maxBytes: opts.maxBytes, signingIn, ...(opts.frameBytes !== undefined ? { frameBytes: opts.frameBytes } : {}), ...(opts.unscrubbed === true ? { unscrubbed: true } : {}) };
   send({ kind: 'start', options, secrets: opts.secrets });
-  const started = await within(READY_MS, Promise.race([ready.then(() => true), done.then(() => false)]));
-  if (started !== true) {
+  const begun = await within(READY_MS, Promise.race([ready.then(() => true), done.then(() => false)]));
+  if (begun !== true) {
+    end(undefined, `its worker was not ready in ${String(READY_MS / 1000)} s`);
     await worker.terminate();
-    end(undefined);
-    throw new Error('the capture of this browser could not start');
+    throw new Error(`the capture could not start: ${failed ?? 'its worker ended'}`);
   }
+  started = true;
   watching = opts.watchFront((tab) => send({ kind: 'front', tab }));
 
   const stop = async (): Promise<Recording | undefined> => {
     send({ kind: 'stop', at: Date.now() });
     const recording = await within(FINISH_MS, done);
     if (recording !== 'late') return recording;
+    end(undefined, `it did not finish its file in ${String(FINISH_MS / 1000)} s`);
     await worker.terminate();
-    end(undefined);
     return undefined;
   };
   return {
     get state() { return state; },
+    get failed() { return failed; },
     live: (on) => { live = on; send({ kind: 'live', on }); },
     newest: async () => {
       if (over || signingIn) return undefined;

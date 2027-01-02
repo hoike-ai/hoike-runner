@@ -20,6 +20,12 @@ import { LOOK_EVERY_MS, type HeldJob, type Taken } from './requests.js';
 // plainly what is wrong, and then serves as a customer's runner. Started by setup's service with no arguments, it serves every product in the runner's config, in one process.
 
 type Client = ServeOptions['client'] & { signInNames?: RunnerClient['signInNames']; account?: RunnerClient['account'] };
+/** What `serve` may ask of Hoʻike besides a claim, each passed on as it is. All of them, or this doesn't compile: one left out is a thing the runner silently can't do. */
+const PASSED_ON = Object.keys({
+  heartbeat: true, events: true, session: true, ownSignIn: true, inbox: true, sendPicture: true, sendRecording: true, live: true, frame: true, release: true,
+} satisfies Record<Exclude<keyof ServeOptions['client'], 'claim'>, true>) as Array<Exclude<keyof ServeOptions['client'], 'claim'>>;
+const passedOn = (inner: Client): Omit<Client, 'claim'> =>
+  Object.fromEntries(PASSED_ON.flatMap((name) => { const call = inner[name] as ((...a: unknown[]) => unknown) | undefined; return call === undefined ? [] : [[name, call.bind(inner)]]; })) as Omit<Client, 'claim'>;
 
 /** How often each product's Hoʻike is asked what the account says of it. Well within the time Hoʻike keeps what a runner says of why it takes no work. */
 export const ACCOUNT_EVERY_MS = 30_000;
@@ -404,13 +410,7 @@ async function serveOne(deps: StartDeps, product: Product, shared: Shared): Prom
   let connected = false;
   let refusal: string | undefined;
   const client: Client = {
-    heartbeat: (jobs) => inner.heartbeat(jobs),
-    events: (lease, events) => inner.events(lease, events),
-    ...(inner.session ? { session: inner.session.bind(inner) } : {}),
-    ...(inner.ownSignIn ? { ownSignIn: inner.ownSignIn.bind(inner) } : {}),
-    ...(inner.inbox ? { inbox: inner.inbox.bind(inner) } : {}),
-    ...(inner.sendPicture ? { sendPicture: inner.sendPicture.bind(inner) } : {}),
-    ...(inner.release ? { release: inner.release.bind(inner) } : {}),
+    ...passedOn(inner),
     claim: async (req, signal) => {
       // Work waits in Hoʻike while the app is down, instead of being taken and failing here.
       if (!(await wait())) throw new Error('stopped');

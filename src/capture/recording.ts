@@ -34,6 +34,7 @@ const END = 2 * BLOCK;
 const ENTRY_BYTES = 110;
 const INDEX_BYTES = 4 * BLOCK;
 
+const faultOf = (err: unknown): string => String((err as { code?: unknown } | undefined)?.code ?? 'error');
 const padded = (bytes: number): number => Math.ceil(bytes / BLOCK) * BLOCK;
 const time = (ms: number): number => Math.max(0, Math.round(ms));
 
@@ -64,6 +65,8 @@ export class RecordingFile {
   /** Where the recording ends before the run: the limit was met, or the file could not be written. */
   private endsAt: number | undefined;
   private broken = false;
+  /** Why the file could not be written: the system's code for it. */
+  fault: string | undefined;
   private closed = false;
 
   constructor(private readonly opts: { path: string; maxBytes: number }) {
@@ -98,7 +101,7 @@ export class RecordingFile {
     const file = `frames/${String(this.frames.length + 1).padStart(6, '0')}.jpg`;
     try {
       this.add(file, jpeg);
-    } catch { this.broken = true; this.endsAt = when; return; } // half a frame may be in it, so the file is of no use
+    } catch (err) { this.broken = true; this.fault = faultOf(err); this.endsAt = when; return; } // half a frame may be in it, so the file is of no use
     this.frames.push({ file, at: when, width, height });
   }
 
@@ -116,7 +119,7 @@ export class RecordingFile {
     try {
       this.add('index.json', Buffer.from(JSON.stringify(index)));
       this.put(Buffer.alloc(END));
-    } catch { this.discard(); return undefined; }
+    } catch (err) { this.fault = faultOf(err); this.discard(); return undefined; }
     this.close();
     return {
       path: this.opts.path, bytes: this.bytes, sha256: this.hash.digest('hex'), ms, frames: this.frames.length, width: first.width, height: first.height,

@@ -58,6 +58,8 @@ export class Camera {
   private start: number | undefined;
   private stopAt: number | undefined;
   private wake: () => void = () => undefined;
+  /** It has started, so it may have seen a page. */
+  filming = false;
 
   constructor(private readonly opts: CameraOptions, private secrets: readonly string[], private readonly tell: (m: FromWorker) => void) {
     this.signingIn = opts.signingIn;
@@ -137,18 +139,25 @@ export class Camera {
     const { path, maxBytes } = this.opts;
     await loadJpeg();
     this.file = new RecordingFile({ path, maxBytes });
+    this.filming = true;
     this.tell({ kind: 'ready' });
+    /** What ended the film before it was told to stop. Only its type: its words could quote the page. */
+    let broke: string | undefined;
     try {
       while (this.stopAt === undefined) await this.turn();
       if (this.latest !== undefined) await this.take().catch(() => undefined);
+    } catch (err) {
+      broke = err instanceof Error ? err.name : 'error';
     } finally {
       const end = this.lostAt ?? this.stopAt ?? Date.now();
       this.endHold(end);
       if (this.signInFrom !== undefined && this.start !== undefined) this.file.span({ kind: 'sign_in', from: this.signInFrom - this.start, to: end - this.start });
-      const recording = this.start === undefined ? this.file.discard() : this.file.finish(end - this.start, this.lostAt !== undefined);
+      const recording = this.start === undefined ? this.file.discard() : this.file.finish(end - this.start, this.lostAt !== undefined || broke !== undefined);
       await this.reader?.detach();
       this.cdp?.end();
-      this.tell({ kind: 'done', recording: recording === undefined || this.start === undefined ? undefined : { ...recording, startedAt: this.start } });
+      const { fault } = this.file;
+      const why = broke !== undefined ? `it broke while filming: ${broke}` : recording === undefined && fault !== undefined ? `its file could not be written: ${fault}` : undefined;
+      this.tell({ kind: 'done', recording: recording === undefined || this.start === undefined ? undefined : { ...recording, startedAt: this.start }, ...(why !== undefined ? { why } : {}) });
     }
   }
 

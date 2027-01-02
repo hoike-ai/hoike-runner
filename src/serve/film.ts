@@ -2,6 +2,7 @@ import { MAX_RECORDING_SPANS, type JobOf, type NoRecordingReason, type Recording
 import { startCapture, type Capture, type CaptureOptions, type WatchFront } from '../capture/index.js';
 import { holdsReference } from '../control/step-schema.js';
 import { RecordingNotSent } from './client.js';
+import { describeError } from './describe-error.js';
 import type { WatchedRun } from '../local/watch.js';
 import type { Live } from './live.js';
 import type { JobRun } from './serve.js';
@@ -35,6 +36,8 @@ export interface FilmDeps {
   live?: Pick<Live, 'onFrame' | 'onState' | 'film'> | undefined;
   /** The run on the page of `start --watch`: every picture goes there, whether or not anybody watches. */
   watch?: WatchedRun | undefined;
+  /** This computer's log: why there is no recording. Hoʻike is told only which type of reason it was. */
+  log?: ((line: string) => void) | undefined;
   /** Seams for tests. */
   start?: ((o: CaptureOptions) => Promise<Capture>) | undefined;
   endMs?: number | undefined;
@@ -45,12 +48,14 @@ const none = (reason: NoRecordingReason): { recording: RecordingOutcome; bytes: 
 /** Starts it once the browser is signed in, so that no sign-in is in it. */
 export async function startFilm(job: JobOf<'journey'>, settings: Pick<RecordingSettings, 'fps' | 'maxBytes'> & Partial<Pick<RecordingSettings, 'frameBytes'>>, deps: FilmDeps): Promise<Film> {
   const { run, live, watch } = deps;
+  const log = (what: string): void => { deps.log?.(`no recording of this run: ${what}`); };
+  if (deps.watchFront === undefined) log('capture_failed: this browser can’t be filmed');
   const capture = deps.watchFront === undefined ? undefined
     : await (deps.start ?? startCapture)({ watchFront: deps.watchFront, secrets: deps.secrets(), dir: deps.dir, fps: settings.fps, maxBytes: settings.maxBytes, ...(settings.frameBytes !== undefined ? { frameBytes: settings.frameBytes } : {}),
       ...(live !== undefined || watch !== undefined ? {
         onFrame: (frame) => { watch?.frame(frame); live?.onFrame(frame); },
         onState: (state) => { watch?.state(state); live?.onState(state); },
-      } : {}) }).catch((): undefined => undefined);
+      } : {}) }).catch((err: unknown): undefined => { log(`capture_failed: ${describeError(err)}`); return undefined; });
   if (watch === undefined) live?.film(capture);
   else {
     // The page on this computer takes every picture, so whoever watches in Hoʻike may not turn them off.
@@ -71,10 +76,15 @@ export async function startFilm(job: JobOf<'journey'>, settings: Pick<RecordingS
     const over = AbortSignal.any([run.signal, late]);
     let stopped = (): void => undefined;
     try {
-      const made = await Promise.race([capture.stop(), tooLate]);
+      let broke: unknown;
+      const made = await Promise.race([capture.stop().catch((err: unknown) => { broke = err; return undefined; }), tooLate]);
+      if (broke !== undefined || (made === undefined && capture.failed !== undefined)) {
+        log(`capture_failed: ${broke !== undefined ? describeError(broke) : capture.failed!}`);
+        return none('capture_failed');
+      }
       if (made === undefined) return none('no_pictures');
       if (run.signal.aborted) return none('cancelled');
-      if (run.sendRecording === undefined) return none('upload_failed');
+      if (run.sendRecording === undefined) { log('upload_failed: this runner has no way to send one'); return none('upload_failed'); }
       const recordingId = await Promise.race([
         run.sendRecording(made, over), tooLate,
         new Promise<never>((_, reject) => { stopped = () => reject(new Error('stopped')); run.signal.addEventListener('abort', stopped, { once: true }); }),
@@ -82,7 +92,9 @@ export async function startFilm(job: JobOf<'journey'>, settings: Pick<RecordingS
       const { ms, width, height, markers, spans } = made;
       return { recording: { kept: true, recordingId, ms, width, height, ...(made.partial ? { partial: true as const } : {}), markers, spans: spans.slice(0, MAX_RECORDING_SPANS) }, bytes: made.bytes };
     } catch (err) {
-      return none(run.signal.aborted ? 'cancelled' : late.aborted ? 'upload_timeout' : err instanceof RecordingNotSent ? err.reason : 'upload_failed');
+      const reason = run.signal.aborted ? 'cancelled' : late.aborted ? 'upload_timeout' : err instanceof RecordingNotSent ? err.reason : 'upload_failed';
+      if (reason !== 'cancelled') log(`${reason}: ${describeError(err)}`);
+      return none(reason);
     } finally {
       late.removeEventListener('abort', giveUp);
       run.signal.removeEventListener('abort', stopped);

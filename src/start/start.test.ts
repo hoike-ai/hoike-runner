@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { KeyRefused, RequestRefused, Unavailable } from '../serve/client.js';
+import type { JobRun } from '../serve/serve.js';
+import { CONTRACT_VERSION, type Job } from '../contract/index.js';
 import { startRunner, type StartDeps } from './start.js';
 
 const KEY = 'hoike_rnk_madeUpKey0123456789';
@@ -54,6 +56,34 @@ describe('hoike-runner start', () => {
     await t.run();
     expect(t.said.join('\n')).toContain('Hoʻike runner 0.1.0 (release 20261220224254, dab9076). Testing http://localhost:3000');
     expect(sent).toEqual(['0.1.0']);
+  });
+
+  it('a run on a customer’s computer can be shown live and its recording sent: every call of the client is passed on', async () => {
+    const abort = new AbortController();
+    const asked: string[] = [];
+    let given: JobRun | undefined;
+    const job = { contract: CONTRACT_VERSION, jobId: 'jr_1', leaseId: 'l_1', kind: 'journey', target: { product: { id: 'p1' } }, work: { steps: [] } } as unknown as Job;
+    let claims = 0;
+    const t = setup({
+      signal: abort.signal,
+      execute: async (_job, run) => {
+        given = run;
+        asked.push(await run.sendRecording!({ path: '/r.tar', bytes: 1, sha256: 'a', startedAt: 1 }, abort.signal));
+        await run.live!.ask(false, abort.signal);
+        await run.live!.send({ seq: 1, at: 1, state: 'shown' }, abort.signal);
+        abort.abort();
+      },
+      client: () => ({
+        claim: async () => { if (claims++ === 0) return { status: 'job', job } as never; throw new KeyRefused(401); },
+        heartbeat: async () => ({ jobs: [] }), events: async () => ({ accepted: 1, repeated: 0, state: 'active' }),
+        sendRecording: async (lease) => { asked.push(lease.jobId); return 'rec_1'; },
+        live: async () => { asked.push('live'); return { state: 'active', watching: true }; },
+        frame: async () => { asked.push('frame'); return { state: 'active', watching: true }; },
+      }),
+    });
+    await t.run();
+    expect(given, t.said.join('\n')).toBeDefined();
+    expect(asked).toEqual(['jr_1', 'rec_1', 'live', 'frame']);
   });
 
   it('checks again before each time it asks', async () => {

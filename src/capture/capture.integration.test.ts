@@ -4,6 +4,7 @@ import net, { type AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AB_BIN, sleep } from '../medium/browser/real-chrome.testkit.js';
 import { SECRET, pictureOf, studio, unpack, until, type Studio } from './capture.testkit.js';
+import { HIDE_FOCUSED_SCRIPT } from '../secrets/pictures.js';
 import type { FrontTab, WatchFront } from './index.js';
 import type { CapturedFrame } from './index.js';
 
@@ -14,6 +15,7 @@ const colour = (c: string, more = ''): string => `<!doctype html><title>${c}</ti
 const PAGES = {
   '/red': colour('#c00'), '/green': colour('#0a0'), '/blue': colour('#00c'),
   '/opens': colour('#c00', `<script>window.go=()=>{window.open('/green')}</script>`),
+  '/sign-in': colour('#fff', '<style>body{margin:0}input{position:absolute;left:40px;width:400px;height:60px;border:0;background:#0f0;font:30px monospace}</style><input id=email type=email autocomplete=username style="top:40px"><input id=pw type=password style="top:160px"><input id=city style="top:280px">'),
   '/busy': colour('#c00', '<p id=n></p><script>let i=0;const f=()=>{n.textContent=i++;requestAnimationFrame(f)};f()</script>'),
   '/secret': colour('#c00', `<h1 id=k></h1><script>window.show=(on)=>{k.textContent=on?'${SECRET}':'';document.body.style.background=on?'#00c':'#0a0'}</script>`),
 };
@@ -86,6 +88,31 @@ describe.skipIf(!AB_BIN)('the capture', () => {
     expect(frames.map((f) => Buffer.from(f.jpeg).toString('base64'))).toEqual(film.frames.map((f) => Buffer.from(f.jpeg).toString('base64')));
     expect(frames.slice(1).map((f, i) => f.at - frames[i]!.at)).toEqual(film.frames.slice(1).map((f, i) => expect.closeTo(f.at - film.frames[i]!.at, -1) as number));
     expect(index.ms).toBe(recording.ms);
+  }, 60_000);
+
+  it('covers the same fields live and in the recording: one rule, for a field Hoʻike types a secret in, empty or filled, and any password field', async () => {
+    await set('/sign-in');
+    const film = await s.film();
+    /** Which of the three fields are black, near the right end, where no text reaches. */
+    const covered = async (f: Pick<CapturedFrame, 'jpeg'>): Promise<string> => {
+      const p = await pictureOf(f);
+      return ['email', 'pw', 'city'].filter((_, i) => { const at = ((70 + i * 120) * p.width + 420) * 4; return p.data[at]! + p.data[at + 1]! + p.data[at + 2]! < 60; }).join(' ');
+    };
+    const live = async (want: string): Promise<void> => until(async () => film.frames.length > 0 && await covered(film.frames.at(-1)!) === want);
+    await live('pw');
+    await s.run(`city.value='Hilo'`);
+    // As the driver does before it types a saved secret. The field is empty still.
+    await s.run('email.focus()');
+    await s.run(HIDE_FOCUSED_SCRIPT);
+    await s.run(`document.body.style.background='#eee'`);
+    await live('email pw');
+    await s.run(`email.value='someone@books.test';pw.value='made up';document.body.style.background='#ddd'`);
+    await sleep(1_500);
+    expect(await covered(film.frames.at(-1)!)).toBe('email pw');
+    const { frames } = unpack((await film.capture.stop())!);
+    expect(await covered(frames.at(-1)!)).toBe('email pw');
+    expect(await Promise.all(frames.map(covered))).toEqual(await Promise.all(film.frames.map(covered)));
+    expect(frames.map((f) => Buffer.from(f.jpeg).toString('base64'))).toEqual(film.frames.map((f) => Buffer.from(f.jpeg).toString('base64')));
   }, 60_000);
 
   it('takes nothing while a sign-in goes on, and notes when that was', async () => {
