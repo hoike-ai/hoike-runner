@@ -17,7 +17,10 @@ const UNSEEN_MS = 300;
  * anything in a closed shadow root: those are seen only by the reads themselves.
  *
  * `hoikeWatch(...elements)`: looks at where these are each time the page is about to be drawn. `moved` in the next answer: one was somewhere else for a moment, though it may be back,
- * or a secret field came. `drawing`: the browser shows pictures of the page (a view transition), and not where its fields are now.
+ * one that nobody could see showed (or the other way round), or a secret field came. `drawing`: the browser shows pictures of the page (a view transition), and not where its
+ * fields are now.
+ *
+ * `hoikeSeen()`: for each of the watched elements, in their order, false if it is safe to leave it without a cover (`unseen` below).
  *
  * `hoikeDrawn(tab)`: answers once what the document holds now has gone to the screen. Until then the browser may still show what was there before: while the page is busy, while a
  * view transition is being made ready, and after a navigation, when it keeps the old page up until the new one has something to show. False: it is not known.
@@ -38,9 +41,26 @@ export const OBSERVER_SCRIPT = `(() => {
     return el.type === 'password' || ${String(SECRET_AUTOCOMPLETE)}.test(says) || ${String(SECRET_CARD)}.test(says);
   };
   let watched = [], was = '', looking = false;
+  const around = (e) => e.assignedSlot || e.parentElement || e.getRootNode().host;
+  // Wholly see-through, itself or by what it is in, up to the top layer: an open dialog is drawn over the page whatever it stands in.
+  const clear = (el) => {
+    for (let e = el; e; e = around(e)) {
+      const s = getComputedStyle(e);
+      if (s.opacity === '0' && s.display !== 'contents') return true;
+      if (s.overlay === 'auto') return false;
+    }
+    return false;
+  };
+  const animated = (el) => { for (let e = el; e; e = around(e)) if (e.getAnimations({ subtree: false }).length > 0) return true; return false; };
+  // Nothing typed, nothing the browser filled in or offers to (its value is not told then), and nothing typed that it could not read as a number.
+  const empty = (el) => (el.localName === 'input' || el.localName === 'textarea' ? el.value === '' && !el.matches(':autofill') && !el.validity.badInput : el.textContent === '');
+  // An empty field nobody can see, and that is safe to leave without a cover. One that can be clicked may be a code input, over digits that the page draws itself. One with an animation or a
+  // transition, on it or on what it is in, may show and hide again while the page is too busy to be asked. A script can do that within one frame, with nothing to tell of it: so one
+  // that holds anything keeps its cover.
+  const unseen = (el) => getComputedStyle(el).pointerEvents === 'none' && empty(el) && clear(el) && !animated(el);
   const places = () => {
     const v = visualViewport;
-    return [v.offsetLeft, v.offsetTop, v.scale * 1000, ...watched.flatMap((el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })].map((n) => Math.round(n * 10)).join();
+    return [v.offsetLeft, v.offsetTop, v.scale * 1000, ...watched.flatMap((el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, unseen(el) ? 1 : 0]; })].map((n) => Math.round(n * 10)).join();
   };
   const look = () => { if (watched.length === 0) return; const now = places(); if (now !== was) { moved = true; was = now; } };
   const each = () => { look(); looking = watched.length > 0; if (looking) requestAnimationFrame(each); };
@@ -50,6 +70,7 @@ export const OBSERVER_SCRIPT = `(() => {
     was = places();
     if (!looking && els.length > 0) { looking = true; requestAnimationFrame(each); }
   };
+  globalThis.hoikeSeen = () => watched.map((el) => !unseen(el));
   const inTransition = () => { try { return document.documentElement.matches(':active-view-transition'); } catch { return false; } };
   const painted = () => performance.getEntriesByType('paint').length > 0 || performance.now() - born > ${String(PAINTED_MS)};
   globalThis.hoikeDrawn = (tab) => new Promise((resolve) => {
@@ -110,5 +131,6 @@ export const OBSERVER_SCRIPT = `(() => {
 export const ASK_OBSERVER = 'globalThis.hoikeChanged ? globalThis.hoikeChanged() : null';
 
 export const ASK_DRAWN = (tab: boolean): string => `globalThis.hoikeDrawn ? globalThis.hoikeDrawn(${String(tab)}) : false`;
+export const ASK_SEEN = 'globalThis.hoikeSeen ? globalThis.hoikeSeen() : null';
 /** Called on the observer's world, with the elements as arguments. */
 export const WATCH_FIELDS = 'function (...els) { globalThis.hoikeWatch(...els); }';

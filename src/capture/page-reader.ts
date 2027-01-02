@@ -1,7 +1,7 @@
 import type { Cdp, CdpMessage, CdpParams } from '../medium/browser/cdp.js';
 import { shownTexts, type LayoutSnapshot } from '../medium/browser/shown-text.js';
 import { textsShow } from '../secrets/pictures.js';
-import { ASK_DRAWN, ASK_OBSERVER, OBSERVER_SCRIPT, WATCH_FIELDS, WORLD } from './observer-script.js';
+import { ASK_DRAWN, ASK_OBSERVER, ASK_SEEN, OBSERVER_SCRIPT, WATCH_FIELDS, WORLD } from './observer-script.js';
 import type { Box, HoldReason, Read } from './rule.js';
 import { SECRET_AUTOCOMPLETE, SECRET_CARD } from './secret-says.js';
 
@@ -12,7 +12,7 @@ import { SECRET_AUTOCOMPLETE, SECRET_CARD } from './secret-says.js';
 export const READ_MS = 2_000;
 
 /** `-webkit-text-security` is what makes a field show dots: the browser's own on a password field, and Hoʻike's on any field it types a secret into (`secrets/pictures.ts`). */
-const STYLES = ['visibility', '-webkit-text-security'];
+const STYLES = ['visibility', '-webkit-text-security', 'opacity', 'overlay', 'display', 'pointer-events'];
 
 type Snapshot = Omit<LayoutSnapshot, 'documents'> & {
   documents: Array<LayoutSnapshot['documents'][number] & { frameId: number; nodes: { backendNodeId: number[]; contentDocumentIndex?: { index: number[]; value: number[] } }; layout: { bounds: number[][] } }>;
@@ -30,15 +30,32 @@ interface FrameSession {
   watches: Map<number, string>;
 }
 
-interface Looked { session: FrameSession; snapshot: Snapshot; shows: boolean; unseen: boolean; moved: boolean; drawing: boolean; fields: number[] }
+interface Looked { session: FrameSession; snapshot: Snapshot; shows: boolean; unseen: boolean; moved: boolean; drawing: boolean; fields: SecretField[] }
+
+/**
+ * `seen`: false for one that is wholly see-through, itself or by what it is in, and that can't be clicked. It gets no black if the observer finds it empty too, and with no
+ * animation (`PageReader.seen`), but it is watched: it may show at any time. One that can be clicked keeps its black: a code input is often a see-through field over digits the page draws.
+ */
+export interface SecretField { node: number; seen: boolean }
 
 class Unclean extends Error { constructor(readonly why: HoldReason) { super(why); } }
 
-/** The elements of a snapshot that are drawn and hold, or hide, a secret. One inside another is not named. */
-export function secretFields({ documents, strings }: Snapshot): number[] {
+/** The elements of a snapshot that are drawn and hold, or hide, a secret. One inside another is not named, unless the outer one is not seen. */
+export function secretFields({ documents, strings }: Snapshot): SecretField[] {
   const word = (i: number | undefined): string => (i === undefined || i < 0 ? '' : strings[i] ?? '');
   return documents.flatMap(({ nodes, layout }) => {
     const found = new Set<number>();
+    const styles = new Map(layout.nodeIndex.map((node, k) => [node, (layout.styles[k] ?? []).map(word)]));
+    // As `unseen` in the observer, but for its value and animations, which only the observer is asked for. What is in the top layer (`overlay`: an open dialog) is drawn over the page, and not as a part of what it stands in.
+    const seen = (node: number): boolean => {
+      if (styles.get(node)?.[5] !== 'none') return true;
+      for (let up = node; up >= 0; up = nodes.parentIndex[up] ?? -1) {
+        const [, , opacity, overlay, display] = styles.get(up) ?? [];
+        if (opacity === '0' && display !== 'contents') return false;
+        if (overlay === 'auto') return true;
+      }
+      return true;
+    };
     layout.nodeIndex.forEach((node, k) => {
       const name = word(nodes.nodeName[node]).toUpperCase();
       const [, , width = 0, height = 0] = layout.bounds[k] ?? [];
@@ -50,8 +67,8 @@ export function secretFields({ documents, strings }: Snapshot): number[] {
       const says = isField ? attribute('autocomplete') : '';
       if ((security !== undefined && security !== '' && security !== 'none') || (isField && (attribute('type').toLowerCase() === 'password' || SECRET_AUTOCOMPLETE.test(says) || SECRET_CARD.test(says)))) found.add(node);
     });
-    const inAnother = (node: number): boolean => { for (let up = nodes.parentIndex[node] ?? -1; up >= 0; up = nodes.parentIndex[up] ?? -1) if (found.has(up)) return true; return false; };
-    return [...found].filter((n) => !inAnother(n)).map((n) => nodes.backendNodeId[n]!);
+    const inAnother = (node: number): boolean => { for (let up = nodes.parentIndex[node] ?? -1; up >= 0; up = nodes.parentIndex[up] ?? -1) if (found.has(up) && seen(up)) return true; return false; };
+    return [...found].filter((n) => !inAnother(n)).map((n) => ({ node: nodes.backendNodeId[n]!, seen: seen(n) }));
   });
 }
 
@@ -193,7 +210,8 @@ export class PageReader {
     if (missed || found.some((f) => f.unseen)) throw new Unclean('observer_lost');
     if (found.some((f) => f.drawing)) throw new Unclean('not_drawn');
     await this.watch(found);
-    const boxes = (await Promise.all(found.flatMap(({ session, fields }) => fields.map((node) => this.onScreen(session, node))))).filter((b) => b.width > 0 && b.height > 0);
+    const covered = (await Promise.all(found.map(async (f) => (await this.seen(f)).map((node) => ({ session: f.session, node }))))).flat();
+    const boxes = (await Promise.all(covered.map(({ session, node }) => this.onScreen(session, node)))).filter((b) => b.width > 0 && b.height > 0);
     if (found.some((f) => f.moved)) throw new Unclean('boxes_moved');
     // Only from here on does a frame show the page as it was just read.
     if (!(await Promise.all(found.map((f) => this.drawn(f)))).every(Boolean)) throw new Unclean('not_drawn');
@@ -202,7 +220,7 @@ export class PageReader {
 
   /** Has the observer look at where the secret fields are between this read and the next. */
   private async watch(found: readonly Looked[]): Promise<void> {
-    const wanted = new Map(found.map((f) => [f.session, new Set(f.fields)]));
+    const wanted = new Map(found.map((f) => [f.session, new Set(f.fields.map((x) => x.node))]));
     for (const { session, fields } of found) {
       if (fields.length === 0) continue;
       for (let s = session; s.parent !== undefined; s = s.parent) wanted.get(s.parent)?.add(await this.owner(s, s.parent));
@@ -221,6 +239,21 @@ export class PageReader {
       session.watches.set(contextId, key);
       await send('Runtime.releaseObjectGroup', { objectGroup });
     })));
+  }
+
+  /** The fields that get black: all that the snapshot sees, and of the others those the observer, which knows of values and animations too, does not call unseen. */
+  private async seen({ session, fields }: Looked): Promise<number[]> {
+    const unseen = new Set(fields.filter((f) => !f.seen).map((f) => f.node));
+    const safe = new Set<number>();
+    await Promise.all([...session.watches].map(async ([contextId, key]) => {
+      const nodes = key === '' ? [] : key.split(',').map(Number);
+      if (!nodes.some((n) => unseen.has(n))) return;
+      const answer = (await this.cdp.send('Runtime.evaluate', { expression: ASK_SEEN, contextId, returnByValue: true }, session.id)).result?.['result'] as { value?: unknown } | undefined;
+      const seen = answer?.value;
+      if (!Array.isArray(seen) || seen.length !== nodes.length) throw new Unclean('observer_lost');
+      nodes.forEach((n, i) => { if (seen[i] === false) safe.add(n); });
+    }));
+    return fields.map((f) => f.node).filter((n) => !unseen.has(n) || !safe.has(n));
   }
 
   /** Whether the page as it is now has gone to the screen. It waits until it has. */

@@ -4,6 +4,7 @@ import net, { type AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AB_BIN, sleep } from '../medium/browser/real-chrome.testkit.js';
 import { SECRET, pictureOf, studio, unpack, until, type Studio } from './capture.testkit.js';
+import { OBSERVER_SCRIPT } from './observer-script.js';
 import { HIDE_FOCUSED_SCRIPT } from '../secrets/pictures.js';
 import type { FrontTab, WatchFront } from './index.js';
 import type { CapturedFrame } from './index.js';
@@ -22,6 +23,13 @@ const PAGES = {
   '/red': colour('#c00'), '/green': colour('#0a0'), '/blue': colour('#00c'),
   '/opens': colour('#c00', `<script>window.go=()=>{window.open('/green')}</script>`),
   '/sign-in': colour('#fff', '<style>body{margin:0}input{position:absolute;left:40px;width:400px;height:60px;border:0;background:#0f0;font:30px monospace}</style><input id=email type=email autocomplete=username style="top:40px"><input id=pw type=password style="top:160px"><input id=city style="top:280px">'),
+  // As an identity provider's sign-in form: a password field nobody can see lies by the email field, for a browser that fills both in. It is shown once it was filled in.
+  '/unseen': colour('#fff', `<style>body{margin:0;font:20px sans-serif}form{position:relative;margin:100px 40px;width:400px}form>div{display:flex;flex-direction:column}label{height:30px}input{box-sizing:border-box;height:50px;border:0;font:30px monospace}#email{width:400px;background:#ccc}#pw{width:220px;background:#0f0}.unseen{position:absolute;opacity:0;height:0;pointer-events:none;margin-top:-64px}</style>
+<form><div><label>Email</label><input id=email type=email></div><div id=row class=unseen><label>Password</label><input id=pw type=password></div></form>`),
+  // The page settles late: a font comes, its container grows, and the field with them.
+  '/settles': colour('#fff', `<style>body{margin:0}#box{width:300px;margin:60px 40px;font:20px late,serif;transition:width .3s}#box.done{width:600px}input{box-sizing:border-box;width:100%;height:2.4em;border:0;background:#0f0;font:inherit}</style>
+<div id=box><p>Sign in to go on to your books and your journeys</p><input type=password value="made up"></div><script>
+setTimeout(()=>{const f=new FontFace('late','local("Courier New"), local("Liberation Mono")',{sizeAdjust:'150%'});document.fonts.add(f);f.load().catch(()=>{})},700);setTimeout(()=>box.classList.add('done'),1400);setTimeout(()=>{box.style.marginTop='160px'},2200)</script>`),
   '/busy': colour('#c00', '<p id=n></p><script>let i=0;const f=()=>{n.textContent=i++;requestAnimationFrame(f)};f()</script>'),
   '/boxes': colour('#0a0', '<style>button{display:block;width:300px;height:60px;margin:30px;border:0;background:#fff}</style><button id=b>One</button><button>Two</button><button>Three</button>'),
   '/secret': colour('#c00', `<h1 id=k></h1><script>window.show=(on)=>{k.textContent=on?'${SECRET}':'';document.body.style.background=on?'#00c':'#0a0'}</script>`),
@@ -166,6 +174,76 @@ describe.skipIf(!AB_BIN)('the capture', () => {
       expect(Math.max(...await Promise.all([...film.frames, ...frames].map(showing))), what).toBeLessThanOrEqual(5);
     }
   }, 120_000);
+
+  /** What is black in a picture: the corners of all of it, and how many pixels. */
+  const blackArea = async (f: Pick<CapturedFrame, 'jpeg'>): Promise<{ left: number; top: number; right: number; bottom: number; n: number }> => {
+    const { data, width } = await pictureOf(f);
+    const a = { left: Infinity, top: Infinity, right: -1, bottom: -1, n: 0 };
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i]! + data[i + 1]! + data[i + 2]! > 30) continue;
+      const [x, y] = [(i / 4) % width, Math.floor(i / 4 / width)];
+      a.left = Math.min(a.left, x); a.top = Math.min(a.top, y); a.right = Math.max(a.right, x + 1); a.bottom = Math.max(a.bottom, y + 1); a.n++;
+    }
+    return a;
+  };
+  /** One cover, and it lies on this element: no more than the few pixels the black goes past a field. */
+  const coversOnly = async (f: Pick<CapturedFrame, 'jpeg'>, id: string): Promise<boolean> => {
+    const r = JSON.parse(String(await s.run(`JSON.stringify(${id}.getBoundingClientRect())`))) as { left: number; top: number; right: number; bottom: number };
+    const a = await blackArea(f);
+    const near = (is: number, field: number): boolean => is >= field - 1 && is <= field + 8;
+    return near(-a.left, -r.left) && near(-a.top, -r.top) && near(a.right, r.right) && near(a.bottom, r.bottom) && a.n > 0.95 * (a.right - a.left) * (a.bottom - a.top);
+  };
+
+  it('puts no cover where a password field is that nobody can see, one on the email field once a secret goes in, and one on the password field as soon as it shows', async () => {
+    await set('/unseen');
+    const film = await s.film({ fps: 10 });
+    await until(() => film.frames.length > 0);
+    await s.run(`document.body.style.background='#eee'`);
+    await until(() => film.frames.length > 1);
+    // The letters of the labels are black too, and small.
+    for (const f of film.frames) expect((await blackArea(f)).n).toBeLessThan(600);
+    await s.run('document.querySelectorAll("label").forEach((l) => { l.style.color="#999"; })');
+    await s.run('email.focus()');
+    await s.run(HIDE_FOCUSED_SCRIPT);
+    await s.run(`email.value='someone@books.test'`);
+    await until(async () => coversOnly(film.frames.at(-1)!, 'email'));
+    await s.run(`row.className='';email.value='';email.style.webkitTextSecurity='none'`);
+    await until(async () => coversOnly(film.frames.at(-1)!, 'pw'));
+    const { frames } = unpack((await film.capture.stop())!);
+    expect(Math.max(...await Promise.all([...film.frames, ...frames].map(showing)))).toBeLessThanOrEqual(5);
+  }, 60_000);
+
+  it('hears of a field that nobody could see and that showed for a moment between two reads, by itself or by what it is in', async () => {
+    await set('/unseen');
+    const heard = (js: string): Promise<unknown> => s.run(`(async () => { ${js}; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); row.style.opacity = ''; pw.style.opacity = ''; return hoikeChanged().moved; })()`);
+    await s.run(OBSERVER_SCRIPT);
+    await s.run('hoikeWatch(pw); hoikeChanged(); 1');
+    expect(await heard('')).toBe(false);
+    expect(await heard(`row.style.opacity = '0.5'`)).toBe(true);
+    expect(await heard(`pw.style.opacity = '0'`)).toBe(false); // still unseen
+    await s.run(`row.className = ''; pw.className = 'unseen'; hoikeChanged(); 1`);
+    expect(await heard(`pw.style.opacity = '1'`)).toBe(true);
+  }, 60_000);
+
+  it('covers a password field that shows though what it is in does not: a dialog is drawn over the page, whatever it stands in', async () => {
+    await set('/unseen');
+    await s.run(`document.querySelectorAll('label').forEach((l) => { l.style.color='#999'; }); const d = document.createElement('dialog'); d.style.cssText='border:0;padding:0;margin:300px 40px'; row.append(d); d.append(pw); d.showModal()`);
+    const film = await s.film();
+    await until(async () => film.frames.length > 0 && coversOnly(film.frames.at(-1)!, 'pw'));
+    expect(Math.max(...await Promise.all(film.frames.map(showing)))).toBeLessThanOrEqual(5);
+  }, 60_000);
+
+  it('keeps one cover on a field while the page settles: a font that comes late, a container that grows, a field that moves', async () => {
+    await set('/red');
+    const film = await s.film({ fps: 10 });
+    await s.driver.open(`${s.origin}/settles`);
+    await sleep(3_000);
+    await s.run(`document.querySelector('input').id='field'`);
+    await s.run('document.querySelector("p").style.color="#999"');
+    await until(async () => coversOnly(film.frames.at(-1)!, 'field'));
+    const { frames } = unpack((await film.capture.stop())!);
+    expect(Math.max(...await Promise.all([...film.frames, ...frames].map(showing)))).toBeLessThanOrEqual(5);
+  }, 60_000);
 
   it('takes nothing while a sign-in goes on, and notes when that was', async () => {
     await set('/red');
